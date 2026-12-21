@@ -96,7 +96,7 @@ function validMonth(raw) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(raw || ""));
 }
 
-export function codeCandidates(rawCode) {
+function codeCandidates(rawCode) {
   const raw = cleanText(rawCode).replace(/^'/, "");
   if (!raw) return [];
   const candidates = new Set([raw]);

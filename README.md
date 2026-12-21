@@ -44,9 +44,12 @@ python3 scripts/sync_from_upstream.py          # sync tracked files + audit
 python3 scripts/sync_from_upstream.py --check  # CI/drift check, writes nothing
 ```
 
-The sync reads the *tracked* files of each repo (`git ls-files`), so local
-runtime artefacts (databases, backups, configs, node_modules) are never picked
-up. It copies them into `apps/<name>/`, applies the rules below, deletes files
+The sync reads the *tracked* files of each repo at its **committed HEAD**
+(`git ls-files`, content via `git show HEAD:<file>`), so local runtime artefacts
+(databases, backups, configs, node_modules) and uncommitted work-in-progress
+are never picked up — commit work in the individual repos first, then sync.
+(`--worktree` opts in to uncommitted edits if you deliberately want them.)
+It copies files into `apps/<name>/`, applies the rules below, deletes files
 that were previously synced but no longer exist upstream, refreshes
 `upstream.lock.json` and `.sync-manifest.json`, then runs the audit.
 

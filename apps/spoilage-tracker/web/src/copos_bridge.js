@@ -114,7 +114,7 @@ function mapLogicFieldToCol(field) {
   return null;
 }
 
-export function sanitizeCategoryReference(raw) {
+function sanitizeCategoryReference(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out = {};
   for (const [rawCode, val] of Object.entries(raw).slice(0, 1000)) {

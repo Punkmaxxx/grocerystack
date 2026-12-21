@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """One-way sync: individual upstream repos -> sanitized snapshots in apps/.
 
-The four GitHub repos (barcode-inventory, spoilage-tracker, copos-sim,
-copos-bridge) remain the source of truth and can be developed independently.
-This script copies their *tracked* files (including uncommitted local edits),
-applies the exclusion + redaction rules from scripts/sync_rules.json, replaces
-per-file overrides (templates/), records upstream commits in upstream.lock.json,
-and finally runs scripts/audit_clean.py.
+The four GitHub repos configured in scripts/sync_rules.json (barcode-inventory,
+spoilage-tracker, copos-sim, copos-bridge) remain the source of truth and can be
+developed independently. This script copies their *tracked* files at the
+upstream HEAD commit (reproducible; uncommitted work-in-progress edits and
+untracked files are NOT included unless you pass --worktree), applies the
+exclusion + redaction rules from scripts/sync_rules.json, replaces per-file
+overrides (templates/), injects the shared LICENSE into each snapshot, records
+upstream commits in upstream.lock.json, and finally runs scripts/audit_clean.py.
 
 It only ever writes inside the configured apps/<dest> directories and the two
 metadata files at the repo root. Run it after pulling/committing upstream work.
 
 Usage:
-  python3 scripts/sync_from_upstream.py            # sync + audit
+  python3 scripts/sync_from_upstream.py            # sync from upstream HEAD + audit
   python3 scripts/sync_from_upstream.py --check    # dry-run: report drift only
+  python3 scripts/sync_from_upstream.py --worktree # include uncommitted working-tree edits
   python3 scripts/sync_from_upstream.py --no-audit
-  python3 scripts/sync_from_upstream.py --source-root /path/to/repos/containing/the/four
+  python3 scripts/sync_from_upstream.py --source-root /path/to/repos/containing/the/upstreams
 """
 from __future__ import annotations
 
@@ -61,6 +64,17 @@ def git_info(src: Path) -> dict:
             "dirty_count": len(dirty_files), "tracked": tracked}
 
 
+def read_blob(src: Path, commit: str, rel: str) -> bytes:
+    """Read a tracked file's content at the given commit (binary-safe)."""
+    res = subprocess.run(
+        ["git", "-C", str(src), "show", f"{commit}:{rel}"],
+        capture_output=True, check=False,
+    )
+    if res.returncode != 0:
+        raise FileNotFoundError(res.stderr.decode("utf-8", "replace").strip())
+    return res.stdout
+
+
 def is_excluded(rel: str, rules: dict) -> bool:
     """rel is a POSIX path relative to the upstream repo root."""
     if rel in set(rules.get("exclude_exact", [])):
@@ -92,7 +106,8 @@ def apply_redactions(text: str, rules: dict, counts: dict) -> str:
     return text
 
 
-def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, bytes], dict]:
+def build_payloads(src: Path, rules: dict, src_name: str,
+                   worktree: bool = False) -> tuple[dict[str, bytes], dict]:
     """Compute the sanitized destination payload {rel_to_dest: bytes}."""
     excluded = []
     payload: dict[str, bytes] = {}
@@ -106,17 +121,23 @@ def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, byt
         if is_excluded(rel, rules):
             excluded.append(rel)
             continue
-        full = src / rel
-        if not full.is_file():
-            # Tracked file deleted in the working tree (uncommitted delete).
-            excluded.append(rel + " (missing on disk)")
-            continue
         rel_key = f"{src_name}/{rel}"
         if rel in overrides:
             override_path = REPO_ROOT / overrides[rel]
             data = override_path.read_bytes()
-        else:
+        elif worktree:
+            full = src / rel
+            if not full.is_file():
+                # Tracked file deleted in the working tree (uncommitted delete).
+                excluded.append(rel + " (missing on disk)")
+                continue
             data = full.read_bytes()
+        else:
+            try:
+                data = read_blob(src, info["commit"], rel)
+            except FileNotFoundError:
+                excluded.append(rel + " (missing at HEAD)")
+                continue
         if b"\x00" in data[:8192]:
             # Binary payload: only allow-listed fixtures / wasm assets reach here.
             if rel not in allow_binary and rel_key not in allow_binary:
@@ -148,6 +169,7 @@ def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, byt
         "tracked_files": len(info["tracked"]),
         "synced_files": len(payload),
         "excluded_files": len(excluded),
+        "snapshot_source": "worktree" if worktree else "head",
         # Index + hit count only: raw rule patterns are intentionally not stored
         # in upstream.lock.json (they name the very identifiers being hidden).
         "redactions": {
@@ -180,7 +202,8 @@ def prune_empty_dirs(root: Path, start: Path) -> None:
             cur = cur.parent
 
 
-def sync(check: bool = False, source_root: Path | None = None) -> int:
+def sync(check: bool = False, source_root: Path | None = None,
+         worktree: bool = False) -> int:
     rules = load_rules()
     manifest = load_manifest()
     lock_old = {}
@@ -208,7 +231,7 @@ def sync(check: bool = False, source_root: Path | None = None) -> int:
             print(f"ERROR: destination escapes repo: {dest_rel}", file=sys.stderr)
             return 2
 
-        payload, info = build_payloads(src, rules, name)
+        payload, info = build_payloads(src, rules, name, worktree=worktree)
         info["source"] = cfg["source"]
         info["dest"] = dest_rel
         lock_upstreams[name] = info
@@ -259,6 +282,7 @@ def sync(check: bool = False, source_root: Path | None = None) -> int:
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "generated_by": "scripts/sync_from_upstream.py",
         "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
+        "snapshot_source": "worktree" if worktree else "head",
         "upstreams": lock_upstreams,
     }
     LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
@@ -269,12 +293,13 @@ def sync(check: bool = False, source_root: Path | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="dry-run: report drift without writing")
+    ap.add_argument("--worktree", action="store_true", help="snapshot uncommitted working-tree edits instead of upstream HEAD")
     ap.add_argument("--no-audit", action="store_true", help="skip the post-sync cleanliness audit")
-    ap.add_argument("--source-root", help="directory holding the four upstream repo checkouts")
+    ap.add_argument("--source-root", help="directory holding the upstream repo checkouts")
     args = ap.parse_args(argv)
 
     source_root = Path(args.source_root).resolve() if args.source_root else None
-    rc = sync(check=args.check, source_root=source_root)
+    rc = sync(check=args.check, source_root=source_root, worktree=args.worktree)
     if rc != 0 or args.check:
         return rc
 
