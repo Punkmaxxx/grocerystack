@@ -894,5 +894,4 @@ cd web && npm test                     # 84 Node tests (all web suites incl. bri
 
 ## License
 
-No license file is included in this repository. All rights reserved by the
-author unless a license is added.
+Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file.

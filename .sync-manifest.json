@@ -1,6 +1,7 @@
 {
   "barcode-inventory": [
     ".gitignore",
+    "LICENSE",
     "README.md",
     "barcode_scanner.py",
     "category_changes_ui.py",
@@ -18,6 +19,7 @@
   ],
   "copos-bridge": [
     ".gitignore",
+    "LICENSE",
     "README.md",
     "backups.py",
     "bridge_app.py",
@@ -68,6 +70,7 @@
   ],
   "copos-sim": [
     ".gitignore",
+    "LICENSE",
     "README.md",
     "copos_codec.py",
     "copos_sim_cli.py",
@@ -79,6 +82,7 @@
   ],
   "spoilage-tracker": [
     ".gitignore",
+    "LICENSE",
     "README.md",
     "category_changes_ui.py",
     "price_batches_ui.py",

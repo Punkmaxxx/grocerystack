@@ -621,5 +621,4 @@ python3 -m unittest test_inventory -v   # 149 offline tests, incl. mocked-HTTP l
 
 ## License
 
-No license file is included in this repository. All rights reserved by the
-author unless a license is added.
+Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file.

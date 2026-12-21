@@ -248,6 +248,13 @@ function effectivePermissions() {
         ? "All databases view is read-only — choose one database to use Data quality tools"
         : "Data quality reports: duplicate UPCs across aisles, missing vendor/cost/category, GS1 validation, bulk enrichment preview";
     }
+    if (el.coposPopulateBtn) {
+      el.coposPopulateBtn.disabled = !p.canWriteInventory || allView;
+      el.coposPopulateBtn.title = allView
+        ? "Choose one aisle database to populate products from CoPOS"
+        : (!p.canWriteInventory ? "Your role cannot write inventory"
+          : "Look up UPCs in CoPOS and selectively populate fields (single product or pasted list)");
+    }
     if (el.scanInput) {
       el.scanInput.disabled = allView;
       el.scanInput.placeholder = allView
@@ -1323,7 +1330,7 @@ function effectivePermissions() {
       inventoryAudit = null;
     }
     resetAuditKeyRun();
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal]) {
+    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.classList.add("hidden");
     }
     undoBusy = false;
@@ -4444,6 +4451,17 @@ function effectivePermissions() {
     if (el.bulkCatCancel) el.bulkCatCancel.addEventListener("click", closeModal);
     if (el.bulkCatApply) el.bulkCatApply.addEventListener("click", applyBulkCategory);
     if (el.manageCatClose) el.manageCatClose.addEventListener("click", closeModal);
+    if (el.coposPopulateBtn) el.coposPopulateBtn.addEventListener("click", () => {
+      if (isAllDatabasesView()) {
+        notice("All databases view is read-only — choose one aisle database to populate products from CoPOS.", true);
+        return;
+      }
+      if (!window.CoposPopulate || !window.CoposPopulate.open) {
+        notice("Populate from CoPOS is still loading — try again in a moment.", true);
+        return;
+      }
+      window.CoposPopulate.open();
+    });
     el.editBtn.addEventListener("click", editSelected);
     el.deleteBtn.addEventListener("click", deleteSelected);
     el.relookupBtn.addEventListener("click", relookupSelected);
@@ -4512,7 +4530,7 @@ function effectivePermissions() {
     el.pfRelookupBtn.addEventListener("click", relookupCurrent);
     el.manageDbClose.addEventListener("click", closeModal);
 
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal]) {
+    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -4653,7 +4671,7 @@ function effectivePermissions() {
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
       "auditBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
-      "deleteBtn", "relookupBtn", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
+      "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
       "bulkCatModal", "bulkCatInfo", "bulkCatSelect", "bulkCatDiscSelect", "bulkCatError", "bulkCatCancel", "bulkCatApply",
       "manageCatModal", "manageCatList", "manageCatError", "manageCatClose",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
@@ -4740,6 +4758,50 @@ function effectivePermissions() {
       loadActivity();
     }, 30000);
   }
+
+  // Hooks for module-based tools (Populate from CoPOS).
+  window.InventoryApp = {
+    api,
+    opId,
+    notify: notice,
+    getCoposContext() {
+      const p = effectivePermissions();
+      const allView = isAllDatabasesView();
+      const selected = [];
+      if (!allView && state.dbSlug) {
+        for (const product of state.products || []) {
+          if (!product || !product.upc) continue;
+          if (state.selectedUpcs.has(product.upc)) {
+            selected.push({ upc: product.upc, db_slug: state.dbSlug, title: product.title || "" });
+          }
+        }
+      }
+      return {
+        dbSlug: allView ? "" : (state.dbSlug || ""),
+        dbLabel: allView ? "" : dbLabel(state.dbSlug),
+        databases: (state.databases || [])
+          .filter((d) => d && d.slug && !d.deleted)
+          .map((d) => ({ slug: d.slug, label: d.label || d.slug })),
+        selected,
+        categories: (state.categories || []).slice(),
+        permissions: p,
+        role: state.role,
+        offlineMode: Boolean(state.offlineMode),
+      };
+    },
+    openCoposModal() {
+      state.modal = "copos";
+      showModal(el.coposModal);
+    },
+    closeCoposModal() {
+      if (state.modal === "copos") closeModal();
+      else if (el.coposModal) el.coposModal.classList.add("hidden");
+    },
+    async refreshAfterCopos() {
+      if (!state.authed) return;
+      try { await loadState(state.dbSlug); } catch (_) { /* keep current */ }
+    },
+  };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();

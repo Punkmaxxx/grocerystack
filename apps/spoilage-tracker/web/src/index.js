@@ -14,6 +14,7 @@ import * as history from "./history.js";
 import * as dataQuality from "./data_quality.js";
 import * as coposSim from "./copos_sim.js";
 import * as coposBridge from "./copos_bridge.js";
+import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
 import * as categoryChanges from "./category_changes.js";
@@ -426,6 +427,12 @@ async function handleApi(request, env, url, ctx) {
     }
     if (path === "/api/copos/bridge/import/counts" && method === "POST") {
       return coposBridge.handleBridgeImportCounts(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/lookup") {
+      if (method !== "GET" && method !== "POST") {
+        return apiError("method_not_allowed", "Method not allowed.", 405);
+      }
+      return coposLookup.handleBridgeLookup(request, env, url, auth, method);
     }
     return apiError("not_found", "CoPOS API route not found.", 404);
   }

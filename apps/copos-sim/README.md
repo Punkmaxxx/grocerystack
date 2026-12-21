@@ -333,5 +333,4 @@ original register/screens flow.
   are refused — save them as `.xlsx`. Raw `.xlsx` exports and runtime `.db`
   files are git-ignored and never committed.
 
-No license file included. All rights reserved by the author unless a license
-is added. See `HANDOFF.md` for architecture, verification and pitfalls.
+Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file. See `HANDOFF.md` for architecture, verification and pitfalls.

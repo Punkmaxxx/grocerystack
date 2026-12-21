@@ -112,6 +112,32 @@ Snapshot test results: inventory 149/149, spoilage 39/39 (3 skipped),
 copos-sim 42/42 (6 skipped), copos-bridge 49/49 (6 skipped) + integration 1/1,
 web 84/84 — all passing after sanitization.
 
+## License
+
+This repository is free software under the **GNU Affero General Public License
+v3.0 or later** (`AGPL-3.0-or-later`). The full text is in [`LICENSE`](LICENSE);
+the same file is copied into each `apps/<name>/LICENSE` snapshot.
+
+In plain terms:
+
+- Free to use, copy, modify, self-host and redistribute — no fee, no permission
+  needed, no restriction on commercial use (free as in freedom; charging for
+  distribution is allowed but never required).
+- If you distribute a modified version, or let other people use a modified
+  version over a network (relevant to the cloud web apps), you must make the
+  modified source available under the same license (AGPL §13). Improvements
+  flow back to every co-op that uses the software.
+- No warranty. Published releases stay under the AGPL — nobody who receives a
+  copy can close it or relicense it.
+
+Third-party assets bundled under `apps/spoilage-tracker/web/public/vendor/` are
+MIT-licensed by their authors (see `LICENSE-barcode-detector.txt` and
+`LICENSE-zxing-wasm.txt` there). Everything else in this repository (the four
+apps and the `web/` Worker front-end) is original work covered by the AGPL.
+
+If a POS-integration-free edition is published later from shared code, keep
+the same license on it so the whole project stays open.
+
 ## Next steps
 
 Phase 0 code work (not yet done — the apps are still unmodified upstream code):

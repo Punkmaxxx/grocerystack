@@ -486,7 +486,6 @@ See the integration test for the full loop.
 - Spoilage expiry lots are not converted to CoPOS yet (CoPOS items only have
   `Default # Expiration Days`; mapping supports setting it). Roadmap:
   spoilage-aware exports, member file, vendor/catalog enrichment.
-- No license file is included. All rights reserved by the author unless a
-  license is added.
+- Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file.
 
 See `HANDOFF.md` for architecture, research sources, pitfalls, and next steps.

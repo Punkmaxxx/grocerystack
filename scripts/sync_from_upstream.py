@@ -100,6 +100,7 @@ def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, byt
     info = git_info(src)
     allow_binary = set(rules.get("allow_binary_exact", []))
     overrides = rules.get("file_overrides", {})
+    inject = rules.get("inject_files", [])
 
     for rel in sorted(info["tracked"]):
         if is_excluded(rel, rules):
@@ -126,6 +127,18 @@ def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, byt
         text = data.decode("utf-8", "surrogateescape")
         text = apply_redactions(text, rules, redaction_counts)
         payload[rel] = text.encode("utf-8", "surrogateescape")
+
+    # Files that belong to every snapshot (e.g. the root LICENSE). An upstream
+    # tracked file of the same name always wins.
+    for entry in inject:
+        src_rel = entry.get("src", "LICENSE")
+        dest_rel = entry.get("dest", src_rel)
+        src_file = REPO_ROOT / src_rel
+        if not src_file.is_file():
+            print(f"ERROR: inject file missing: {src_file}", file=sys.stderr)
+            raise SystemExit(2)
+        if dest_rel not in payload:
+            payload[dest_rel] = src_file.read_bytes()
 
     info_out = {
         "commit": info["commit"],

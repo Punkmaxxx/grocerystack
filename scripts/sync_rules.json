@@ -70,11 +70,15 @@
     ["punkmaxx", "your-org"],
     ["Cheese Kraut", "Produce"],
     ["cheese-kraut", "produce"],
-    ["\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", "REDACTED-DEPLOYMENT-ID"]
+    ["\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", "REDACTED-DEPLOYMENT-ID"],
+    ["No license file[^.]*\\.\\s+All rights reserved by the\\s+author unless a\\s+license\\s+is added\\.", "Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file."]
   ],
   "file_overrides": {
     "web/wrangler.toml": "templates/wrangler.toml"
   },
+  "inject_files": [
+    {"src": "LICENSE", "dest": "LICENSE"}
+  ],
   "audit": {
     "forbidden_text": [
       "punkmaxx",

@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/price-batches.css">
   <link rel="stylesheet" href="/category-changes.css">
   <link rel="stylesheet" href="/camera-scan.css">
+  <link rel="stylesheet" href="/inventory/copos-populate.css">
 </head>
 <body class="inventory-app">
 
@@ -77,6 +78,7 @@
         <button id="qtyMinusBtn" class="btn" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
         <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
         <button id="relookupBtn" class="btn" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
+        <button id="coposPopulateBtn" class="btn" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
         <button id="manageCatBtn" class="btn" type="button" title="Rename or delete product categories">Manage categories…</button>
         <button id="addCatBtn" class="btn" type="button">+ Add category</button>
         <button id="refreshBtn" class="btn" type="button">↻ Refresh</button>
@@ -469,11 +471,44 @@
     </div>
   </div>
 
+
+  <!-- Populate from CoPOS modal -->
+  <div id="coposModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="coposTitle">
+    <div class="modal-card card copos-card">
+      <div class="copos-head">
+        <div>
+          <h2 id="coposTitle">Populate from CoPOS…</h2>
+          <p class="hint">Read-only lookup from the cloud CoPOS source (<code>copos-tracker-db</code>) against this inventory database. Preview field-by-field, choose <strong>Keep existing</strong>, <strong>Fill empty only</strong> or <strong>Overwrite</strong>, then apply through the normal inventory edit path (conflict checks, undo and activity log included).</p>
+        </div>
+        <button id="coposCloseBtn" class="btn" type="button">Close</button>
+      </div>
+      <div class="copos-controls">
+        <label class="copos-db-label">Target database (default)
+          <select id="coposTargetDb"></select>
+        </label>
+        <label class="copos-upc-label">UPC / EAN list (one per line or comma-separated)
+          <textarea id="coposUpcs" rows="3" spellcheck="false" placeholder="012345678901&#10;…"></textarea>
+        </label>
+        <div class="copos-buttons">
+          <button id="coposLookupBtn" class="btn primary" type="button">Look up in CoPOS</button>
+          <span id="coposModeHint" class="hint"></span>
+        </div>
+      </div>
+      <div id="coposNotice" class="copos-notice" role="status" aria-live="polite"></div>
+      <div id="coposResults" class="copos-results"></div>
+      <div class="modal-buttons copos-footer">
+        <button id="coposApplyAllBtn" class="btn primary" type="button" disabled>Apply all ready</button>
+        <button id="coposCloseFooterBtn" class="btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/outbox.js"></script>
   <script src="/camera-scan.js"></script>
   <script src="app.js"></script>
   <script src="/workflow.js"></script>
   <script src="/price-batches.js"></script>
   <script src="/category-changes.js"></script>
+  <script type="module" src="/inventory/copos-populate.js"></script>
 </body>
 </html>
