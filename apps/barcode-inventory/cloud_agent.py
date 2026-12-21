@@ -1044,12 +1044,14 @@ class CloudAgent:
                                 ]
                                 if info or sources:
                                     db.record_scan(upc, info, sources, 0, history=False)
-                            if not pending_edit \
-                                    and "discontinued" in product:
-                                db.update_fields(upc, {
-                                    "discontinued": coerce_flag_safe(
-                                        product.get("discontinued")),
-                                }, history=False)
+                            if not pending_edit:
+                                flag_updates = {}
+                                for flag_field in FLAG_FIELDS:
+                                    if flag_field in product:
+                                        flag_updates[flag_field] = coerce_flag_safe(
+                                            product.get(flag_field), flag_field)
+                                if flag_updates:
+                                    db.update_fields(upc, flag_updates, history=False)
                             if not pending_edit \
                                     and product.get("quantity_on_hand") is not None:
                                 try:

@@ -190,6 +190,28 @@ class TestInventoryDB(DbTestCase):
         self.assertEqual(restored, "updated")
         self.assertEqual(self.db.get("012000161155")["discontinued"], 1)
 
+    def test_manually_populated_flag_keeps_lookup_status_and_validates(self):
+        self.db.record_scan("012000161155", {"lookup_status": "not_found", "title": "Unknown"}, [], 1)
+        row = self.db.get("012000161155")
+        self.assertEqual(row["manually_populated"], 0)
+        self.assertEqual(row["lookup_status"], "not_found")
+        rec = self.db.update_fields("012000161155", {"manually_populated": "yes"})
+        self.assertEqual(rec["manually_populated"], 1)
+        self.assertEqual(rec["lookup_status"], "not_found")
+        edit = self.db.recent_edits(2)[0]
+        self.assertIn("Manually populated no → yes", edit["summary"])
+        rec = self.db.update_fields("012000161155", {"manually_populated": False})
+        self.assertEqual(rec["manually_populated"], 0)
+        rec = self.db.update_fields("012000161155", {"manually_populated": True})
+        self.assertEqual(rec["manually_populated"], 1)
+        with self.assertRaisesRegex(ValueError, "Manually populated must be yes or no"):
+            self.db.update_fields("012000161155", {"manually_populated": "maybe"})
+        imported = self.db.import_product(
+            {"upc": "012000161155", "manually_populated": 1, "quantity_on_hand": 1,
+             "shelf_stock": 1, "back_stock": 0}, overwrite=True)
+        self.assertEqual(imported, "updated")
+        self.assertEqual(self.db.get("012000161155")["manually_populated"], 1)
+
     def test_clear_all_removes_entries_but_keeps_database(self):
         self.db.record_scan("012000161155", dict(self.SAMPLE), ["upcitemdb"], 2)
         self.db.record_scan("036000291452", {"lookup_status": "found"}, [], 1)
@@ -319,6 +341,7 @@ class TestInventoryDB(DbTestCase):
                     "PRAGMA table_info(products)")}
                 self.assertNotIn("manufacturer", cols)
                 self.assertIn("discontinued", cols)
+                self.assertIn("manually_populated", cols)
                 self.assertFalse({"model", "color", "currency", "lowest_price",
                                   "highest_price", "serving_size"} & cols)
                 backup = Path(tmp.name) / "backups" / "legacy-pre-fields.db"
@@ -2534,6 +2557,33 @@ class TestCloudAgent(CloudAgentTestCase):
         finally:
             wrapped.close()
 
+    def test_manually_populated_flag_syncs_to_cloud_and_back(self):
+        slug = "chips"
+        self.cloud.add_database(slug, "Chips", 0)
+        local_a = self.seed_local("Chips", "111111111111", qty=3,
+                                  title="Unknown Manual Chips")
+        cloud_a = self.cloud.seed_from_local(slug, local_a)
+        cloud_a["lookup_status"] = "not_found"
+        agent = self.agent()
+        self.assertTrue(agent.tick()["ok"])
+        wrapped = cloud_agent.SyncedInventoryDB(
+            str(cloud_sync.local_db_path(self.registry, slug)), agent,
+            slug, "Chips")
+        try:
+            wrapped.update_fields("111111111111", {"manually_populated": 1})
+            self.assertEqual(wrapped.get("111111111111")["manually_populated"], 1)
+            self.assertTrue(agent.tick()["ok"])
+            self.assertEqual(cloud_a["manually_populated"], 1)
+            self.assertEqual(cloud_a["lookup_status"], "not_found")
+            # Remote uncheck refreshes the local tracked row.
+            cloud_a["manually_populated"] = 0
+            cloud_a["rev"] = self.cloud._next_rev()
+            cloud_a["updated_by"] = "Other Employee"
+            self.assertTrue(agent.tick()["ok"])
+            self.assertEqual(wrapped.get("111111111111")["manually_populated"], 0)
+        finally:
+            wrapped.close()
+
     def test_category_rename_and_remove_sync_with_cloud(self):
         slug = "chips"
         self.cloud.add_database(slug, "Chips", 0)
@@ -3346,6 +3396,19 @@ class TestUndoHistory(DbTestCase):
         self.assertEqual(row["discontinued"], 0)
         self.assertEqual(row["title"], "Milk")
 
+    def test_undo_manually_populated_flag_edit_restores_highlight_state(self):
+        self.db.record_scan(self.upc, {"title": "Unknown", "lookup_status": "not_found"}, [], 1)
+        self.db.update_fields(self.upc, {"manually_populated": 1})
+        edit = self.db.recent_edits(4)[0]
+        self.assertEqual(edit["action"], "edit")
+        self.assertIn("Manually populated no → yes", edit["summary"])
+        ok, msg = self.db.undo_history_entry(edit["id"])
+        self.assertTrue(ok, msg)
+        row = self.db.get(self.upc)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["manually_populated"], 0)
+        self.assertEqual(row["lookup_status"], "not_found")
+
     def test_undo_blocks_same_field_after_newer_edit(self):
         self.db.record_scan(self.upc, {"title": "Milk"}, [], 1)
         self.db.record_scan(self.upc, {"title": "Milk"}, [], 1)
@@ -4069,6 +4132,54 @@ class TestScannerWorkflowPermissions(unittest.TestCase):
         self.assertTrue(self.app.workflow_window.winfo_exists())
         self.app.workflow_window.destroy()
 
+
+
+class TestManualPopulatedGui(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.td = tempfile.mkdtemp()
+        self.registry = DatabaseRegistry(base_dir=Path(self.td) / "databases")
+        d = self.registry.open("Dairy")
+        try:
+            d.record_scan("012000161001", {"lookup_status": "not_found", "title": "Mystery Item"}, [], 1)
+            d.update_fields("012000161001", {"manually_populated": 1}, history=False)
+        finally:
+            d.close()
+        self.root = tk.Tk()
+        self.app = ScannerApp(self.root, registry=self.registry, label="Dairy")
+        self.root.update()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_main_table_status_shows_manual_and_hides_lookup_found_label(self):
+        self.app.refresh_list()
+        self.root.update()
+        item = self.app.tree.item("012000161001")
+        self.assertEqual(item["values"][8], "Manual")
+        row = self.app.db.get("012000161001")
+        dlg = DetailPopover(self.root, row,
+                            on_save=lambda upc, fields, base_fields=None: (True, row))
+        self.root.update()
+        self.assertTrue(dlg.manually_populated_var.get())
+        self.assertIn("Manually populated", dlg.manually_populated_check.cget("text"))
+        self.assertIn("Manually populated", dlg.badge_label.cget("text"))
+        fields, err = dlg._collect_fields()
+        self.assertEqual(err, "")
+        self.assertEqual(fields["manually_populated"], 1)
+        dlg.manually_populated_var.set(False)
+        fields, err = dlg._collect_fields()
+        self.assertEqual(fields["manually_populated"], 0)
+        dlg.destroy()
+        # When unchecked in the database, the normal ? unknown status returns.
+        self.app.db.update_fields("012000161001", {"manually_populated": 0}, history=False)
+        self.app.refresh_list()
+        self.root.update()
+        self.assertEqual(self.app.tree.item("012000161001")["values"][8], "? unknown")
 
 
 class TestCoposPopulate(unittest.TestCase):

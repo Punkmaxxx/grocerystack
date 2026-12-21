@@ -233,7 +233,7 @@ class DetailPopover(tk.Toplevel):
 
     PRICE_FIELDS = ("srp", "cost")
     INTEGER_FIELDS = ("shelf_stock", "back_stock", "quantity_on_hand")
-    FLAG_FIELDS = ("discontinued",)
+    FLAG_FIELDS = ("discontinued", "manually_populated")
 
     def __init__(self, parent, row: dict, on_refresh=None, on_save=None,
                  categories=None):
@@ -385,6 +385,18 @@ class DetailPopover(tk.Toplevel):
         self.discontinued_check.grid(
             row=grid_row, column=0, columnspan=4, sticky="w", pady=(2, 2))
         grid_row += 1
+        self.manually_populated_var = tk.BooleanVar(
+            value=bool(coerce_flag_safe(row.get("manually_populated"), "manually_populated")))
+        self.manually_populated_check = tk.Checkbutton(
+            form,
+            text="Manually populated — hide the Found / Not found highlight in the main table",
+            variable=self.manually_populated_var, command=clear_status,
+            font=MAC["font"] + (11,), fg=MAC["text"], bg=MAC["card"],
+            activebackground=MAC["card"], activeforeground=MAC["text"],
+            selectcolor="white", anchor="w", cursor="hand2")
+        self.manually_populated_check.grid(
+            row=grid_row, column=0, columnspan=4, sticky="w", pady=(2, 2))
+        grid_row += 1
         self.stock_warning_var = tk.StringVar(value="")
         self.stock_warning_label = tk.Label(
             form, textvariable=self.stock_warning_var,
@@ -518,7 +530,10 @@ class DetailPopover(tk.Toplevel):
             f"Added {self._short_ts(r.get('created_at'))}   ·   "
             f"Last scanned {self._short_ts(r.get('last_scanned_at'))}   ·   "
             f"Updated {self._short_ts(r.get('updated_at'))}")
-        if r.get("lookup_status") == "found":
+        if coerce_flag_safe(r.get("manually_populated"), "manually_populated"):
+            self.badge_label.configure(text="✎ Manually populated",
+                                       fg=MAC["secondary"])
+        elif r.get("lookup_status") == "found":
             self.badge_label.configure(text="✓ Identified online",
                                        fg=MAC["green"])
         else:
@@ -571,6 +586,7 @@ class DetailPopover(tk.Toplevel):
         else:
             fields["nutriments"] = ""
         fields["discontinued"] = 1 if self.discontinued_var.get() else 0
+        fields["manually_populated"] = 1 if self.manually_populated_var.get() else 0
         return fields, ""
 
     @classmethod
@@ -2325,7 +2341,8 @@ class ScannerApp:
                 r["upc"], title, r["brand"],
                 r["category"], r["size"], fmt_price(r.get("srp")),
                 fmt_price(r.get("cost")), r["quantity_on_hand"],
-                "✓ found" if r["lookup_status"] == "found" else "? unknown",
+                ("Manual" if coerce_flag_safe(r.get("manually_populated"), "manually_populated")
+                 else ("✓ found" if r["lookup_status"] == "found" else "? unknown")),
                 r.get("_db_label") or self.label))
         if prefer_code and self.tree.exists(prefer_code):
             self.tree.selection_set(prefer_code)
@@ -3472,7 +3489,8 @@ class ScannerApp:
                 r.get("category") or "", r.get("size") or "",
                 fmt_price(r.get("srp")), fmt_price(r.get("cost")),
                 r.get("quantity_on_hand", 0),
-                "✓ found" if r.get("lookup_status") == "found" else "? unknown",
+                ("Manual" if coerce_flag_safe(r.get("manually_populated"), "manually_populated")
+                 else ("✓ found" if r.get("lookup_status") == "found" else "? unknown")),
                 r.get("_db_label") or ""))
         if prefer_code and self.tree.exists(prefer_code):
             self.tree.selection_set(prefer_code)

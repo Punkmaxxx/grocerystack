@@ -15,6 +15,7 @@ export const FIELD_LABELS = {
   shelf_stock: "Shelf stock",
   back_stock: "Back stock",
   discontinued: "Discontinued",
+  manually_populated: "Manually populated",
   allergens: "Allergens",
   ingredients: "Ingredients",
   nutriments: "Nutriment JSON",
@@ -27,7 +28,7 @@ export const FIELD_LABELS = {
 
 const PRICE_FIELDS = new Set(["srp", "cost"]);
 const QTY_FIELDS = new Set(["shelf_stock", "back_stock", "quantity_on_hand", "quantity", "thrown_away"]);
-const FLAG_FIELDS = new Set(["discontinued"]);
+const FLAG_FIELDS = new Set(["discontinued", "manually_populated"]);
 
 function normalizeFlag(value) {
   if (value === true || value === 1 || value === "1") return 1;

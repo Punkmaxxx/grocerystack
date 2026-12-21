@@ -35,6 +35,11 @@ test("normalizeFieldValue / valuesEqual handle prices, quantities and text", () 
   assert.equal(valuesEqual("discontinued", 0, "false"), true);
   assert.equal(valuesEqual("discontinued", 0, 1), false);
   assert.equal(fieldLabel("discontinued"), "Discontinued");
+  assert.equal(normalizeFieldValue("manually_populated", "yes"), 1);
+  assert.equal(normalizeFieldValue("manually_populated", "0"), 0);
+  assert.equal(valuesEqual("manually_populated", 0, "false"), true);
+  assert.equal(valuesEqual("manually_populated", 0, 1), false);
+  assert.equal(fieldLabel("manually_populated"), "Manually populated");
 });
 
 test("parseFieldMeta tolerates missing/invalid JSON and non-objects", () => {

@@ -27,7 +27,7 @@ export async function handleSyncChanges(env, url) {
 const PRODUCT_COLS = [
   "db_slug", "upc", "title", "brand", "vendor", "description", "category",
   "gpc_category", "size", "image_url", "srp", "cost", "shelf_stock",
-  "back_stock", "discontinued", "allergens", "ingredients", "nutriments", "lookup_status",
+  "back_stock", "discontinued", "manually_populated", "allergens", "ingredients", "nutriments", "lookup_status",
   "lookup_sources", "quantity_on_hand", "last_scanned_at", "created_at",
   "updated_at", "rev", "deleted",
 ];
@@ -120,6 +120,7 @@ export async function handleSyncInventory(request, env, auth = null) {
       text(p.category), text(p.gpc_category), text(p.size),
       text(p.image_url), numOrNull(srp), numOrNull(p.cost), shelf, back,
       Number(p.discontinued || 0) ? 1 : 0,
+      Number(p.manually_populated || 0) ? 1 : 0,
       text(p.allergens), text(p.ingredients), text(p.nutriments),
       text(p.lookup_status || "not_found"), text(p.lookup_sources),
       qty,
@@ -285,6 +286,7 @@ export async function handleSyncInventoryAdd(request, env, auth = null) {
       text(p.category), text(p.gpc_category), text(p.size),
       text(p.image_url), numOrNull(srp), numOrNull(p.cost), shelf, back,
       Number(p.discontinued || 0) ? 1 : 0,
+      Number(p.manually_populated || 0) ? 1 : 0,
       text(p.allergens), text(p.ingredients), text(p.nutriments),
       text(p.lookup_status || "not_found"), text(p.lookup_sources),
       qty,

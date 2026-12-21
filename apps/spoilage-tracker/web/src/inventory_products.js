@@ -20,7 +20,7 @@ const TEXT_FIELDS = [
 ];
 const PRICE_FIELDS = ["srp", "cost"];
 const QTY_FIELDS = ["shelf_stock", "back_stock", "quantity_on_hand"];
-const FLAG_FIELDS = ["discontinued"];
+const FLAG_FIELDS = ["discontinued", "manually_populated"];
 const STOCK_EDITABLE_FIELDS = new Set(["quantity_on_hand", "shelf_stock", "back_stock"]);
 const EDITABLE_FIELDS = [
   ...TEXT_FIELDS, ...PRICE_FIELDS, ...QTY_FIELDS, ...FLAG_FIELDS,
@@ -45,7 +45,7 @@ function parseFlagInput(value) {
 }
 
 function historyValue(value, field = "") {
-  if (field === "discontinued") return toFlag(value) ? "yes" : "no";
+  if (FLAG_FIELDS.includes(field)) return toFlag(value) ? "yes" : "no";
   if (value === null || value === undefined || value === "") return "—";
   const s = String(value);
   return s.length > 32 ? `${s.slice(0, 29)}…` : s;
@@ -138,7 +138,7 @@ function normalizeRestoreProduct(payload, dbSlug, upc, existing) {
   const defaults = {
     ...Object.fromEntries(TEXT_FIELDS.map((f) => [f, ""])),
     srp: null, cost: null,
-    shelf_stock: 0, back_stock: 0, discontinued: 0,
+    shelf_stock: 0, back_stock: 0, discontinued: 0, manually_populated: 0,
     quantity_on_hand: 0,
     lookup_status: "not_found", lookup_sources: "",
     last_scanned_at: "", created_at: nowIso(), created_by: "",
@@ -443,7 +443,8 @@ export async function handleUpdateProduct(request, env, upc, url, auth = null) {
     } else if (FLAG_FIELDS.includes(key)) {
       const flag = parseFlagInput(body[key]);
       if (flag === null) {
-        return apiError("bad_input", "Discontinued must be yes or no.", 400);
+        const label = key === "discontinued" ? "Discontinued" : "Manually populated";
+        return apiError("bad_input", `${label} must be yes or no.`, 400);
       }
       updates[key] = flag;
     } else {
@@ -875,7 +876,7 @@ export async function drainLookupQueue(env, opts = {}) {
 // ---------------------------------------------------------------------------
 
 const RESTORE_COLS = [
-  ...TEXT_FIELDS, "srp", "cost", "shelf_stock", "back_stock", "discontinued",
+  ...TEXT_FIELDS, "srp", "cost", "shelf_stock", "back_stock", "discontinued", "manually_populated",
   "lookup_status", "lookup_sources", "quantity_on_hand", "last_scanned_at",
   "created_at", "created_by", "updated_by", "field_updates",
 ];
@@ -931,7 +932,7 @@ async function restoreInventoryProductRow(env, { dbSlug, upc, snapshot, auth }) 
 const MOVE_COPY_COLS = [
   "title", "brand", "vendor", "description", "category", "gpc_category",
   "size", "image_url", "srp", "cost", "shelf_stock", "back_stock",
-  "discontinued", "allergens", "ingredients", "nutriments", "lookup_status",
+  "discontinued", "manually_populated", "allergens", "ingredients", "nutriments", "lookup_status",
   "lookup_sources", "quantity_on_hand", "last_scanned_at", "created_at",
   "created_by", "field_updates",
 ];

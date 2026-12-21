@@ -14,7 +14,7 @@ const TEXT_FIELDS = [
 ];
 const PRICE_FIELDS = ["srp", "cost"];
 const QTY_FIELDS = ["shelf_stock", "back_stock", "quantity_on_hand"];
-const FLAG_FIELDS = ["discontinued"];
+const FLAG_FIELDS = ["discontinued", "manually_populated"];
 const STOCK_EDITABLE_FIELDS = ["quantity_on_hand", "shelf_stock", "back_stock"];
 const EDITABLE_FIELDS = [
   ...TEXT_FIELDS, ...PRICE_FIELDS, ...QTY_FIELDS, ...FLAG_FIELDS,
@@ -34,6 +34,7 @@ export function mapProduct(row) {
     shelf_stock: Number(row.shelf_stock || 0),
     back_stock: Number(row.back_stock || 0),
     discontinued: Number(row.discontinued || 0) ? 1 : 0,
+    manually_populated: Number(row.manually_populated || 0) ? 1 : 0,
     srp: row.srp === null || row.srp === undefined ? null : Number(row.srp),
     cost: row.cost === null || row.cost === undefined ? null : Number(row.cost),
     lookup_status: row.lookup_status || "not_found",

@@ -966,6 +966,7 @@ CREATE TABLE IF NOT EXISTS products (
     shelf_stock      INTEGER DEFAULT 0,           -- units on shelf
     back_stock       INTEGER DEFAULT 0,           -- units in back stock
     discontinued     INTEGER NOT NULL DEFAULT 0,  -- kept for reference, no longer carried
+    manually_populated INTEGER NOT NULL DEFAULT 0, -- manually populated; hide Found/Not found highlight
     allergens        TEXT DEFAULT '',
     ingredients      TEXT DEFAULT '',
     nutriments       TEXT DEFAULT '',
@@ -1074,7 +1075,7 @@ TEXT_FIELDS = ("title", "brand", "vendor", "description", "category",
                "ingredients", "nutriments")
 PRICE_FIELDS = ("srp", "cost")
 INTEGER_FIELDS = ("shelf_stock", "back_stock", "quantity_on_hand")
-FLAG_FIELDS = ("discontinued",)
+FLAG_FIELDS = ("discontinued", "manually_populated")
 MAX_QUANTITY = 100_000_000
 
 
@@ -1089,7 +1090,7 @@ def coerce_flag(value, field: str = "discontinued") -> int:
         return 1
     if text in ("", "0", "false", "no", "off"):
         return 0
-    label = "Discontinued" if field == "discontinued" else field
+    label = {"discontinued": "Discontinued", "manually_populated": "Manually populated"}.get(field, field)
     raise ValueError(f"{label} must be yes or no")
 
 
@@ -1464,6 +1465,7 @@ class InventoryDB:
             "srp": "SRP", "cost": "Cost",
             "quantity_on_hand": "Quantity", "shelf_stock": "Shelf stock",
             "back_stock": "Back stock", "discontinued": "Discontinued",
+            "manually_populated": "Manually populated",
         }.get(field, field)
 
     @staticmethod
@@ -1722,6 +1724,11 @@ class InventoryDB:
                 "ALTER TABLE products ADD COLUMN discontinued "
                 "INTEGER NOT NULL DEFAULT 0")
             cols.add("discontinued")
+        if "manually_populated" not in cols:
+            self.conn.execute(
+                "ALTER TABLE products ADD COLUMN manually_populated "
+                "INTEGER NOT NULL DEFAULT 0")
+            cols.add("manually_populated")
         if "lookup_attempted_at" not in cols:
             self.conn.execute(
                 "ALTER TABLE products ADD COLUMN lookup_attempted_at "

@@ -111,9 +111,9 @@ Run from the repo root (Tk GUI tests need a display; use `xvfb-run -a` headless)
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results: inventory 152/152, spoilage 39/39 (3 skipped),
+Snapshot test results: inventory 156/156, spoilage 39/39 (3 skipped),
 copos-sim 42/42 (6 skipped), copos-bridge 50/50 (6 skipped) + integration 1/1,
-web 86/86 — all passing after sanitization.
+web 88/88 — all passing after sanitization.
 
 ## License
 

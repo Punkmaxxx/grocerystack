@@ -379,6 +379,7 @@ body.modal-open { overflow: hidden; }
 tbody tr.level-notfound td { background: #fff8e1 !important; color: #5c4a00; }
 td.status-cell.found { color: #146c2e; }
 td.status-cell.missing { color: #8a5a00; }
+td.status-cell.manual { color: var(--secondary); }
 .manage-list { display: flex; flex-direction: column; }
 .db-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--separator); }
 .db-row:last-child { border-bottom: none; }

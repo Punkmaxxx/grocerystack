@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -180,47 +181,91 @@ def build_payloads(src: Path, rules: dict, src_name: str,
             continue
         payload[rel] = sanitized
 
-    # Optional: undo specific upstream commits in this snapshot (rules ->
-    # strip_changes). Groceryslim uses this to keep POS-integration features
-    # out while still tracking the rest of upstream HEAD.
+    # Optional: remove specific upstream commits from this snapshot (rules ->
+    # strip_changes), e.g. to keep POS-integration features out of Groceryslim.
+    # Each commit's diff is reverse-applied with a 3-way merge in a throwaway
+    # clone of upstream HEAD, so later commits touching the same files are
+    # preserved. Paths that conflict need a pre-resolved replacement file in
+    # the entry's "resolutions" map; excluded files and file_overrides are
+    # skipped. Honours BUT does not replace --worktree snapshots of the tree.
     strip_log = []
-    for entry in rules.get("strip_changes", {}).get(src_name, []):
-        ref = entry["commit"]
-        full = git_run(src, ["rev-parse", ref]).stdout.decode().strip()
-        parent_proc = git_run(src, ["rev-parse", f"{ref}^"])
-        if not full or parent_proc.returncode != 0:
-            print(f"ERROR: cannot resolve strip commit {ref} in {src_name}", file=sys.stderr)
-            raise SystemExit(2)
-        parent = parent_proc.stdout.decode().strip()
-        subject = git_run(src, ["show", "-s", "--format=%s", full]).stdout.decode("utf-8", "replace").strip()
-        reverted, dropped = [], []
-        for rel in changed_paths(src, full):
-            if is_excluded(rel, rules):
-                continue
-            rel_key = f"{src_name}/{rel}"
-            has_parent = git_run(src, ["cat-file", "-e", f"{parent}:{rel}"]).returncode == 0
-            if has_parent:
-                try:
-                    data = read_blob(src, parent, rel)
-                except FileNotFoundError:
-                    continue
-                sanitized = sanitize_payload(data, rel, rel_key, rules, allow_binary, redaction_counts)
-                if sanitized is None:
-                    payload.pop(rel, None)
-                    dropped.append(rel)
-                else:
-                    payload[rel] = sanitized
-                    reverted.append(rel)
-            else:
-                payload.pop(rel, None)
-                dropped.append(rel)
-        strip_log.append({
-            "commit": full[:10],
-            "subject": subject,
-            "reason": entry.get("reason", ""),
-            "paths_reverted": reverted,
-            "paths_dropped": dropped,
-        })
+    strip_entries = rules.get("strip_changes", {}).get(src_name, [])
+    if strip_entries:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / "repo"
+            clone = subprocess.run(
+                ["git", "clone", "-q", "--shared", "--no-checkout", str(src), str(tmp)],
+                capture_output=True, check=False,
+            )
+            if clone.returncode != 0 or subprocess.run(
+                ["git", "-C", str(tmp), "checkout", "-q", "HEAD"], capture_output=True, check=False
+            ).returncode != 0:
+                print(f"ERROR: temp clone failed for {src_name}: "
+                      f"{clone.stderr.decode('utf-8', 'replace').strip()}", file=sys.stderr)
+                raise SystemExit(2)
+            for entry in strip_entries:
+                ref = entry["commit"]
+                full_proc = git_run(src, ["rev-parse", ref])
+                parent_proc = git_run(src, ["rev-parse", f"{ref}^"])
+                if full_proc.returncode != 0 or parent_proc.returncode != 0:
+                    print(f"ERROR: cannot resolve strip commit {ref} in {src_name}", file=sys.stderr)
+                    raise SystemExit(2)
+                full = full_proc.stdout.decode().strip()
+                subject = git_run(src, ["show", "-s", "--format=%s", full]).stdout.decode("utf-8", "replace").strip()
+                patch = git_run(src, ["show", full, "--format="]).stdout
+                subprocess.run(
+                    ["git", "-C", str(tmp), "apply", "-R", "--3way"],
+                    input=patch, capture_output=True, check=False,
+                )
+                status_raw = subprocess.run(
+                    ["git", "-C", str(tmp), "status", "--porcelain", "-z"],
+                    capture_output=True, check=False,
+                ).stdout.decode("utf-8", "surrogateescape")
+                resolutions = entry.get("resolutions", {})
+                reverted, dropped, missing = [], [], []
+                for item in status_raw.split("\0"):
+                    if len(item) < 4:
+                        continue
+                    code, rel = item[:2], item[3:]
+                    if is_excluded(rel, rules) or rel in overrides:
+                        continue
+                    if "U" in code:
+                        res_src = resolutions.get(rel)
+                        if not res_src:
+                            missing.append(rel)
+                            continue
+                        data = (REPO_ROOT / res_src).read_bytes()
+                    elif "D" in code:
+                        payload.pop(rel, None)
+                        dropped.append(rel)
+                        continue
+                    else:
+                        full_path = tmp / rel
+                        if not full_path.is_file():
+                            payload.pop(rel, None)
+                            dropped.append(rel)
+                            continue
+                        data = full_path.read_bytes()
+                    rel_key = f"{src_name}/{rel}"
+                    sanitized = sanitize_payload(data, rel, rel_key, rules, allow_binary, redaction_counts)
+                    if sanitized is None:
+                        payload.pop(rel, None)
+                        dropped.append(rel)
+                    else:
+                        payload[rel] = sanitized
+                        reverted.append(rel)
+                if missing:
+                    print(f"ERROR: strip commit {ref} has conflicts without resolutions for "
+                          f"{src_name}: {sorted(set(missing))}", file=sys.stderr)
+                    raise SystemExit(2)
+                strip_log.append({
+                    "commit": full[:10],
+                    "subject": subject,
+                    "reason": entry.get("reason", ""),
+                    "mode": "reverse-3way",
+                    "paths_reverted": sorted(set(reverted)),
+                    "paths_dropped": sorted(set(dropped)),
+                })
 
     # Files that belong to every snapshot (e.g. the root LICENSE). An upstream
     # tracked file of the same name always wins.

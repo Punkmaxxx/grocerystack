@@ -25,7 +25,7 @@
   const EXPORT_FIELDS = [
     "db_slug", "upc", "title", "brand", "vendor", "description",
     "category", "gpc_category", "size", "image_url", "srp", "cost",
-    "shelf_stock", "back_stock", "discontinued", "allergens", "ingredients",
+    "shelf_stock", "back_stock", "discontinued", "manually_populated", "allergens", "ingredients",
     "nutriments", "lookup_status", "lookup_sources", "quantity_on_hand",
     "last_scanned_at", "created_at", "updated_at", "updated_by",
   ];
@@ -38,7 +38,7 @@
   ];
   const PRICE_FIELDS = new Set(["srp", "cost"]);
   const STOCK_FIELDS = new Set(["shelf_stock", "back_stock", "quantity_on_hand"]);
-  const FLAG_FIELDS = new Set(["discontinued"]);
+  const FLAG_FIELDS = new Set(["discontinued", "manually_populated"]);
 
   const state = {
     authed: false,
@@ -93,7 +93,8 @@
   let dqPreview = { proposals: [], selected: new Set(), targets: null, sourceSlug: null };
   const METADATA_FIELD_IDS = ["pfTitle", "pfBrand", "pfVendor", "pfCategory",
     "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfAllergens",
-    "pfDescription", "pfIngredients", "pfNutriments", "pfDiscontinued"];
+    "pfDescription", "pfIngredients", "pfNutriments", "pfDiscontinued",
+    "pfManuallyPopulated"];
 
   function $(id) { return document.getElementById(id); }
   function opId() {
@@ -1074,13 +1075,15 @@ function effectivePermissions() {
     const marks = auditSets(state.dbSlug);
     for (const p of rows) {
       const found = p.lookup_status === "found";
+      const manual = Boolean(Number(p.manually_populated || 0));
+      const statusLabel = manual ? "Manual" : (found ? "Found" : "Not found");
       const key = rowKeyFor(p);
       const tr = document.createElement("tr");
       tr.dataset.upc = p.upc;
       tr.dataset.rowKey = key;
       const selected = selSet.has(key);
       const focused = state.selectedUpc === key;
-      let trClass = (found ? "level-ok" : "level-notfound")
+      let trClass = ((manual || found) ? "level-ok" : "level-notfound")
         + (selected ? " selected" : "") + (focused ? " focused" : "");
       if (Number(p.discontinued || 0)) trClass += " discontinued-row";
       if (state.auditMode && !allView) {
@@ -1112,9 +1115,9 @@ function effectivePermissions() {
       }
 
       const statusTd = document.createElement("td");
-      statusTd.className = "status-cell " + (found ? "found" : "missing");
+      statusTd.className = "status-cell " + (manual ? "manual" : (found ? "found" : "missing"));
       if (tableMode || allView) {
-        statusTd.textContent = found ? "Found" : "Not found";
+        statusTd.textContent = statusLabel;
       } else {
         const statusWrap = document.createElement("span");
         statusWrap.className = "row-select-wrap";
@@ -1134,7 +1137,7 @@ function effectivePermissions() {
         });
         const statusText = document.createElement("span");
         statusText.className = "status-text";
-        statusText.textContent = found ? "Found" : "Not found";
+        statusText.textContent = statusLabel;
         statusWrap.append(cb, statusText);
         statusTd.appendChild(statusWrap);
       }
@@ -1553,6 +1556,7 @@ function effectivePermissions() {
     el.productModalMeta.textContent =
       `Lookup: ${product.lookup_status || "not_found"}` +
       (product.lookup_sources ? ` (${product.lookup_sources})` : "") +
+      (Boolean(Number(product.manually_populated || 0)) ? " · manually populated" : "") +
       ` · DB: ${product.db_slug}` +
       (product.updated_by ? ` · last edited by ${product.updated_by}` : "") +
       ` · rev ${product.rev ?? 0}`;
@@ -2331,6 +2335,7 @@ function effectivePermissions() {
     el.pfBack.value = String(product.back_stock ?? 0);
     el.pfQuantity.value = String(product.quantity_on_hand ?? 0);
     el.pfDiscontinued.checked = Boolean(Number(product.discontinued || 0));
+    el.pfManuallyPopulated.checked = Boolean(Number(product.manually_populated || 0));
     categorySelectValue(product.category || "");
     for (const id of METADATA_FIELD_IDS) el[id].disabled = !perms.canEditProductMetadata;
     el.pfShelf.disabled = !canStock;
@@ -2430,6 +2435,7 @@ function effectivePermissions() {
       for (const [key, id] of FORM_FIELDS) desired[key] = el[id].value;
       desired.category = el.pfCategory.value;
       desired.discontinued = el.pfDiscontinued.checked ? 1 : 0;
+      desired.manually_populated = el.pfManuallyPopulated.checked ? 1 : 0;
       for (const [key, inputEl, label] of [["srp", el.pfSrp, "SRP"], ["cost", el.pfCost, "Cost"]]) {
         const raw = inputEl.value.trim();
         if (raw === "") {
@@ -2598,11 +2604,13 @@ function effectivePermissions() {
       el.pfBack.value = String(updated.back_stock ?? 0);
       el.pfQuantity.value = String(updated.quantity_on_hand ?? 0);
       el.pfDiscontinued.checked = Boolean(Number(updated.discontinued || 0));
+      el.pfManuallyPopulated.checked = Boolean(Number(updated.manually_populated || 0));
       categorySelectValue(updated.category || "");
       updateStockWarning();
       el.productModalMeta.textContent =
         `Lookup: ${updated.lookup_status || "not_found"}` +
         (updated.lookup_sources ? ` (${updated.lookup_sources})` : "") +
+        (Boolean(Number(updated.manually_populated || 0)) ? " · manually populated" : "") +
         ` · DB: ${updated.db_slug}`;
       el.productModalTitle.textContent = "Product details";
       state.editing = updated;
@@ -3929,6 +3937,7 @@ function effectivePermissions() {
         ? 0 : Number(p.back_stock || 0),
       srp: priceOrNull(srpRaw),
       cost: priceOrNull(p.cost),
+      manually_populated: Number(p.manually_populated || 0) ? 1 : 0,
       lookup_status: p.lookup_status === "found" ? "found" : "not_found",
       lookup_sources: p.lookup_sources || "",
       last_scanned_at: p.last_scanned_at || "",
@@ -4688,7 +4697,7 @@ function effectivePermissions() {
       "productModal", "productModalTitle", "productModalUpc", "productModalMeta",
       "productForm", "pfTitle", "pfBrand", "pfVendor", "pfCategory",
       "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfShelf", "pfBack",
-      "pfQuantity", "pfDiscontinued", "pfStockWarning", "pfAllergens",
+      "pfQuantity", "pfDiscontinued", "pfManuallyPopulated", "pfStockWarning", "pfAllergens",
       "pfDescription", "pfIngredients", "pfNutriments", "pfError",
       "pfRelookupBtn", "pfCancelBtn", "pfSaveBtn", "pfSaveCloseBtn",
       "newDbModal", "newDbForm", "newDbLabel", "newDbError", "newDbCancel",
