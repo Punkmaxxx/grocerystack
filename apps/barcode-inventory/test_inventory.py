@@ -27,7 +27,8 @@ import inventory_db
 from inventory_db import (DEFAULT_DATABASE_LABEL, DatabaseRegistry,
                           InventoryDB, display_label, is_valid_gtin,
                           normalize_code, slugify)
-from scanner_app import DetailPopover, ScannerApp, is_rapid_sequence, sort_rows
+from scanner_app import (DetailPopover, ScannerApp, is_rapid_sequence,
+                          needs_lookup_highlight, sort_rows)
 
 
 class TestGtinValidation(unittest.TestCase):
@@ -4062,6 +4063,44 @@ class TestWorkflowGui(unittest.TestCase):
         win.destroy()
 
 
+class TestWorkflowWindowSessionRestore(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.root = tk.Tk()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def test_cached_session_refreshes_signed_in_and_avoids_signin_required_banner(self):
+        import workflow_ui
+        ident = workflow_identity("admin", [], False)
+        class CachedClient(FakeWorkflowClient):
+            def __init__(self):
+                super().__init__(identity=ident)
+                self.signed_in = False
+                self.restored = False
+            def restore(self):
+                self.restored = True
+                self.signed_in = True
+                self.last_error = ""
+                return self.identity
+        client = CachedClient()
+        seen = []
+        win = workflow_ui.WorkflowWindow(self.root, client=client, on_identity=seen.append, app_name="Test")
+        self.root.update()
+        self.assertTrue(client.restored)
+        self.assertTrue(client.signed_in)
+        self.assertTrue(win.main_container.winfo_manager())
+        self.assertFalse(win.login_container.winfo_manager())
+        self.assertNotIn("sign in required", win.user_var.get())
+        self.assertEqual(win.status_var.get(), "Connected")
+        self.assertEqual(seen[-1]["user"]["username"], "admin1")
+        win.destroy()
+
+
 class TestScannerWorkflowPermissions(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
@@ -4134,6 +4173,180 @@ class TestScannerWorkflowPermissions(unittest.TestCase):
 
 
 
+class TestDetailPopoverPaste(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.row = {"upc": "729943853626", "title": "HELLO WORLD",
+                    "brand": "", "vendor": "", "category": "", "size": "",
+                    "gpc_category": "", "image_url": "", "srp": None, "cost": None,
+                    "shelf_stock": 0, "back_stock": 0, "quantity_on_hand": 0,
+                    "description": "hello world", "allergens": "", "ingredients": "",
+                    "nutriments": "{}", "discontinued": 0, "manually_populated": 0,
+                    "lookup_status": "found", "lookup_sources": "",
+                    "created_at": "", "updated_at": ""}
+        self.dlg = DetailPopover(self.root, self.row, on_save=lambda *a, **k: (True, self.row))
+        self.root.update()
+
+    def tearDown(self):
+        try:
+            self.dlg.destroy()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _entry_for(self, key):
+        import tkinter as tk
+        target = str(self.dlg.vars[key])
+        def walk(w):
+            for child in w.winfo_children():
+                if isinstance(child, tk.Entry) and str(child.cget("textvariable")) == target:
+                    return child
+                found = walk(child)
+                if found is not None:
+                    return found
+            return None
+        return walk(self.dlg)
+
+    def test_paste_replaces_selected_entry_and_text(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append("PASTED")
+        self.root.update()
+        entry = self._entry_for("title")
+        self.assertIsNotNone(entry)
+        entry.select_range(2, 7)
+        entry.icursor(7)
+        entry.event_generate("<<Paste>>")
+        self.root.update()
+        self.assertEqual(self.dlg.vars["title"].get(), "HEPASTEDORLD")
+        # Paste with no selection still inserts at the cursor.
+        entry.selection_clear()
+        entry.icursor("end")
+        entry.event_generate("<<Paste>>")
+        self.root.update()
+        self.assertEqual(self.dlg.vars["title"].get(), "HEPASTEDORLD" + "PASTED")
+        # Multi-line Text widgets also replace the selected range.
+        desc = self.dlg.text_widgets["description"]
+        self.assertEqual(desc.get("1.0", "end-1c"), "hello world")
+        desc.tag_add("sel", "1.3", "1.8")
+        desc.mark_set("insert", "1.8")
+        desc.event_generate("<<Paste>>")
+        self.root.update()
+        self.assertEqual(desc.get("1.0", "end-1c"), "helPASTEDrld")
+
+
+class TestDetailPopoverEnterSave(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.root = tk.Tk()
+        self.root.geometry("700x820")
+        self.row = {"upc": "729943853626", "title": "HELLO WORLD",
+                    "brand": "", "vendor": "", "category": "", "size": "",
+                    "gpc_category": "", "image_url": "", "srp": None, "cost": None,
+                    "shelf_stock": 0, "back_stock": 0, "quantity_on_hand": 0,
+                    "description": "hello world", "allergens": "", "ingredients": "",
+                    "nutriments": "{}", "discontinued": 0, "manually_populated": 0,
+                    "lookup_status": "found", "lookup_sources": "",
+                    "created_at": "", "updated_at": ""}
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _make(self, saved):
+        def on_save(upc, fields, base_fields=None):
+            saved.append((upc, fields, base_fields))
+            merged = dict(self.row)
+            merged.update(fields)
+            return True, merged
+        dlg = DetailPopover(self.root, self.row, on_save=on_save)
+        self.root.update()
+        return dlg
+
+    def _entry_for(self, dlg, key):
+        import tkinter as tk
+        target = str(dlg.vars[key])
+        def walk(w):
+            for child in w.winfo_children():
+                if isinstance(child, tk.Entry) and str(child.cget("textvariable")) == target:
+                    return child
+                found = walk(child)
+                if found is not None:
+                    return found
+            return None
+        return walk(dlg)
+
+    def test_enter_and_keypad_enter_save_and_close(self):
+        saved = []
+        dlg = self._make(saved)
+        entry = self._entry_for(dlg, "title")
+        dlg.vars["title"].set("NEW TITLE")
+        entry.focus_force(); self.root.update()
+        entry.event_generate("<Return>")
+        self.root.update()
+        self.assertEqual(saved[0][1], {"title": "NEW TITLE"})
+        self.assertFalse(dlg.winfo_exists(), "Enter should save and close")
+        # Numpad Enter too.
+        saved2 = []
+        dlg2 = self._make(saved2)
+        e2 = self._entry_for(dlg2, "brand")
+        dlg2.vars["brand"].set("NEW BRAND")
+        e2.focus_force(); self.root.update()
+        e2.event_generate("<KP_Enter>")
+        self.root.update()
+        self.assertEqual(saved2[0][1], {"brand": "NEW BRAND"})
+        self.assertFalse(dlg2.winfo_exists(), "KP_Enter should save and close")
+
+    def test_multiline_enter_adds_newline_and_ctrl_enter_saves(self):
+        saved = []
+        dlg = self._make(saved)
+        desc = dlg.text_widgets["description"]
+        desc.focus_force(); self.root.update()
+        desc.mark_set("insert", "end-1c")
+        desc.event_generate("<Return>")
+        self.root.update()
+        self.assertTrue(dlg.winfo_exists(), "plain Enter in multiline Text stays open")
+        self.assertIn("\n", desc.get("1.0", "end-1c"))
+        desc.insert("end-1c", "changed")
+        desc.event_generate("<Control-Return>")
+        self.root.update()
+        self.assertFalse(dlg.winfo_exists(), "Ctrl+Enter saves and closes from Text")
+        self.assertIn("description", saved[0][1])
+        self.assertIn("changed", saved[0][1]["description"])
+
+
+class TestNotFoundHighlight(unittest.TestCase):
+    """Desktop table highlight matches the web `.level-notfound` rule."""
+
+    def test_not_found_rows_highlight(self):
+        self.assertTrue(needs_lookup_highlight({"lookup_status": "not_found"}))
+        self.assertTrue(needs_lookup_highlight({"lookup_status": ""}))
+        self.assertTrue(needs_lookup_highlight({}))
+
+    def test_found_rows_do_not_highlight(self):
+        self.assertFalse(needs_lookup_highlight({"lookup_status": "found"}))
+        self.assertFalse(needs_lookup_highlight({"lookup_status": "FOUND"}))
+
+    def test_manual_populate_unhighlights(self):
+        self.assertFalse(needs_lookup_highlight(
+            {"lookup_status": "not_found", "manually_populated": 1}))
+        self.assertFalse(needs_lookup_highlight(
+            {"lookup_status": "not_found", "manually_populated": "1"}))
+        self.assertFalse(needs_lookup_highlight(
+            {"lookup_status": "", "manually_populated": True}))
+        # Unchecked / missing flag keeps the highlight.
+        self.assertTrue(needs_lookup_highlight(
+            {"lookup_status": "not_found", "manually_populated": 0}))
+        self.assertTrue(needs_lookup_highlight(
+            {"lookup_status": "not_found", "manually_populated": "0"}))
+
+
 class TestManualPopulatedGui(unittest.TestCase):
     def setUp(self):
         import tkinter as tk
@@ -4143,6 +4356,7 @@ class TestManualPopulatedGui(unittest.TestCase):
         try:
             d.record_scan("012000161001", {"lookup_status": "not_found", "title": "Mystery Item"}, [], 1)
             d.update_fields("012000161001", {"manually_populated": 1}, history=False)
+            d.record_scan("012000161002", {"lookup_status": "found", "title": "Identified Item"}, ["seed"], 2)
         finally:
             d.close()
         self.root = tk.Tk()
@@ -4156,11 +4370,16 @@ class TestManualPopulatedGui(unittest.TestCase):
             pass
         shutil.rmtree(self.td, ignore_errors=True)
 
-    def test_main_table_status_shows_manual_and_hides_lookup_found_label(self):
+    def test_main_table_omits_lookup_column_and_details_show_manual(self):
         self.app.refresh_list()
         self.root.update()
         item = self.app.tree.item("012000161001")
-        self.assertEqual(item["values"][8], "Manual")
+        self.assertEqual(len(item["values"]), 9)
+        self.assertEqual(item["values"][8], "Dairy")
+        headings = [str(self.app.tree.heading(c)["text"]) for c in self.app.tree["columns"]]
+        self.assertNotIn("Lookup", headings)
+        self.assertEqual(headings, ["UPC/EAN", "Product", "Brand", "Category",
+                                    "Size", "SRP", "Cost", "Qty", "Database"])
         row = self.app.db.get("012000161001")
         dlg = DetailPopover(self.root, row,
                             on_save=lambda upc, fields, base_fields=None: (True, row))
@@ -4175,11 +4394,112 @@ class TestManualPopulatedGui(unittest.TestCase):
         fields, err = dlg._collect_fields()
         self.assertEqual(fields["manually_populated"], 0)
         dlg.destroy()
-        # When unchecked in the database, the normal ? unknown status returns.
+        # Unchecking still leaves the table clean (no Lookup column).
         self.app.db.update_fields("012000161001", {"manually_populated": 0}, history=False)
         self.app.refresh_list()
         self.root.update()
-        self.assertEqual(self.app.tree.item("012000161001")["values"][8], "? unknown")
+        item2 = self.app.tree.item("012000161001")
+        self.assertEqual(len(item2["values"]), 9)
+        self.assertEqual(item2["values"][8], "Dairy")
+        # ... and restores the Not found row highlight (web parity).
+        self.assertIn("not-found", item2["tags"])
+
+    def test_not_found_row_tags_follow_manual_populate_checkbox(self):
+        self.app.refresh_list()
+        self.root.update()
+        # Manual flag ticked: not highlighted; found row also normal (even/odd).
+        self.assertNotIn("not-found", self.app.tree.item("012000161001")["tags"])
+        self.assertNotIn("not-found", self.app.tree.item("012000161002")["tags"])
+        self.assertIn(self.app.tree.item("012000161002")["tags"][0], ("even", "odd"))
+        # Uncheck via the real save path -> row picks up the warning tint.
+        ok, row = self.app._save_product("012000161001", {"manually_populated": 0})
+        self.assertTrue(ok)
+        self.root.update()
+        self.assertIn("not-found", self.app.tree.item("012000161001")["tags"])
+        self.assertNotIn("not-found", self.app.tree.item("012000161002")["tags"])
+        # Re-tick via the real save path -> highlight removed again.
+        ok, row = self.app._save_product("012000161001", {"manually_populated": 1})
+        self.assertTrue(ok)
+        self.root.update()
+        self.assertNotIn("not-found", self.app.tree.item("012000161001")["tags"])
+
+
+class TestTreeHeaderInteractions(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+        self.td = tempfile.mkdtemp()
+        self.registry = DatabaseRegistry(base_dir=Path(self.td) / "databases")
+        d = self.registry.open("Dairy")
+        try:
+            d.record_scan("012000161001", {"lookup_status": "found", "title": "Zebra Milk", "category": "Snacks"}, [], 1)
+            d.record_scan("012000161002", {"lookup_status": "found", "title": "Apple Juice", "category": "Beverages"}, [], 1)
+            d.record_scan("012000161003", {"lookup_status": "found", "title": "Milk", "category": "Cheese"}, [], 1)
+        finally:
+            d.close()
+        self.root = tk.Tk()
+        self.root.geometry("1200x820")
+        self.app = ScannerApp(self.root, registry=self.registry, label="Dairy")
+        self.root.update()
+        self.root.update_idletasks()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def _col_geometry(self, col):
+        x = 0
+        for c in self.app.tree["columns"]:
+            w = int(self.app.tree.column(c, "width"))
+            if c == col:
+                return x, w
+            x += w
+        raise AssertionError(col)
+
+    def test_category_header_sorts_and_separator_resizes_without_opening_editor(self):
+        tree = self.app.tree
+        x, w = self._col_geometry("category")
+        cx, sep = x + w // 2, x + w
+        tree.event_generate("<Button-1>", x=cx, y=8)
+        tree.event_generate("<ButtonRelease-1>", x=cx, y=8)
+        self.root.update()
+        self.assertEqual(self.app._sort_col, "category")
+        self.assertEqual(self.app._sort_desc, False)
+        self.assertIn("▲", tree.heading("category")["text"])
+        tree.event_generate("<Button-1>", x=cx, y=8)
+        tree.event_generate("<ButtonRelease-1>", x=cx, y=8)
+        self.root.update()
+        self.assertEqual(self.app._sort_col, "category")
+        self.assertTrue(self.app._sort_desc)
+        self.assertIn("▼", tree.heading("category")["text"])
+        # Second click sorts by category descending (Snacks, Cheese, Beverages).
+        vals = [tree.item(i, "values")[3] for i in tree.get_children()]
+        self.assertEqual(vals, ["Snacks", "Cheese", "Beverages"])
+        # Drag the Category column separator: width changes, no category editor opens.
+        w0 = int(tree.column("category", "width"))
+        tree.event_generate("<Button-1>", x=sep - 1, y=8)
+        tree.event_generate("<B1-Motion>", x=sep + 55, y=8)
+        tree.event_generate("<ButtonRelease-1>", x=sep + 55, y=8)
+        self.root.update()
+        self.root.after(60, lambda: None)
+        self.root.update()
+        self.assertGreater(int(tree.column("category", "width")), w0)
+        self.assertIsNone(getattr(self.app, "_cat_editor", None))
+        # Clicking a real data-row category cell still opens the inline editor.
+        first = tree.get_children()[0]
+        bbox = tree.bbox(first, "category")
+        self.assertTrue(bbox)
+        bx, by, bw, bh = bbox
+        tree.event_generate("<Button-1>", x=bx + bw // 2, y=by + bh // 2)
+        tree.event_generate("<ButtonRelease-1>", x=bx + bw // 2, y=by + bh // 2)
+        self.root.update()
+        import time as _time
+        _time.sleep(0.1)
+        self.root.update()
+        self.assertIsNotNone(getattr(self.app, "_cat_editor", None))
+        self.app._close_inline_category_editor()
 
 
 class TestCoposPopulate(unittest.TestCase):

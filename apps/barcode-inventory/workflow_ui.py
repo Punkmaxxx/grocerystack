@@ -340,6 +340,21 @@ class WorkflowWindow(tk.Toplevel, LoginMixin):
         super().__init__(parent)
         self.client = client or WorkflowClient()
         self.on_identity = on_identity
+        # Cached session cookies are loaded at app start, but signed_in only
+        # becomes true after an online /api/session refresh.  Refresh here so
+        # an already-logged-in desktop user doesn't see the "sign in required"
+        # offline banner.
+        if not getattr(self.client, "signed_in", False):
+            restore = getattr(self.client, "restore", None)
+            if callable(restore):
+                try:
+                    restore()
+                except Exception as exc:
+                    if not getattr(self.client, "last_error", ""):
+                        try:
+                            self.client.last_error = str(exc)
+                        except Exception:
+                            pass
         self.title(f"{app_name} — Workflow, tasks & inbox")
         self.geometry("1080x760")
         self.minsize(900, 620)
@@ -686,6 +701,15 @@ class WorkflowWindow(tk.Toplevel, LoginMixin):
     def refresh_all(self):
         if not self.identity:
             return
+        if not getattr(self.client, "signed_in", False):
+            restore = getattr(self.client, "restore", None)
+            if callable(restore):
+                try:
+                    restore()
+                except Exception:
+                    pass
+                if getattr(self.client, "signed_in", False):
+                    self._after_identity_change(refresh=False)
         try:
             self.directory = self.client.directory()
         except WorkflowError as exc:

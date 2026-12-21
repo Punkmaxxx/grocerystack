@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-21T20:46:32+00:00",
+  "generated_at": "2026-12-21T23:49:36+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
   "upstreams": {
     "barcode-inventory": {
-      "commit": "6408d205bc94dc1287e52ee138739edf91357834",
+      "commit": "f5739933e984ab7b01964e96c6c7db76626031eb",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -31,7 +31,7 @@
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "00e39f1f0b557b42c52f09422c2a031426926dd8",
+      "commit": "7a43c9239a6076c13e44b7b54e7ceb47a90a59c3",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -131,7 +131,7 @@
       "dest": "apps/copos-sim"
     },
     "copos-bridge": {
-      "commit": "270ee93635e2535c467e0fb588d0900f5a9327a2",
+      "commit": "0aac6a7e9c9c0143dac44bf3d7c9a1f94a1bfdab",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,

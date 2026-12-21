@@ -220,6 +220,18 @@ def sort_rows(rows, column, descending=False):
     return sorted(rows, key=key, reverse=descending)
 
 
+def needs_lookup_highlight(row: dict) -> bool:
+    """True when a row should get the web-style "Not found" warning tint.
+
+    Matches the web inventory table: highlight products whose lookup status is
+    not "found", unless the product is marked as manually populated (ticking
+    that box removes the Found / Not found highlight in the main table).
+    """
+    if coerce_flag_safe(row.get("manually_populated"), "manually_populated"):
+        return False
+    return (row.get("lookup_status") or "").strip().lower() != "found"
+
+
 # ── Product detail popover ───────────────────────────────────────────
 
 class DetailPopover(tk.Toplevel):
@@ -297,6 +309,36 @@ class DetailPopover(tk.Toplevel):
         def clear_status(event=None):
             self.status_label.configure(text="")
 
+        def paste_with_selection(widget, event=None):
+            """Paste replacing selected text (Tk's default inserts at cursor)."""
+            try:
+                clip = widget.clipboard_get()
+            except tk.TclError:
+                return "break"
+            if isinstance(widget, tk.Text):
+                try:
+                    if widget.tag_ranges("sel"):
+                        widget.delete("sel.first", "sel.last")
+                except tk.TclError:
+                    pass
+                widget.insert("insert", clip)
+            else:
+                try:
+                    if widget.selection_present():
+                        widget.delete("sel.first", "sel.last")
+                except tk.TclError:
+                    pass
+                widget.insert("insert", clip)
+            clear_status()
+            return "break"
+
+        def bind_replace_paste(widget):
+            for seq in ("<<Paste>>", "<Control-v>", "<Control-V>", "<Shift-Insert>"):
+                try:
+                    widget.bind(seq, lambda e, w=widget: paste_with_selection(w, e))
+                except tk.TclError:
+                    pass
+
         def make_entry(parent_frame, key, initial):
             var = tk.StringVar(value=initial)
             entry = tk.Entry(parent_frame, textvariable=var,
@@ -305,6 +347,7 @@ class DetailPopover(tk.Toplevel):
                              relief="solid", borderwidth=1,
                              insertbackground=MAC["text"])
             entry.bind("<Key>", clear_status)
+            bind_replace_paste(entry)
             self.vars[key] = var
             return entry
 
@@ -327,6 +370,12 @@ class DetailPopover(tk.Toplevel):
                              insertbackground=MAC["text"], padx=6, pady=4)
             widget.insert("1.0", initial)
             widget.bind("<Key>", clear_status)
+            bind_replace_paste(widget)
+            # Multiline fields keep Enter for newlines; Ctrl+Enter saves & closes.
+            widget.bind("<Control-Return>",
+                        lambda e: (self._save(close_after=True), "break")[1])
+            widget.bind("<Control-KP_Enter>",
+                        lambda e: (self._save(close_after=True), "break")[1])
             self.text_widgets[key] = widget
             return widget
 
@@ -483,6 +532,8 @@ class DetailPopover(tk.Toplevel):
 
         self._refresh_info()
         self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", self._on_enter_save)
+        self.bind("<KP_Enter>", self._on_enter_save)
         self.lift()
         self.focus_set()
 
@@ -630,6 +681,19 @@ class DetailPopover(tk.Toplevel):
         if supports:
             return self.on_save(self.row["upc"], fields, base_fields=base_fields)
         return self.on_save(self.row["upc"], fields)
+
+    def _on_enter_save(self, event=None):
+        """Enter / numpad Enter in single-line fields saves and closes the editor."""
+        try:
+            widget = self.focus_get()
+        except tk.TclError:
+            widget = None
+        if isinstance(widget, tk.Text):
+            return None  # Enter inserts a newline in multiline fields
+        if isinstance(widget, (tk.Button, ttk.Button)):
+            return None  # let button activation handle itself
+        self._save(close_after=True)
+        return "break"
 
     def _save(self, close_after: bool = False) -> None:
         """Validate the form and persist it through the on_save callback.
@@ -2113,10 +2177,10 @@ class ScannerApp:
         table_frame.pack(fill="both", expand=True, padx=24, pady=(10, 0))
 
         cols = ("upc", "title", "brand", "category", "size", "srp", "cost",
-                "qty", "status", "database")
+                "qty", "database")
         headings = ("UPC/EAN", "Product", "Brand", "Category", "Size", "SRP",
-                    "Cost", "Qty", "Lookup", "Database")
-        widths = (112, 195, 88, 112, 58, 58, 58, 44, 78, 100)
+                    "Cost", "Qty", "Database")
+        widths = (112, 195, 88, 112, 58, 58, 58, 44, 100)
         self.tree = ttk.Treeview(table_frame, columns=cols,
                                  show="headings", height=14, style="Treeview",
                                  selectmode="extended")
@@ -2128,7 +2192,6 @@ class ScannerApp:
         self.tree.column("srp", anchor="e", width=58)
         self.tree.column("cost", anchor="e", width=58)
         self.tree.column("qty", anchor="center", width=44)
-        self.tree.column("status", anchor="center", width=78)
         self.tree.column("database", anchor="w", width=100)
 
         scroll = ttk.Scrollbar(table_frame, orient="vertical",
@@ -2140,9 +2203,11 @@ class ScannerApp:
         self.tree.bind("<Double-1>", self._on_tree_double_click)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_selection)
 
-        # Alternating row colors + audit catalog highlights (tags)
+        # Alternating row colors + Not found highlight + audit catalog highlights
         self.tree.tag_configure("even", background=MAC["card"])
         self.tree.tag_configure("odd", background="#FAFAFA")
+        self.tree.tag_configure("not-found", background="#FFF8E1",
+                                foreground="#5C4A00")
         self.tree.tag_configure("audit-new", background="#DCFCE7",
                                 foreground="#166534")
         self.tree.tag_configure("audit-missing", background="#FFEDD5",
@@ -2328,7 +2393,8 @@ class ScannerApp:
         scanned, new_set = marks["scanned"], marks["new"]
         highlights = bool(getattr(self, "audit_mode", False))
         for idx, r in enumerate(rows):
-            tag = "even" if idx % 2 == 0 else "odd"
+            tag = ("not-found" if needs_lookup_highlight(r)
+                   else ("even" if idx % 2 == 0 else "odd"))
             if highlights:
                 if r["upc"] in new_set:
                     tag = "audit-new"
@@ -2341,8 +2407,6 @@ class ScannerApp:
                 r["upc"], title, r["brand"],
                 r["category"], r["size"], fmt_price(r.get("srp")),
                 fmt_price(r.get("cost")), r["quantity_on_hand"],
-                ("Manual" if coerce_flag_safe(r.get("manually_populated"), "manually_populated")
-                 else ("✓ found" if r["lookup_status"] == "found" else "? unknown")),
                 r.get("_db_label") or self.label))
         if prefer_code and self.tree.exists(prefer_code):
             self.tree.selection_set(prefer_code)
@@ -3149,6 +3213,14 @@ class ScannerApp:
                               if getattr(self, "_cat_editor", None) is editor else None)
 
     def _on_tree_click(self, event):
+        # Never intercept heading clicks (sorting) or column separators
+        # (width resizing): those belong to the ttk.Treeview class bindings.
+        try:
+            region = self.tree.identify_region(event.x, event.y)
+        except tk.TclError:
+            region = ""
+        if region != "cell":
+            return None
         row = self.tree.identify_row(event.y)
         col = self.tree.identify_column(event.x)
         if self._is_all_databases():
@@ -3165,7 +3237,15 @@ class ScannerApp:
     def _on_tree_double_click(self, event):
         if self._guard_all_databases("edit products"):
             return "break"
+        try:
+            region = self.tree.identify_region(event.x, event.y)
+        except tk.TclError:
+            region = ""
+        if region != "cell":
+            return None
         row = self.tree.identify_row(event.y)
+        if not row:
+            return None
         col = self.tree.identify_column(event.x)
         if row and col == "#4":
             self.tree.selection_set(row)
@@ -3480,7 +3560,8 @@ class ScannerApp:
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         for idx, r in enumerate(rows):
-            tag = "even" if idx % 2 == 0 else "odd"
+            tag = ("not-found" if needs_lookup_highlight(r)
+                   else ("even" if idx % 2 == 0 else "odd"))
             title = r.get("title") or "(unknown)"
             if coerce_flag_safe(r.get("discontinued")):
                 title = "DISCONTINUED · " + title
@@ -3489,8 +3570,6 @@ class ScannerApp:
                 r.get("category") or "", r.get("size") or "",
                 fmt_price(r.get("srp")), fmt_price(r.get("cost")),
                 r.get("quantity_on_hand", 0),
-                ("Manual" if coerce_flag_safe(r.get("manually_populated"), "manually_populated")
-                 else ("✓ found" if r.get("lookup_status") == "found" else "? unknown")),
                 r.get("_db_label") or ""))
         if prefer_code and self.tree.exists(prefer_code):
             self.tree.selection_set(prefer_code)
