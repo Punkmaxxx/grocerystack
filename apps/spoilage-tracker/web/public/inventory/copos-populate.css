@@ -1,0 +1,68 @@
+/* Populate from CoPOS modal (inventory) */
+.copos-card {
+  width: min(1120px, 96vw);
+  max-height: 92vh;
+  overflow: auto;
+  padding: 18px 20px;
+}
+.copos-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.copos-head h2 { margin-bottom: 4px; }
+.copos-head .hint { margin: 0; max-width: 860px; line-height: 1.4; }
+.copos-head code { font-family: var(--mono); font-size: 11px; }
+.copos-controls {
+  display: grid; grid-template-columns: minmax(180px, 250px) 1fr; gap: 10px 14px;
+  margin-top: 14px; align-items: start;
+}
+.copos-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+.copos-controls select, .copos-controls textarea {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--card);
+  border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; min-height: 36px;
+}
+.copos-controls textarea { resize: vertical; min-height: 68px; font-family: var(--mono); }
+.copos-buttons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.copos-notice { min-height: 20px; margin: 10px 0 6px; font-size: 13px; color: var(--secondary); }
+.copos-notice.error { color: var(--red); }
+.copos-notice.ok { color: #1a7f37; }
+.copos-results { display: flex; flex-direction: column; gap: 12px; }
+.copos-empty { color: var(--secondary); font-size: 13px; padding: 14px 0; }
+.copos-summary { font-size: 12px; color: var(--secondary); }
+.copos-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: var(--card); }
+.copos-item.applied { border-color: #8ecfa4; }
+.copos-item-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px; }
+.copos-item-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.copos-item-title strong { font-family: var(--mono); font-size: 14px; }
+.copos-item-title .copos-title-text { color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
+.copos-item-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.copos-item-tools label { font-size: 11px; color: var(--secondary); display: flex; align-items: center; gap: 4px; }
+.copos-item-tools select { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; background: var(--card); color: var(--text); max-width: 170px; }
+.copos-btn-sm { min-height: 28px; padding: 4px 9px; font-size: 12px; border: 1px solid var(--border); background: var(--card); color: var(--accent); border-radius: 7px; cursor: pointer; }
+.copos-btn-sm:disabled { opacity: 0.45; cursor: default; }
+.copos-status { display: inline-block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; padding: 2px 7px; border-radius: 999px; background: #eef2f7; color: #3d4a5c; }
+.copos-status.matched { background: #e6f4ea; color: #1a7f37; }
+.copos-status.applied { background: #dff6e6; color: #066a2b; }
+.copos-status.not_in_inventory, .copos-status.not_in_copos, .copos-status.missing { background: #fff1e0; color: #9a5a00; }
+.copos-warnings { margin: 7px 0 0; padding-left: 18px; color: #9a5a00; font-size: 12px; }
+.copos-match-note { font-size: 11px; color: var(--secondary); margin-top: 4px; }
+.copos-table-wrap { overflow-x: auto; margin-top: 9px; }
+.copos-table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 12px; }
+.copos-table th { text-align: left; color: var(--secondary); font-weight: 600; padding: 5px 6px; border-bottom: 1px solid var(--separator); white-space: nowrap; }
+.copos-table td { padding: 6px; border-bottom: 1px solid var(--separator); vertical-align: middle; overflow-wrap: anywhere; }
+.copos-table tr:last-child td { border-bottom: none; }
+.copos-field { font-weight: 600; white-space: nowrap; }
+.copos-val { max-width: 260px; }
+.copos-val.differs { color: #9a5a00; font-weight: 600; }
+.copos-empty-val { color: var(--tertiary); }
+.copos-check { width: 16px; height: 16px; accent-color: var(--accent); }
+.copos-mode { font: inherit; font-size: 12px; border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; background: var(--card); color: var(--text); }
+.copos-mode:disabled, .copos-check:disabled { opacity: .45; }
+.copos-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; }
+.copos-card-actions .hint { margin-left: auto; }
+.copos-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+body.is-mobile .copos-card, body.mobile .copos-card { width: 98vw; padding: 14px; }
+@media (max-width: 720px) {
+  .copos-card { width: 98vw; padding: 14px; max-height: 94vh; }
+  .copos-controls { grid-template-columns: 1fr; }
+  .copos-head { flex-direction: column; }
+  .copos-item-tools { width: 100%; }
+  .copos-btn-sm { min-height: 34px; }
+}

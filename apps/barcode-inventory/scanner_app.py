@@ -1976,6 +1976,13 @@ class ScannerApp:
         self.data_quality_btn.pack(side="left", padx=(0, 4))
         self.data_quality_btn.bind("<Enter>", lambda e: self.data_quality_btn.configure(bg=MAC["separator"]))
         self.data_quality_btn.bind("<Leave>", lambda e: self.data_quality_btn.configure(bg=MAC["card"]))
+        self.copos_populate_btn = tk.Button(
+            self.audit_row, text="Populate from CoPOS…", command=self._open_copos_populate,
+            font=MAC["font"] + (11,), bg=MAC["card"], fg=MAC["text"],
+            relief="flat", borderwidth=0, padx=10, pady=2, cursor="hand2")
+        self.copos_populate_btn.pack(side="left", padx=(0, 4))
+        self.copos_populate_btn.bind("<Enter>", lambda e: self.copos_populate_btn.configure(bg=MAC["separator"]))
+        self.copos_populate_btn.bind("<Leave>", lambda e: self.copos_populate_btn.configure(bg=MAC["card"]))
         self.bulk_cat_btn = tk.Button(
             self.audit_row, text="Move to:", command=self._move_selected_database,
             font=MAC["font"] + (11,), bg=MAC["card"], fg=MAC["text"],
@@ -3397,6 +3404,8 @@ class ScannerApp:
         set_state(getattr(self, "anomalies_btn", None), not all_view)
         set_state(getattr(self, "undo_btn", None), write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
         set_state(getattr(self, "data_quality_btn", None), not all_view)
+        set_state(getattr(self, "copos_populate_btn", None),
+                  write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
         set_state(getattr(self, "bulk_cat_btn", None),
                   write_ok and self._workflow_perm("canEditProductMetadata", True) and not all_view)
         action_perms = [
@@ -3477,7 +3486,7 @@ class ScannerApp:
         state = "disabled" if active else "normal"
         for name in ("new_db_btn", "edit_db_btn", "sync_btn", "live_btn",
                      "audit_btn", "inventory_audit_btn", "anomalies_btn",
-                     "undo_btn", "data_quality_btn", "bulk_cat_btn", "add_cat_btn",
+                     "undo_btn", "data_quality_btn", "copos_populate_btn", "bulk_cat_btn", "add_cat_btn",
                      "manage_cat_btn"):
             btn = getattr(self, name, None)
             if btn is not None:
@@ -5234,6 +5243,14 @@ class ScannerApp:
     # ------------------------------------------------------------------
     # Data quality + bulk enrichment
     # ------------------------------------------------------------------
+    def _open_copos_populate(self):
+        if self._guard_all_databases("use Populate from CoPOS"):
+            return None
+        if not self._workflow_write_ok("populate from CoPOS"):
+            return None
+        import copos_populate_ui
+        return copos_populate_ui.open_copos_populate_dialog(self)
+
     def _show_data_quality(self):
         if self._guard_all_databases("use Data quality tools"):
             return None

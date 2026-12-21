@@ -1919,6 +1919,154 @@ def apply_counts(comparison: dict, barcode_dir: str,
 
 
 # ---------------------------------------------------------------------------
+# Read-only per-UPC lookup (desktop offline fallback for inventory populate)
+# ---------------------------------------------------------------------------
+def _lookup_code_candidates(raw_code) -> list[str]:
+    raw = nz.clean_text(raw_code).replace("'", "")
+    if not raw:
+        return []
+    candidates: list[str] = []
+    def add(c):
+        c = nz.clean_text(c)
+        if c and c not in candidates:
+            candidates.append(c)
+    add(raw)
+    if raw.isdigit():
+        stripped = raw.lstrip("0")
+        for n in (8, 12, 13, 14):
+            if len(raw) >= n:
+                add(raw[-n:])
+        if len(raw) == 12:
+            add("0" + raw)
+        if len(raw) == 13 and raw.startswith("0"):
+            add(raw[1:])
+        if stripped and 1 <= len(stripped) <= 7:
+            add("." + stripped)
+    return candidates
+
+
+def lookup_copos_items(copos_db_path: str, raw_upcs) -> dict:
+    """Read-only CoPOS item lookup against a local copos-sim SQLite database.
+
+    Mirrors the web lookup's UPC candidates (raw, 12/13/14/8-digit suffixes,
+    leading-zero 12/13 forms, PLU) and matches item code or alternate code.
+    Returns {raw_upc: {item, match_method, match_count, category_description,
+    alt_code, source_database}}; never writes to the CoPOS database.
+    """
+    path = os.path.abspath(str(copos_db_path or ""))
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(f"CoPOS SQLite database not found: {copos_db_path}")
+    wanted: list[str] = []
+    for raw in (raw_upcs or []):
+        clean = nz.clean_text(raw).replace("'", "")
+        if clean and clean not in wanted:
+            wanted.append(clean)
+    if not wanted:
+        return {}
+    cand_by_raw = {raw: _lookup_code_candidates(raw) for raw in wanted}
+    all_candidates = sorted({c for values in cand_by_raw.values() for c in values})
+    uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        table = "items" if _table_columns(conn, "items") else ("copos_items" if _table_columns(conn, "copos_items") else "")
+        if not table:
+            raise ValueError("Not a CoPOS items database (missing items table).")
+        item_cols = _table_columns(conn, table)
+        code_col = "code" if "code" in item_cols else "item_code"
+        alt_col = "alt_code" if "alt_code" in item_cols else ""
+        cat_table = "categories" if _table_columns(conn, "categories") else (
+            "copos_categories" if _table_columns(conn, "copos_categories") else "")
+        category_desc: dict[str, str] = {}
+        if cat_table:
+            try:
+                cat_code_col = "code" if "code" in _table_columns(conn, cat_table) else "category_code"
+                for cr in conn.execute(f"SELECT * FROM {cat_table}").fetchall():
+                    cd = dict(cr)
+                    code = nz.clean_text(cd.get(cat_code_col) or cd.get("code"))
+                    desc = nz.clean_text(cd.get("description"))
+                    if code and desc:
+                        category_desc[code] = desc
+            except sqlite3.Error:
+                category_desc = {}
+        rows_by_code: dict[str, sqlite3.Row] = {}
+        rows_by_alt: dict[str, sqlite3.Row] = {}
+        for i in range(0, len(all_candidates), 80):
+            chunk = all_candidates[i:i + 80]
+            marks = ",".join("?" for _ in chunk)
+            sql = f"SELECT * FROM {table} WHERE {code_col} IN ({marks})"
+            params: list = list(chunk)
+            if alt_col:
+                sql += f" OR {alt_col} IN ({marks})"
+                params.extend(chunk)
+            for row in conn.execute(sql, params).fetchall():
+                code = nz.clean_text(row[code_col])
+                if code:
+                    rows_by_code[code] = row
+                if alt_col:
+                    alt = nz.clean_text(row[alt_col])
+                    if alt:
+                        rows_by_alt[alt] = row
+        fallback: dict[str, sqlite3.Row] = {}
+        for raw in wanted:
+            sql = f"SELECT * FROM {table} WHERE {code_col} = ? COLLATE NOCASE"
+            if alt_col:
+                sql += f" OR {alt_col} = ? COLLATE NOCASE"
+            row = conn.execute(sql, (raw, raw) if alt_col else (raw,)).fetchone()
+            if row is not None:
+                fallback[raw] = row
+    finally:
+        conn.close()
+    cache_norm: dict[str, dict] = {}
+    def normalized_for(row: sqlite3.Row) -> dict:
+        code = nz.clean_text(row[code_col])
+        if code not in cache_norm:
+            raw_dict = dict(row)
+            raw_dict["code"] = code
+            if "category_code" not in raw_dict:
+                raw_dict["category_code"] = ""
+            if "alt_code" not in raw_dict:
+                raw_dict["alt_code"] = ""
+            norm = _normalize_copos_item_rows([raw_dict])
+            cache_norm[code] = norm[0] if norm else {}
+        return cache_norm[code]
+    resolved: dict[str, dict] = {}
+    for raw in wanted:
+        candidates = cand_by_raw.get(raw) or []
+        matched_codes: set[str] = set()
+        for c in candidates:
+            if c in rows_by_code:
+                matched_codes.add(nz.clean_text(rows_by_code[c][code_col]))
+            if c in rows_by_alt:
+                matched_codes.add(nz.clean_text(rows_by_alt[c][code_col]))
+        row = None
+        method = ""
+        for c in candidates:
+            if c in rows_by_code:
+                row = rows_by_code[c]; method = "code"; break
+            if c in rows_by_alt:
+                row = rows_by_alt[c]; method = "alt_code"; break
+        if row is None and raw in fallback:
+            row = fallback[raw]; method = "fallback"
+            matched_codes.add(nz.clean_text(row[code_col]))
+        if row is None:
+            resolved[raw] = {"item": None, "match_method": "", "match_count": 0,
+                             "category_description": "", "alt_code": "", "source_database": path}
+            continue
+        item = normalized_for(row)
+        cat = nz.clean_text(item.get("category_code"))
+        resolved[raw] = {
+            "item": item,
+            "match_method": method,
+            "match_count": len(matched_codes),
+            "category_description": category_desc.get(cat, ""),
+            "alt_code": nz.clean_text(item.get("alt_code")),
+            "source_database": path,
+        }
+    return resolved
+
+
+# ---------------------------------------------------------------------------
 # Misc helpers
 # ---------------------------------------------------------------------------
 def default_sim_db_path() -> str:

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1577,6 +1578,52 @@ class GuiTests(unittest.TestCase):
             self.assertIsNotNone(app.plan)
         finally:
             app._on_close()
+
+
+
+class TestCoposLookupReadOnly(unittest.TestCase):
+    def test_lookup_copos_items_matches_code_and_alt_and_never_writes(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "copos-sim.db")
+            conn = sqlite3.connect(path)
+            conn.executescript("""
+                CREATE TABLE items (
+                    code TEXT PRIMARY KEY, description TEXT, category_code TEXT,
+                    brand_code TEXT, vendor_code TEXT, unit_srp REAL, unit_cost REAL,
+                    pack_size TEXT, qty_on_hand REAL, alt_code TEXT, active TEXT
+                );
+                CREATE TABLE categories (code TEXT PRIMARY KEY, description TEXT);
+                INSERT INTO categories(code, description) VALUES ('CHEESE', 'Cheese');
+                INSERT INTO items(code, description, category_code, brand_code, vendor_code,
+                                  unit_srp, unit_cost, pack_size, qty_on_hand, alt_code, active)
+                VALUES ('012000161001', 'Cheerios Original', 'CHEESE', 'General Mills', 'VEND1',
+                        5.99, 3.25, '12 OZ', 9, '', 'Y'),
+                       ('012000161777', 'Alt CoPOS Item', 'CHEESE', 'AltBrand', 'AltVendor',
+                        3.49, 1.75, '8 OZ', 4, '012000161888', 'Y');
+            """)
+            conn.commit(); conn.close()
+            before = Path(path).read_bytes()
+            out = tr.lookup_copos_items(path, ["012000161001", "012000161888", "000000000000"])
+            self.assertEqual(out["012000161001"]["match_method"], "code")
+            item = out["012000161001"]["item"]
+            self.assertEqual(item["description"], "Cheerios Original")
+            self.assertEqual(item["brand_code"], "General Mills")
+            self.assertEqual(item["vendor_code"], "VEND1")
+            self.assertEqual(item["unit_srp"], 5.99)
+            self.assertEqual(item["unit_cost"], 3.25)
+            self.assertEqual(item["qty_on_hand"], 9)
+            self.assertEqual(out["012000161001"]["category_description"], "Cheese")
+            self.assertIsNone(out["000000000000"]["item"])
+            alt = out["012000161888"]
+            self.assertEqual(alt["match_method"], "alt_code")
+            self.assertEqual(alt["item"]["item_code"], "012000161777")
+            self.assertEqual(alt["match_count"], 1)
+            self.assertEqual(Path(path).read_bytes(), before, "lookup must be read-only")
+            with self.assertRaises(FileNotFoundError):
+                tr.lookup_copos_items(os.path.join(tmp, "missing.db"), ["012000161001"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

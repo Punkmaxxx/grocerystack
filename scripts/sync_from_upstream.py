@@ -106,6 +106,42 @@ def apply_redactions(text: str, rules: dict, counts: dict) -> str:
     return text
 
 
+def git_run(src: Path, args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(src)] + args, capture_output=True, check=False)
+
+
+def changed_paths(src: Path, commit: str) -> list[str]:
+    """Paths touched by a commit (add/modify/delete/rename), repo-relative."""
+    out = git_run(src, ["diff-tree", "-r", "--no-commit-id", "--name-status", "-z", commit]).stdout
+    toks = out.split(b"\0")
+    paths, i = [], 0
+    while i < len(toks):
+        status = toks[i].decode("utf-8", "replace")
+        i += 1
+        if not status:
+            continue
+        if i >= len(toks):
+            break
+        paths.append(toks[i].decode("utf-8", "surrogateescape"))
+        i += 1
+        if status[:1] in ("R", "C") and i < len(toks):
+            paths.append(toks[i].decode("utf-8", "surrogateescape"))
+            i += 1
+    return sorted(set(p for p in paths if p))
+
+
+def sanitize_payload(data: bytes, rel: str, rel_key: str, rules: dict,
+                     allow_binary: set, counts: dict) -> bytes | None:
+    """Sanitize one file payload; None means an unlisted binary (skip it)."""
+    if b"\x00" in data[:8192]:
+        if rel not in allow_binary and rel_key not in allow_binary:
+            return None
+        return data
+    text = data.decode("utf-8", "surrogateescape")
+    text = apply_redactions(text, rules, counts)
+    return text.encode("utf-8", "surrogateescape")
+
+
 def build_payloads(src: Path, rules: dict, src_name: str,
                    worktree: bool = False) -> tuple[dict[str, bytes], dict]:
     """Compute the sanitized destination payload {rel_to_dest: bytes}."""
@@ -138,16 +174,53 @@ def build_payloads(src: Path, rules: dict, src_name: str,
             except FileNotFoundError:
                 excluded.append(rel + " (missing at HEAD)")
                 continue
-        if b"\x00" in data[:8192]:
-            # Binary payload: only allow-listed fixtures / wasm assets reach here.
-            if rel not in allow_binary and rel_key not in allow_binary:
-                excluded.append(rel + " (unlisted binary)")
-                continue
-            payload[rel] = data
+        sanitized = sanitize_payload(data, rel, rel_key, rules, allow_binary, redaction_counts)
+        if sanitized is None:
+            excluded.append(rel + " (unlisted binary)")
             continue
-        text = data.decode("utf-8", "surrogateescape")
-        text = apply_redactions(text, rules, redaction_counts)
-        payload[rel] = text.encode("utf-8", "surrogateescape")
+        payload[rel] = sanitized
+
+    # Optional: undo specific upstream commits in this snapshot (rules ->
+    # strip_changes). Groceryslim uses this to keep POS-integration features
+    # out while still tracking the rest of upstream HEAD.
+    strip_log = []
+    for entry in rules.get("strip_changes", {}).get(src_name, []):
+        ref = entry["commit"]
+        full = git_run(src, ["rev-parse", ref]).stdout.decode().strip()
+        parent_proc = git_run(src, ["rev-parse", f"{ref}^"])
+        if not full or parent_proc.returncode != 0:
+            print(f"ERROR: cannot resolve strip commit {ref} in {src_name}", file=sys.stderr)
+            raise SystemExit(2)
+        parent = parent_proc.stdout.decode().strip()
+        subject = git_run(src, ["show", "-s", "--format=%s", full]).stdout.decode("utf-8", "replace").strip()
+        reverted, dropped = [], []
+        for rel in changed_paths(src, full):
+            if is_excluded(rel, rules):
+                continue
+            rel_key = f"{src_name}/{rel}"
+            has_parent = git_run(src, ["cat-file", "-e", f"{parent}:{rel}"]).returncode == 0
+            if has_parent:
+                try:
+                    data = read_blob(src, parent, rel)
+                except FileNotFoundError:
+                    continue
+                sanitized = sanitize_payload(data, rel, rel_key, rules, allow_binary, redaction_counts)
+                if sanitized is None:
+                    payload.pop(rel, None)
+                    dropped.append(rel)
+                else:
+                    payload[rel] = sanitized
+                    reverted.append(rel)
+            else:
+                payload.pop(rel, None)
+                dropped.append(rel)
+        strip_log.append({
+            "commit": full[:10],
+            "subject": subject,
+            "reason": entry.get("reason", ""),
+            "paths_reverted": reverted,
+            "paths_dropped": dropped,
+        })
 
     # Files that belong to every snapshot (e.g. the root LICENSE). An upstream
     # tracked file of the same name always wins.
@@ -170,6 +243,7 @@ def build_payloads(src: Path, rules: dict, src_name: str,
         "synced_files": len(payload),
         "excluded_files": len(excluded),
         "snapshot_source": "worktree" if worktree else "head",
+        "stripped_changes": strip_log,
         # Index + hit count only: raw rule patterns are intentionally not stored
         # in upstream.lock.json (they name the very identifiers being hidden).
         "redactions": {

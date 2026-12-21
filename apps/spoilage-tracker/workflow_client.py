@@ -359,6 +359,21 @@ class WorkflowClient:
             params["q"] = str(query)
         return self._request("/api/admin/access-log?" + urllib.parse.urlencode(params))
 
+    def copos_lookup(self, upcs=None, db: str = "", items=None):
+        """Read-only per-UPC CoPOS lookup for the inventory populate dialog."""
+        body = {}
+        if items is not None:
+            body["items"] = [dict(it) if isinstance(it, dict) else {"upc": str(it)} for it in items]
+        else:
+            if isinstance(upcs, str):
+                values = [v.strip() for v in re.split(r"[\s,;]+", upcs) if v.strip()]
+            else:
+                values = [str(v).strip() for v in (upcs or []) if str(v).strip()]
+            body["upcs"] = values
+        if db:
+            body["db"] = str(db).strip()
+        return self._request("/api/copos/bridge/lookup", "POST", body)
+
     def list_tasks(self, status: str = "active", task_type: str = "", db_slug: str = "", assignee: str = "", include_done: bool = False):
         params = {"limit": "300"}
         if include_done or status == "all":

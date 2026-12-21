@@ -44,7 +44,7 @@ bars):
 
 **Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 
-**Current tests (2026-12-21):** simulator `test_copos_sim.py` **42/42**; companion bridge `test_copos_bridge.py` **49/49** + integration **1**; sibling web suite `spoilage-tracker/web` **84/84** (Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v43`).
+**Current tests (2026-12-21):** simulator `test_copos_sim.py` **42/42**; companion bridge `test_copos_bridge.py` **50/50** + integration **1**; sibling web suite `spoilage-tracker/web` **86/86** (Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v44`).
 
 ## Features
 
@@ -54,6 +54,7 @@ bars):
 - **Full catalog operations** — item/category add/edit/delete/merge, `.PLU` auto-numbering, locations, replace-text, periodic counts and CoPOS-file import/export.
 - **Shared import/export formats** — ITEMS, ITMCAT, IPTMP pricing, sale files, inventory counts and TLOG for round-trip testing with `copos-bridge`.
 - **Current barcode-inventory fields in App mode** — Vendor, SRP, Cost, stock and sizes mapped into CoPOS item views; legacy rows still read via price fallback.
+- **Read-only source for inventory "Populate from CoPOS…" desktop fallback** — `../copos-sim/copos-sim.db` is opened SQLite `mode=ro` by `../copos-bridge/translator.py` `lookup_copos_items(...)` (no writes; bytes verified unchanged in tests); the dialog matches item `code`/`alt_code` and shows live CoPOS fields against local inventory. Cloud web uses `copos-tracker-db` via `/api/copos/bridge/lookup` instead.
 - **Clickable column sorting** — click any heading in Items, Categories, Inventory or Locations to sort ascending; click again for descending. Numeric columns (cost, SRP, QOH, margin, Int#, linear feet) sort numerically, blanks always stay last, headings show ▲/▼, and sort state persists across search/refresh/source switches. Sorting runs over all filtered rows *before* the 3,000-row GUI display cap.
 - **Keyboard-friendly navigation** — Enter/keypad-Enter submits prompts and Esc walks back through the menu hierarchy.
 - **Fast bulk import** — linear item import (~5,000 rows ≈ 0.6 s), capped GUI tables and headless CLI companion.
@@ -333,4 +334,4 @@ original register/screens flow.
   are refused — save them as `.xlsx`. Raw `.xlsx` exports and runtime `.db`
   files are git-ignored and never committed.
 
-Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file. See `HANDOFF.md` for architecture, verification and pitfalls.
+Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the [LICENSE](LICENSE) file. See `HANDOFF.md` for architecture, verification and pitfalls.

@@ -4070,5 +4070,256 @@ class TestScannerWorkflowPermissions(unittest.TestCase):
         self.app.workflow_window.destroy()
 
 
+
+class TestCoposPopulate(unittest.TestCase):
+    """Populate from CoPOS candidate mapping, apply payload, client payload and dialog flow."""
+
+    @staticmethod
+    def _norm_item(**kw):
+        base = {
+            "item_code": "012000161001", "description": "Cheerios Original",
+            "brand_code": "General Mills", "vendor_code": "VEND1",
+            "category_code": "CHEESE", "pack_size": "12 OZ",
+            "unit_srp": 5.99, "unit_cost": 3.25, "qty_on_hand": 9,
+            "alt_code": "",
+        }
+        base.update(kw)
+        return base
+
+    def test_candidate_and_apply_plan_parity(self):
+        import copos_populate_ui as cp
+        local = {
+            "upc": "012000161002", "title": "Existing Cookies", "brand": "OldBrand",
+            "vendor": "", "category": "", "size": "6 OZ", "srp": 3.99, "cost": None,
+            "quantity_on_hand": 5, "shelf_stock": 3, "back_stock": 2, "rev": 7,
+        }
+        item = self._norm_item(description="Cookies Deluxe", brand_code="NewBrand",
+                               vendor_code="NewVendor", category_code="SNACKS",
+                               pack_size="10 OZ", unit_srp=4.49, unit_cost=2.5, qty_on_hand=8)
+        cand = cp.copos_lookup_candidate(item, local, categories=["Cheese", "Snacks"],
+                                        reverse_categories={"SNACKS": "Snacks"})
+        self.assertTrue(cand["candidates"]["title"]["has_current"])
+        self.assertTrue(cand["candidates"]["title"]["differs"])
+        self.assertFalse(cand["candidates"]["vendor"]["has_current"])
+        self.assertTrue(cand["candidates"]["vendor"]["has_copos"])
+        self.assertEqual(cand["candidates"]["category"]["copos"], "Snacks")
+        filled = cp.copos_apply_plan({"local": local, "candidates": cand["candidates"]}, {
+            "title": {"checked": True, "mode": "fill"},
+            "vendor": {"checked": True, "mode": "fill"},
+            "category": {"checked": True, "mode": "fill"},
+            "brand": {"checked": True, "mode": "keep"},
+            "qty_on_hand": {"checked": True, "mode": "overwrite"},
+            "srp": {"checked": False, "mode": "overwrite"},
+        })
+        self.assertTrue(filled["ok"])
+        self.assertNotIn("title", filled["fields"], "fill keeps existing title")
+        self.assertEqual(filled["fields"]["vendor"], "NewVendor")
+        self.assertEqual(filled["fields"]["category"], "Snacks")
+        self.assertEqual(filled["fields"]["quantity_on_hand"], 8)
+        self.assertEqual(filled["fields"]["shelf_stock"], 6)
+        self.assertEqual(filled["fields"]["back_stock"], 2)
+        self.assertEqual(filled["base_fields"]["quantity_on_hand"], 5)
+        self.assertEqual(filled["base_fields"]["back_stock"], 2)
+        over = cp.copos_apply_plan({"local": local, "candidates": cand["candidates"]}, {
+            "title": {"checked": True, "mode": "overwrite"},
+            "srp": {"checked": True, "mode": "overwrite"},
+        })
+        self.assertTrue(over["ok"])
+        self.assertEqual(over["fields"]["title"], "Cookies Deluxe")
+        self.assertEqual(over["fields"]["srp"], 4.49)
+        self.assertEqual(over["base_fields"]["title"], "Existing Cookies")
+        none = cp.copos_apply_plan({"local": local, "candidates": cand["candidates"]}, {
+            "title": {"checked": True, "mode": "fill"},
+            "brand": {"checked": True, "mode": "fill"},
+        })
+        self.assertFalse(none["ok"])
+        self.assertIn("No checked fields would change", none["error"])
+        # Unmapped CoPOS category is never offered.
+        bad = cp.copos_lookup_candidate(self._norm_item(category_code="19"), local,
+                                        categories=["Cheese"], reverse_categories={},
+                                        category_description="Seasonal Produce")
+        self.assertTrue(bad["category_unmapped"])
+        self.assertFalse(bad["candidates"]["category"]["has_copos"])
+        self.assertEqual(bad["copos_category_code"], "19")
+
+    def test_workflow_client_copos_lookup_payload(self):
+        import workflow_client as wf
+        td = tempfile.mkdtemp()
+        try:
+            client = wf.WorkflowClient(base_url="https://example.test", state_path=Path(td) / "wf.json")
+            calls = []
+            def fake_request(path, method="GET", body=None):
+                calls.append((path, method, body))
+                return {"ok": True, "items": []}
+            client._request = fake_request
+            client.copos_lookup("0123, 456\n789", db="dairy")
+            self.assertEqual(calls[-1], ("/api/copos/bridge/lookup", "POST",
+                                         {"upcs": ["0123", "456", "789"], "db": "dairy"}))
+            client.copos_lookup(items=[{"upc": "111", "db": "chips"}], db="dairy")
+            self.assertEqual(calls[-1][2], {"items": [{"upc": "111", "db": "chips"}], "db": "dairy"})
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_dialog_cloud_lookup_apply_fill_overwrite_qty_and_staff(self):
+        import tkinter as tk
+        import copy
+        import copos_populate_ui as cp
+        td = tempfile.mkdtemp()
+        root = None
+        app = None
+        dlg = None
+        try:
+            registry = DatabaseRegistry(base_dir=Path(td) / "databases")
+            d = registry.open("Dairy")
+            try:
+                d.record_scan("012000161001", {"lookup_status": "found", "title": "Cheerios Old", "brand": "",
+                                               "vendor": "", "category": "", "size": "", "srp": None,
+                                               "cost": None}, ["seed"], 0)
+                d.update_fields("012000161001", {"brand": "", "vendor": "", "category": "", "size": "",
+                                                 "srp": None, "cost": None}, history=False)
+                d.record_scan("012000161002", {"lookup_status": "found", "title": "Existing Cookies",
+                                               "brand": "OldBrand", "vendor": "", "category": "SNACKS",
+                                               "size": "6 OZ", "srp": 3.99, "cost": 2.1}, ["seed"], 5)
+                d.update_fields("012000161002", {"shelf_stock": 3, "back_stock": 2}, history=False)
+            finally:
+                d.close()
+            ch = registry.open("Chips")
+            try:
+                ch.record_scan("5449000000996", {"lookup_status": "found", "title": "Other"}, ["seed"], 1)
+            finally:
+                ch.close()
+            root = tk.Tk()
+            app = ScannerApp(root, registry=registry, label="Dairy")
+            root.update()
+            local1 = dict(app.db.get("012000161001") or {})
+            local2 = dict(app.db.get("012000161002") or {})
+            item1 = cp.build_lookup_item("012000161001", "Dairy", "dairy", local1,
+                                         {"item": self._norm_item(), "match_method": "code", "match_count": 1},
+                                         categories=["Cheese", "Snacks"], reverse_categories={"CHEESE": "Cheese"})
+            item2 = cp.build_lookup_item("012000161002", "Dairy", "dairy", local2,
+                                         {"item": self._norm_item(
+                                             item_code="012000161002", description="Cookies Deluxe",
+                                             brand_code="NewBrand", vendor_code="NewVendor", category_code="SNACKS",
+                                             pack_size="10 OZ", unit_srp=4.49, unit_cost=2.5, qty_on_hand=8),
+                                          "match_method": "code", "match_count": 1},
+                                         categories=["Cheese", "Snacks"], reverse_categories={"SNACKS": "Snacks"})
+            class FakeCoposClient:
+                signed_in = True
+                def __init__(self, rows):
+                    self.rows = rows; self.calls = []
+                def copos_lookup(self, upcs=None, db="", items=None):
+                    self.calls.append((upcs, db, items))
+                    return {"items": copy.deepcopy(self.rows), "fields": cp.copos_lookup_fields(),
+                            "counts": {"requested": len(self.rows), "matched": len(self.rows),
+                                       "not_in_inventory": 0, "not_in_copos": 0, "missing": 0},
+                            "source": "copos-tracker-db"}
+            fake = FakeCoposClient([item1, item2])
+            app.workflow_client = fake
+            app.workflow_identity = workflow_identity("admin", [], False)
+            app._apply_workflow_permissions()
+            root.update()
+            dlg = app._open_copos_populate()
+            root.update()
+            self.assertTrue(dlg.winfo_exists())
+            dlg.upc_text.delete("1.0", "end")
+            dlg.upc_text.insert("1.0", "012000161001\n012000161002")
+            dlg.lookup()
+            root.update()
+            self.assertEqual(fake.calls[-1][1], "dairy")
+            self.assertEqual(len(dlg.items), 2)
+            self.assertEqual(len(dlg.items_tree.get_children()), 2)
+            self.assertIn("CoPOS cloud database", dlg.source_var.get())
+            # Item 1 defaults: title existing => keep; blank fields => fill; qty unchecked.
+            self.assertEqual(dlg.decisions[0]["title"], {"checked": True, "mode": "keep"})
+            self.assertEqual(dlg.decisions[0]["brand"], {"checked": True, "mode": "fill"})
+            self.assertEqual(dlg.decisions[0]["qty_on_hand"], {"checked": False, "mode": "keep"})
+            dlg.items_tree.selection_set("0"); dlg._on_item_select(); root.update()
+            self.assertEqual(len(dlg._field_widgets), 8)
+            self.assertTrue(dlg.apply_current(), dlg.status_var.get())
+            root.update()
+            row1 = app.db.get("012000161001")
+            self.assertEqual(row1["title"], "Cheerios Old")
+            self.assertEqual(row1["brand"], "General Mills")
+            self.assertEqual(row1["vendor"], "VEND1")
+            self.assertEqual(row1["category"], "Cheese")
+            self.assertEqual(row1["srp"], 5.99)
+            self.assertEqual(row1["cost"], 3.25)
+            self.assertEqual(row1["quantity_on_hand"], 0, "qty off by default")
+            self.assertTrue(dlg.items[0]["applied"])
+            # Item 2: overwrite title + srp, qty overwrite with shelf/back split preserved.
+            dlg.items_tree.selection_set("1"); dlg._on_item_select(); root.update()
+            dec2 = dlg.decisions[1]
+            for k in list(dec2):
+                dec2[k] = {"checked": False, "mode": "keep"}
+            dec2["title"] = {"checked": True, "mode": "overwrite"}
+            dec2["srp"] = {"checked": True, "mode": "overwrite"}
+            dec2["qty_on_hand"] = {"checked": True, "mode": "overwrite"}
+            dlg._render_fields(1); root.update()
+            self.assertTrue(dlg.apply_current())
+            root.update()
+            row2 = app.db.get("012000161002")
+            self.assertEqual(row2["title"], "Cookies Deluxe")
+            self.assertEqual(row2["srp"], 4.49)
+            self.assertEqual(row2["quantity_on_hand"], 8)
+            self.assertEqual(row2["shelf_stock"], 6)
+            self.assertEqual(row2["back_stock"], 2)
+            # Local fallback path uses translator module + local read-only db (no cloud call).
+            norm_item = self._norm_item
+            class FakeTranslator:
+                def default_sim_db_path(self):
+                    return "/tmp/copos-sim.db"
+                def lookup_copos_items(self, path, upcs):
+                    return {"012000161001": {"item": norm_item(), "match_method": "code",
+                                              "match_count": 1, "category_description": "Cheese"}}
+                def MappingConfig(self):
+                    class M:
+                        def reverse_categories(inner):
+                            return {"CHEESE": "Cheese"}
+                    return M()
+            dlg._close()
+            app._copos_populate_dialog = None
+            with mock.patch.object(cp, "load_translator_module", lambda app=None: FakeTranslator()):
+                dlg2 = app._open_copos_populate()
+                root.update()
+                dlg2.local_only_var.set(True)
+                dlg2.upc_text.delete("1.0", "end")
+                dlg2.upc_text.insert("1.0", "012000161001")
+                dlg2.lookup()
+                root.update()
+                self.assertIn("Local copos-sim.db", dlg2.source_var.get())
+                self.assertEqual(dlg2.items[0]["status"], "matched")
+                self.assertEqual(dlg2.items[0]["candidates"]["brand"]["copos"], "General Mills")
+                dlg2.destroy()
+                app._copos_populate_dialog = None
+            # Staff: metadata controls cannot be applied (only Qty allowed).
+            app.workflow_identity = workflow_identity("staff", [
+                {"slug": "dairy", "label": "Dairy", "access": "write"}], True)
+            app._apply_workflow_permissions()
+            app._copos_populate_dialog = None
+            dlg3 = app._open_copos_populate()
+            root.update()
+            self.assertFalse(dlg3.can_edit_meta)
+            dlg3.workflow_client = fake
+            dlg3.upc_text.delete("1.0", "end")
+            dlg3.upc_text.insert("1.0", "012000161001")
+            dlg3.lookup()
+            root.update()
+            self.assertEqual(dlg3.decisions[0]["brand"], {"checked": False, "mode": "keep"})
+            self.assertFalse(dlg3.decisions[0]["qty_on_hand"]["checked"])
+            dlg3.destroy()
+        finally:
+            try:
+                if dlg is not None and dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+            try:
+                if root is not None:
+                    root.destroy()
+            except Exception:
+                pass
+            shutil.rmtree(td, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

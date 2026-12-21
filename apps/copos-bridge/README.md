@@ -33,7 +33,7 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 ## Current status (2026-12-21)
 
 - Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, and the clean adapter contract/fixtures.
-- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v43`; tests: `test_copos_bridge.py` **49/49**, web `spoilage-tracker/web` **84/84**, `copos-sim` **42/42**, inventory desktop **149/149**, spoilage desktop **39/39**.
+- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v44`; tests: `test_copos_bridge.py` **50/50**, web `spoilage-tracker/web` **86/86**, `copos-sim` **42/42**, inventory desktop **152/152**, spoilage desktop **39/39**.
 - **New-item safety:** web `Do not create new items` is checked by default; when unchecked, Apply import confirms **"Are you sure you want to write X new items?"** (X = new CoPOS codes × target databases; Cancel applies nothing). Desktop **Create new items** defaults off and asks a yes/no confirmation with the new-item count when enabled.
 - **Web multi-write:** **Write selected databases** writes matched updates to every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); single-target mode writes only the chosen DB. **Deselect all databases** clears the scope.
 - **Desktop import source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist; the Import tab has a **Database / source** bar with Folder… / DB file… / Barcode DBs / Reload; Xvfb smoke showed 18 scopes and all target choices.
@@ -92,6 +92,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
 - **GUI and CLI** — shared `translator.py` core with Tkinter desktop app and scriptable command line.
 - **Companion simulator tested loop** — cross-repo round-trip tests with clean-room `copos-sim`.
+- **Read-only per-UPC lookup (`translator.lookup_copos_items`)** — optional offline fallback for barcode-inventory **Populate from CoPOS…**: opens `../copos-sim/copos-sim.db` (`items`/`categories`) with SQLite `mode=ro`, matches item code and `alt_code` via UPC candidates (raw/12/13/14/8-digit/leading-zero/PLU), returns normalized CoPOS fields + category description and matched count; never writes to CoPOS or inventory. Web uses the equivalent cloud `GET/POST /api/copos/bridge/lookup` against `copos-tracker-db`.
 
 ## Detailed features
 
@@ -435,7 +436,7 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_formats.py` | Tab-delimited codecs for all CoPOS layouts + TLOG field names/parser/writer + file-kind detection |
 | `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
 | `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, counts, sale sheet, links, audit |
-| `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports |
+| `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports, read-only per-UPC lookup (`lookup_copos_items`) |
 | `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
 | `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
 | `fixtures/` | Synthetic fixture packs `pack-basic` and `pack-edge` with `manifest.json` hashes/expected kinds |
@@ -443,14 +444,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 49 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
+| `test_copos_bridge.py` | 50 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 49 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 50 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```
@@ -486,6 +487,6 @@ See the integration test for the full loop.
 - Spoilage expiry lots are not converted to CoPOS yet (CoPOS items only have
   `Default # Expiration Days`; mapping supports setting it). Roadmap:
   spoilage-aware exports, member file, vendor/catalog enrichment.
-- Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file.
+- Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the [LICENSE](LICENSE) file.
 
 See `HANDOFF.md` for architecture, research sources, pitfalls, and next steps.
