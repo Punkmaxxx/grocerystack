@@ -1,0 +1,64 @@
+{
+  "default_department": "1",
+  "default_vendor": "UNFI",
+  "default_margin": 33.0,
+  "default_food": "Y",
+  "default_ebt": "Y",
+  "default_discountable": "Y",
+  "default_taxable": "N",
+  "default_shelf_tags": "Y",
+  "default_expiry_days": "",
+  "default_units": "EA",
+  "random_weight_categories": [
+    "Produce",
+    "Bulk Foods",
+    "Meat & Seafood",
+    "Deli",
+    "Bakery"
+  ],
+  "target_label": "copos-import",
+  "categories": {
+    "Beverages": {
+      "code": "BEV",
+      "description": "Beverages",
+      "department": "1",
+      "food": "Y",
+      "random_weight": "N",
+      "margin": 33.0
+    },
+    "Chips & Crisps": {
+      "code": "CHIP",
+      "description": "Chips & Crisps",
+      "department": "1",
+      "food": "Y",
+      "random_weight": "N",
+      "margin": 33.0
+    },
+    "Bulk Foods": {
+      "code": "BULK",
+      "description": "Bulk Foods",
+      "department": "1",
+      "food": "Y",
+      "random_weight": "Y",
+      "margin": 35.0
+    },
+    "Deli": {
+      "code": "DELI",
+      "description": "Deli",
+      "department": "1",
+      "food": "Y",
+      "random_weight": "Y",
+      "margin": 33.0
+    },
+    "Grocery": {
+      "code": "GROC",
+      "description": "Grocery",
+      "department": "1",
+      "food": "Y",
+      "random_weight": "N",
+      "margin": 33.0
+    }
+  },
+  "brand_codes": {},
+  "category_departments": {}
+}

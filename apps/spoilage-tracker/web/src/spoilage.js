@@ -1,0 +1,1297 @@
+// Spoilage Tracker handlers (expirations + reference lookups); shares D1 with inventory.
+
+import {
+  json, apiError, readJson, nowIso, todayInTZ, normalizeDateInput, parseQuantity,
+  addDaysIso, nextRev, opIdFrom, findCachedOp, rememberOp,
+} from "./util.js";
+import { logActivity, actorLabel } from "./users.js";
+import {
+  changedUpdateFields, detectFieldConflicts, mergeFieldMeta, otherFieldNotices,
+  parseFieldMeta, valuesEqual, fieldLabel,
+} from "./fields.js";
+import { recordEdit, getHistoryRow, deleteHistoryRow } from "./history.js";
+import { notifyEditConflict } from "./workflow.js";
+
+export const DEFAULT_REPORT_DAYS = 6; // today + next 6 = 7-day coming week
+export const RED_FLAG_DAYS = [3, 4];
+export const DEFAULT_RED_FLAG_UNITS = 12;
+export const LOCATIONS = ["shelf", "backstock"];
+
+export function normalizeLocation(value, fallback = "backstock") {
+  const s = String(value ?? "").trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === "shelf" || s === "shelves") return "shelf";
+  if (s === "backstock" || s === "back stock" || s === "back-stock" || s === "storage") return "backstock";
+  throw new Error("Location must be 'shelf' or 'backstock'.");
+}
+
+export function redFlagThreshold(env) {
+  const n = Number.parseInt(env && env.RED_FLAG_UNITS != null ? env.RED_FLAG_UNITS : "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_RED_FLAG_UNITS;
+}
+
+function daysFromToday(today, iso) {
+  const a = Date.parse(`${today}T00:00:00Z`);
+  const b = Date.parse(`${String(iso || "").slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+export function redFlagItems(entries, today, threshold = DEFAULT_RED_FLAG_UNITS) {
+  const min = Number(threshold) > 0 ? Number(threshold) : DEFAULT_RED_FLAG_UNITS;
+  const grouped = new Map();
+  for (const e of entries || []) {
+    const qty = e.remaining_quantity != null
+      ? Math.max(0, Number(e.remaining_quantity) || 0)
+      : Math.max(0, Number(e.quantity || 0) - Number(e.thrown_away || 0));
+    if (qty <= 0) continue;
+    const offset = e.days_until != null && Number.isFinite(Number(e.days_until))
+      ? Number(e.days_until) : daysFromToday(today, e.expiration_date);
+    if (!RED_FLAG_DAYS.includes(offset)) continue;
+    const upc = String(e.upc || "");
+    if (!upc) continue;
+    let item = grouped.get(upc);
+    if (!item) {
+      item = {
+        upc, title: e.title || "", brand: e.brand || "", source_db: e.source_db || "",
+        units: 0, dates: new Set(), days: new Set(),
+      };
+      grouped.set(upc, item);
+    }
+    if (!item.title && e.title) item.title = e.title;
+    if (!item.brand && e.brand) item.brand = e.brand;
+    if (!item.source_db && e.source_db) item.source_db = e.source_db;
+    item.units += qty;
+    if (e.expiration_date) item.dates.add(e.expiration_date);
+    item.days.add(offset);
+  }
+  const out = [];
+  for (const item of grouped.values()) {
+    if (item.units < min) continue;
+    out.push({
+      ...item,
+      dates: [...item.dates].sort(),
+      days: [...item.days].sort((a, b) => a - b),
+    });
+  }
+  out.sort((a, b) => b.units - a.units
+    || String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase())
+    || a.upc.localeCompare(b.upc));
+  return out;
+}
+
+export function redFlagLines(flags) {
+  return (flags || []).map((f) => {
+    const title = f.title || "(unknown product)";
+    const extra = [f.brand, f.source_db].filter(Boolean).map(String);
+    const dates = (f.dates || []).join(", ");
+    let line = `🚩 RED FLAG — plan a sale: ${title} — ${f.units} units expiring in 3–4 days — UPC ${f.upc}`;
+    if (dates) line += ` (${dates})`;
+    if (extra.length) line += " · " + extra.join(" · ");
+    return line;
+  });
+}
+
+const ENTRY_SELECT = `
+  SELECT e.*, p.title, p.brand, p.category, p.size, p.source AS product_source
+  FROM expirations e
+  LEFT JOIN reference_products p ON p.upc = e.upc`;
+
+export function mapEntry(row) {
+  const quantity = Number(row.quantity || 0);
+  const thrownAway = Number(row.thrown_away || 0);
+  return {
+    id: Number(row.id),
+    upc: row.upc,
+    title: row.title || "",
+    brand: row.brand || "",
+    category: row.category || "",
+    size: row.size || "",
+    source_db: row.source_db || row.product_source || "",
+    location: normalizeLocation(row.location || "backstock"),
+    entry_mode: row.entry_mode || "delivery",
+    thrown_away: thrownAway,
+    remaining_quantity: Math.max(0, quantity - thrownAway),
+    expiration_date: row.expiration_date,
+    quantity,
+    recorded_at: row.recorded_at || "",
+    updated_at: row.updated_at || "",
+    rev: Number(row.rev || 0),
+    created_by: row.created_by || "",
+    updated_by: row.updated_by || "",
+    client_key: row.client_key || "",
+    field_updates: parseFieldMeta(row.field_updates),
+  };
+}
+
+async function getEntry(env, id) {
+  const row = await env.DB.prepare(`${ENTRY_SELECT} WHERE e.id = ? AND e.deleted = 0`)
+    .bind(Number(id)).first();
+  return row ? mapEntry(row) : null;
+}
+
+async function getEntryRaw(env, id, includeDeleted = false) {
+  const row = await env.DB.prepare(
+    includeDeleted
+      ? "SELECT * FROM expirations WHERE id = ?"
+      : "SELECT * FROM expirations WHERE id = ? AND deleted = 0"
+  ).bind(Number(id)).first();
+  return row ? { ...row } : null;
+}
+
+function entrySnapshot(row) {
+  if (!row) return null;
+  const raw = typeof row.field_updates === "string"
+    ? row.field_updates
+    : JSON.stringify(row.field_updates && typeof row.field_updates === "object" ? row.field_updates : {});
+  return {
+    id: Number(row.id),
+    upc: String(row.upc ?? ""),
+    expiration_date: String(row.expiration_date ?? ""),
+    quantity: Number(row.quantity ?? 0),
+    source_db: String(row.source_db ?? ""),
+    location: normalizeLocation(row.location || "backstock"),
+    entry_mode: row.entry_mode === "inventory" ? "inventory" : "delivery",
+    thrown_away: Number(row.thrown_away ?? 0),
+    recorded_at: String(row.recorded_at ?? ""),
+    updated_at: String(row.updated_at ?? ""),
+    client_key: String(row.client_key ?? ""),
+    rev: Number(row.rev ?? 0),
+    deleted: Number(row.deleted ?? 0),
+    created_by: String(row.created_by ?? ""),
+    updated_by: String(row.updated_by ?? ""),
+    field_updates: raw || "{}",
+  };
+}
+
+function entryChangeMap(before, after, fields) {
+  const out = {};
+  for (const field of fields) {
+    const b = before ? before[field] : null;
+    const a = after ? after[field] : null;
+    if (!valuesEqual(field, b ?? "", a ?? "")) out[field] = { before: b, after: a };
+  }
+  return out;
+}
+
+function historyValue(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const s = String(value);
+  return s.length > 32 ? `${s.slice(0, 29)}…` : s;
+}
+
+function spoilageSummary(kind, before, after, changes, target) {
+  const title = (after && after.title) || (before && before.title) ||
+    (after && after.upc) || (before && before.upc) || target;
+  const bits = Object.entries(changes || {}).slice(0, 4).map(([field, c]) =>
+    `${fieldLabel(field)} ${historyValue(c.before)} → ${historyValue(c.after)}`);
+  if (!before) {
+    return `Added entry #${target}: ${title} · expires ${after ? after.expiration_date : ""} · qty ${after ? after.quantity : ""} · ${after ? after.location : ""}`;
+  }
+  if (!after) {
+    return `Deleted entry #${target}: ${title} · expires ${before.expiration_date} · qty ${before.quantity}`;
+  }
+  const label = kind === "throw-away" ? "Thrown away"
+    : (kind === "inventory-check" ? "Inventory check" : "Edit entry");
+  return `${label} #${target}: ${title}` + (bits.length ? ` — ${bits.join(", ")}` : "");
+}
+
+async function recordSpoilageEdit(env, { auth, action, id, summary, before, after, changes }) {
+  await recordEdit(env, {
+    app: "spoilage", scope: "", auth, action, target: String(id),
+    summary, before, after, changes: changes || {},
+  });
+}
+
+const HISTORY_ENTRY_FIELDS = [
+  "upc", "expiration_date", "quantity", "location", "entry_mode",
+  "thrown_away", "source_db",
+];
+
+async function locationRowsRaw(env, upc, location, includeDeleted = false) {
+  const locClause = location === "backstock"
+    ? "(location = 'backstock' OR location = '' OR location IS NULL)"
+    : "location = ?";
+  const delClause = includeDeleted ? "" : " AND deleted = 0";
+  const params = location === "backstock" ? [upc] : [upc, location];
+  const res = await env.DB.prepare(
+    `SELECT * FROM expirations WHERE upc = ?${delClause} AND ${locClause} ORDER BY id ASC`
+  ).bind(...params).all();
+  return (res.results || []).map((r) => ({ ...r }));
+}
+
+function rowSignature(rows) {
+  return rows.map((r) => [
+    String(r.upc ?? ""), String(r.expiration_date ?? ""), Number(r.quantity ?? 0),
+    normalizeLocation(r.location || "backstock"), String(r.entry_mode || "delivery"),
+    Number(r.thrown_away ?? 0), String(r.source_db ?? ""),
+  ].join("|")).sort().join("||");
+}
+
+export async function handleMeta(env) {
+  const res = await env.DB.prepare(
+    `SELECT source, COUNT(*) AS count, MIN(sort_order) AS ord
+     FROM reference_products
+     GROUP BY source
+     ORDER BY ord, source`).all();
+  const labels = (res.results || []).map((r) => ({
+    label: r.source || "", count: Number(r.count || 0),
+  }));
+  return json({
+    today: todayInTZ(env.STORE_TZ),
+    tz: env.STORE_TZ || "America/New_York",
+    labels,
+    product_count: labels.reduce((a, b) => a + b.count, 0),
+    report_days: (() => {
+      const n = Number.parseInt(env.REPORT_DAYS ?? "", 10);
+      return Number.isFinite(n) ? n : DEFAULT_REPORT_DAYS;
+    })(),
+    red_flag_units: redFlagThreshold(env),
+    red_flag_days: RED_FLAG_DAYS,
+  });
+}
+
+export async function handleListEntries(env, url) {
+  const source = (url.searchParams.get("source") || "").trim();
+  let sql = `${ENTRY_SELECT} WHERE e.deleted = 0`;
+  const params = [];
+  if (source) {
+    sql += " AND COALESCE(NULLIF(e.source_db, ''), p.source, '') = ?";
+    params.push(source);
+  }
+  sql += " ORDER BY e.expiration_date ASC, e.id ASC";
+  const res = await env.DB.prepare(sql).bind(...params).all();
+  return json({
+    today: todayInTZ(env.STORE_TZ),
+    entries: (res.results || []).map(mapEntry),
+  });
+}
+
+export async function handleCatalog(env) {
+  const res = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products ORDER BY source, title COLLATE NOCASE, upc"
+  ).all();
+  return json({ products: res.results || [] });
+}
+
+export async function handleProductLookup(env, upc) {
+  if (!upc) return apiError("bad_upc", "No UPC given.", 400);
+  const row = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
+  ).bind(upc).first();
+  if (!row) return apiError("not_found", "UPC/EAN is not in the reference database.", 404);
+  return json({ product: row });
+}
+
+export async function handleCreateEntry(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+
+  const upc = String(body.upc ?? "").trim();
+  if (!upc || !/^\d+$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must contain digits only.", 400);
+  }
+  const product = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
+  ).bind(upc).first();
+  if (!product) {
+    return apiError("not_in_reference", "UPC/EAN is not in the reference database.", 404);
+  }
+  const today = todayInTZ(env.STORE_TZ);
+  let expDate, qty, location, thrownAway;
+  try {
+    expDate = normalizeDateInput(body.expiration_date, today);
+    qty = parseQuantity(body.quantity);
+    location = normalizeLocation(body.location);
+    thrownAway = body.thrown_away !== undefined && body.thrown_away !== null
+      ? parseQuantity(body.thrown_away) : 0;
+    if (thrownAway > qty) throw new Error(`Thrown away units cannot exceed the entry's units (${qty}).`);
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  const now = nowIso();
+  const rev = await nextRev(env);
+  const actor = actorLabel(auth);
+  const result = await env.DB.prepare(
+    `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
+                              entry_mode, thrown_away, recorded_at, updated_at, client_key,
+                              rev, deleted, created_by, updated_by)
+     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, NULL, ?, 0, ?, ?)`)
+    .bind(upc, expDate, qty, product.source || "", location, thrownAway,
+      now, now, rev, actor, actor).run();
+  const id = result.meta?.last_row_id;
+  const entry = await getEntry(env, id);
+  const rawAfter = await getEntryRaw(env, id, false);
+  await recordSpoilageEdit(env, {
+    auth, action: "add-checkin", id,
+    summary: spoilageSummary("add-checkin", null, rawAfter || entrySnapshot(entry), {}, id),
+    before: null, after: rawAfter || entrySnapshot(entry), changes: {},
+  });
+  await logActivity(env, auth, "add-checkin", {
+    target: upc, detail: `checked in ${product.title || upc} · qty ${qty} · expires ${expDate} · ${location}`
+      + (thrownAway > 0 ? ` · ${thrownAway} thrown away` : ""),
+  });
+  const resp = { entry };
+  await rememberOp(env, opId, resp);
+  return json(resp, 201);
+}
+
+export async function handleInventoryCheck(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+
+  const upc = String(body.upc ?? "").trim();
+  if (!upc || !/^\d+$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must contain digits only.", 400);
+  }
+  const product = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
+  ).bind(upc).first();
+  if (!product) {
+    return apiError("not_in_reference", "UPC/EAN is not in the reference database.", 404);
+  }
+  const today = todayInTZ(env.STORE_TZ);
+  let location;
+  try {
+    location = normalizeLocation(body.location);
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  if (!Array.isArray(body.lots)) {
+    return apiError("bad_input", "Expected a lots array of expiration date + unit count.", 400);
+  }
+  if (body.lots.length > 200) {
+    return apiError("bad_input", "Too many lots in one inventory check (max 200).", 400);
+  }
+  const lots = [];
+  try {
+    for (const lot of body.lots) {
+      if (!lot || typeof lot !== "object") throw new Error("Each lot must be an object.");
+      const expDate = normalizeDateInput(lot.expiration_date, today);
+      const qty = parseQuantity(lot.quantity);
+      if (qty > 0) lots.push({ expiration_date: expDate, quantity: qty });
+    }
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  lots.sort((a, b) => a.expiration_date.localeCompare(b.expiration_date));
+
+  const now = nowIso();
+  const rev = await nextRev(env);
+  const actor = actorLabel(auth);
+  const beforeRows = await locationRowsRaw(env, upc, location, false);
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+       WHERE upc = ? AND deleted = 0
+         AND (location = ? OR (location = '' AND ? = 'backstock'))`
+    ).bind(rev, now, actor, upc, location, location),
+  ];
+  for (const lot of lots) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
+                                entry_mode, thrown_away, recorded_at, updated_at, client_key, rev,
+                                deleted, created_by, updated_by, field_updates)
+        VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, NULL, ?, 0, ?, ?, '{}')`
+        ).bind(upc, lot.expiration_date, lot.quantity, product.source || "", location,
+        now, now, rev, actor, actor),
+    );
+  }
+  await env.DB.batch(stmts);
+
+  const res = await env.DB.prepare(
+    `${ENTRY_SELECT} WHERE e.upc = ? AND e.deleted = 0
+     ORDER BY e.expiration_date ASC, e.id ASC`
+  ).bind(upc).all();
+  const entries = (res.results || []).map(mapEntry);
+  const units = lots.reduce((sum, lot) => sum + lot.quantity, 0);
+  const afterRows = await locationRowsRaw(env, upc, location, false);
+  const beforeUnits = beforeRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+  const afterUnits = afterRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
+  await recordSpoilageEdit(env, {
+    auth, action: "inventory-check", id: upc,
+    summary: `Inventory check (${location}) · UPC ${upc} — ${beforeUnits} → ${afterUnits} unit(s) across ${beforeRows.length} → ${afterRows.length} lot(s)`,
+    before: { upc, location, rows: beforeRows.map(entrySnapshot) },
+    after: { upc, location, rows: afterRows.map(entrySnapshot) },
+    changes: {
+      location: { before: location, after: location },
+      before_count: { before: beforeRows.length, after: afterRows.length },
+      units: { before: beforeUnits, after: afterUnits },
+    },
+  });
+  await logActivity(env, auth, "inventory-check", {
+    target: upc,
+    detail: `inventory check (${location}): ${product.title || upc} · stock ${units} unit(s) across ${lots.length} lot(s)`,
+  });
+  const resp = {
+    ok: true, upc, location, units, lots: lots.length,
+    product_source: product.source || "", entries,
+  };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+export async function handleUpdateEntry(request, env, id, auth = null) {
+  let existing = await getEntry(env, id);
+  if (!existing) return apiError("not_found", "Entry not found.", 404);
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const force = body.force === true;
+  const hasBaseRev = body.base_rev !== undefined && body.base_rev !== null && body.base_rev !== "";
+  let baseRev = 0;
+  if (hasBaseRev) {
+    baseRev = Number(body.base_rev);
+    if (!Number.isInteger(baseRev) || baseRev < 0) return apiError("bad_input", "Invalid base revision.", 400);
+  }
+  const baseFields = body.base_fields && typeof body.base_fields === "object" && !Array.isArray(body.base_fields)
+    ? body.base_fields : null;
+
+  const updates = {};
+  const today = todayInTZ(env.STORE_TZ);
+  try {
+    if (body.expiration_date !== undefined) {
+      updates.expiration_date = normalizeDateInput(body.expiration_date, today);
+    }
+    if (body.quantity !== undefined) updates.quantity = parseQuantity(body.quantity);
+    if (body.location !== undefined) updates.location = normalizeLocation(body.location);
+    if (body.thrown_away !== undefined) updates.thrown_away = parseQuantity(body.thrown_away);
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  const nextQty = updates.quantity !== undefined ? updates.quantity : Number(existing.quantity || 0);
+  const nextThrown = updates.thrown_away !== undefined
+    ? updates.thrown_away : Number(existing.thrown_away || 0);
+  if (nextThrown > nextQty) {
+    return apiError("bad_input",
+      `Thrown away units cannot exceed the entry's units (${nextQty}).`, 400);
+  }
+  const keys = Object.keys(updates);
+  if (!keys.length) return apiError("bad_input", "Nothing to update.", 400);
+
+  const actor = actorLabel(auth);
+  let entry = null;
+  let applied = false;
+  let appliedBefore = null;
+  let appliedChanges = [];
+  const metaKeys = Object.keys(updates);
+  // Compare-and-swap retry so concurrent edits cannot silently overwrite
+  // each other: a lost race re-reads the row and re-runs field conflict checks.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt > 0) {
+      existing = await getEntry(env, id);
+      if (!existing) return apiError("not_found", "Entry not found.", 404);
+    }
+    const now = nowIso();
+    const currentRev = Number(existing.rev || 0);
+    if (!force) {
+      if (baseFields) {
+        const conflicts = detectFieldConflicts({
+          updates, baseFields, existing,
+          meta: parseFieldMeta(existing.field_updates),
+          fallbackActor: existing.updated_by || "",
+          fallbackAt: existing.updated_at || "",
+        });
+        if (conflicts.length) {
+          const labels = conflicts.map((c) =>
+            `${c.label} (yours ${JSON.stringify(c.base_value)}, now ${JSON.stringify(c.current_value)}` +
+            `${c.updated_by ? ` by ${c.updated_by}` : ""})`).join("; ");
+          const first = conflicts[0];
+          const msg = `Entry #${id}: ${conflicts.length} field(s) changed on another device — ${labels}.`;
+          await notifyEditConflict(env, { auth, other: first.updated_by || existing.updated_by || "", upc: existing.upc || "", message: msg });
+          return json({
+            error: "conflict",
+            message: msg,
+            entry: existing,
+            conflicts,
+            conflict: { id: Number(id), expected_rev: hasBaseRev ? baseRev : currentRev, current_rev: currentRev,
+                        updated_by: first.updated_by || existing.updated_by || "",
+                        updated_at: first.updated_at || existing.updated_at || "" },
+          }, 409);
+        }
+      } else if (hasBaseRev && currentRev !== baseRev) {
+        const who = existing.updated_by ? ` by ${existing.updated_by}` : "";
+        const msg = `Entry #${id} was edited${who} on another device.`;
+        await notifyEditConflict(env, { auth, other: existing.updated_by || "", upc: existing.upc || "", message: msg });
+        return json({
+          error: "conflict",
+          message: msg,
+          entry: existing,
+          conflict: { id: Number(id), expected_rev: baseRev, current_rev: currentRev,
+                      updated_by: existing.updated_by || "", updated_at: existing.updated_at || "" },
+        }, 409);
+      }
+    }
+
+    const rev = await nextRev(env);
+    const changedFields = changedUpdateFields(existing, updates);
+    const rawBefore = await getEntryRaw(env, id, false);
+    const write = {
+      ...updates,
+      updated_at: now,
+      updated_by: actor,
+      rev,
+      field_updates: mergeFieldMeta(existing.field_updates, changedFields, actor, now, rev),
+    };
+    const sets = Object.keys(write).map((k) => `${k} = ?`).join(", ");
+    const res = await env.DB.prepare(
+      `UPDATE expirations SET ${sets} WHERE id = ? AND deleted = 0 AND rev = ?`
+    ).bind(...Object.values(write), Number(id), currentRev).run();
+    if (Number(res.meta?.changes || 0) > 0) {
+      entry = await getEntry(env, id);
+      if (!entry) return apiError("not_found", "Entry not found.", 404);
+      applied = true;
+      appliedBefore = rawBefore;
+      appliedChanges = changedFields;
+      break;
+    }
+  }
+  if (!applied || !entry) {
+    const latest = await getEntry(env, id);
+    if (!latest) return apiError("not_found", "Entry not found.", 404);
+    const saveMsg = `Entry #${id} changed on another device while saving — reload and try again.`;
+    await notifyEditConflict(env, { auth, other: latest.updated_by || "", upc: latest.upc || "", message: saveMsg });
+    return json({
+      error: "conflict",
+      message: saveMsg,
+      entry: latest,
+      conflict: { id: Number(id), expected_rev: baseRev,
+                  current_rev: Number(latest.rev || 0),
+                  updated_by: latest.updated_by || "", updated_at: latest.updated_at || "" },
+    }, 409);
+  }
+  const notices = (!force && hasBaseRev)
+    ? otherFieldNotices(existing.field_updates, baseRev, metaKeys) : [];
+  const onlyThrown = metaKeys.length === 1 && metaKeys[0] === "thrown_away";
+  const action = onlyThrown ? "throw-away" : "edit-checkin";
+  if (applied && appliedChanges.length) {
+    const rawAfter = await getEntryRaw(env, id, false) || entrySnapshot(entry);
+    const beforeSnap = appliedBefore ? entrySnapshot(appliedBefore) : null;
+    const changes = {};
+    for (const field of appliedChanges) {
+      changes[field] = {
+        before: beforeSnap ? beforeSnap[field] : null,
+        after: rawAfter ? rawAfter[field] : null,
+      };
+    }
+    await recordSpoilageEdit(env, {
+      auth, action, id,
+      summary: spoilageSummary(action, beforeSnap, rawAfter, changes, id),
+      before: beforeSnap, after: rawAfter, changes,
+    });
+  }
+  const editDetail = onlyThrown
+    ? (updates.thrown_away > 0
+      ? `marked entry #${id} thrown away: ${updates.thrown_away} unit(s)`
+      : `cleared thrown-away mark for entry #${id}`)
+    : `edited entry #${id}${force ? " (forced)" : ""}: ${keys.join(", ")}`;
+  await logActivity(env, auth, action, {
+    target: entry.upc, detail: editDetail +
+      (notices.length ? ` · also changed elsewhere: ${notices.map((n) => `${n.label}${n.updated_by ? ` by ${n.updated_by}` : ""}`).join(", ")}` : ""),
+  });
+  const resp = { entry };
+  if (notices.length) resp.notices = notices;
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+export async function handleDeleteEntry(request, env, id, auth = null) {
+  const existing = await getEntry(env, id);
+  if (!existing) return apiError("not_found", "Entry not found.", 404);
+  const rawExisting = await getEntryRaw(env, id, false);
+  const body = await readJson(request) || {};
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const force = body.force === true;
+  const hasBaseRev = body.base_rev !== undefined && body.base_rev !== null && body.base_rev !== "";
+  if (hasBaseRev && !force) {
+    const baseRev = Number(body.base_rev);
+    if (!Number.isInteger(baseRev) || baseRev < 0) return apiError("bad_input", "Invalid base revision.", 400);
+    const currentRev = Number(existing.rev || 0);
+    if (currentRev !== baseRev) {
+      const who = existing.updated_by ? ` by ${existing.updated_by}` : "";
+      const delMsg = `Entry #${id} was edited${who} on another device.`;
+      await notifyEditConflict(env, { auth, other: existing.updated_by || "", upc: existing.upc || "", message: delMsg });
+      return json({
+        error: "conflict",
+        message: delMsg,
+        entry: existing,
+        conflict: { id: Number(id), expected_rev: baseRev, current_rev: currentRev,
+                    updated_by: existing.updated_by || "", updated_at: existing.updated_at || "" },
+      }, 409);
+    }
+  }
+
+  let rev = await nextRev(env);
+  let now = nowIso();
+  let delRes = await env.DB.prepare(
+    "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
+  ).bind(rev, now, actorLabel(auth), Number(id), Number(existing.rev || 0)).run();
+  if (Number(delRes.meta?.changes || 0) === 0 && force) {
+    delRes = await env.DB.prepare(
+      "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0"
+    ).bind(rev, now, actorLabel(auth), Number(id)).run();
+  }
+  if (Number(delRes.meta?.changes || 0) === 0) {
+    const latest = await getEntry(env, id);
+    if (!latest) return apiError("not_found", "Entry not found.", 404);
+    const delSaveMsg = `Entry #${id} changed on another device while deleting — reload and try again.`;
+    await notifyEditConflict(env, { auth, other: latest.updated_by || "", upc: latest.upc || "", message: delSaveMsg });
+    return json({
+      error: "conflict",
+      message: delSaveMsg,
+      entry: latest,
+      conflict: { id: Number(id), expected_rev: Number(body.base_rev || 0),
+                  current_rev: Number(latest.rev || 0),
+                  updated_by: latest.updated_by || "", updated_at: latest.updated_at || "" },
+    }, 409);
+  }
+  await logActivity(env, auth, "delete-checkin", {
+    target: existing.upc, detail: `deleted entry #${id}${force ? " (forced)" : ""}`,
+  });
+  const beforeSnap = entrySnapshot(rawExisting || existing);
+  await recordSpoilageEdit(env, {
+    auth, action: "delete-checkin", id,
+    summary: spoilageSummary("delete-checkin", beforeSnap, null, {}, id),
+    before: beforeSnap, after: null, changes: {},
+  });
+  const resp = { ok: true, id: Number(id) };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+const SYNC_FIELDS = ["expiration_date", "quantity", "location", "entry_mode", "thrown_away", "source_db"];
+
+function syncTime(value) {
+  const n = Date.parse(String(value || ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normalizeSyncFields(raw, today, now) {
+  const fields = {};
+  if (raw.upc !== undefined && raw.upc !== null) {
+    const upc = String(raw.upc).trim();
+    if (!upc || !/^\d+$/.test(upc)) throw new Error("UPC/EAN must contain digits only.");
+    fields.upc = upc;
+  }
+  if (raw.expiration_date !== undefined) {
+    fields.expiration_date = normalizeDateInput(raw.expiration_date, today);
+  }
+  if (raw.quantity !== undefined) fields.quantity = parseQuantity(raw.quantity);
+  if (raw.location !== undefined) fields.location = normalizeLocation(raw.location);
+  if (raw.entry_mode !== undefined) {
+    const mode = String(raw.entry_mode || "").trim().toLowerCase();
+    fields.entry_mode = mode === "inventory" ? "inventory" : "delivery";
+  }
+  if (raw.thrown_away !== undefined) fields.thrown_away = parseQuantity(raw.thrown_away);
+  if (raw.source_db !== undefined) fields.source_db = String(raw.source_db ?? "").trim();
+  if (raw.recorded_at !== undefined) fields.recorded_at = String(raw.recorded_at ?? "").trim() || now;
+  if (raw.updated_at !== undefined) fields.updated_at = String(raw.updated_at ?? "").trim() || now;
+  if (fields.thrown_away !== undefined && fields.quantity !== undefined
+      && fields.thrown_away > fields.quantity) {
+    throw new Error(`Thrown away units cannot exceed the entry's units (${fields.quantity}).`);
+  }
+  return fields;
+}
+
+async function findSyncTarget(env, raw, fields) {
+  const cloudId = Number.parseInt(raw.cloud_id ?? "", 10);
+  const clientKey = String(raw.client_key ?? "").trim();
+  const legacyId = Number.parseInt(raw.legacy_id ?? "", 10);
+  let row = null;
+  if (Number.isFinite(cloudId) && cloudId > 0) {
+    row = await env.DB.prepare("SELECT * FROM expirations WHERE id = ?").bind(cloudId).first();
+  }
+  if (!row && clientKey) {
+    row = await env.DB.prepare("SELECT * FROM expirations WHERE client_key = ?").bind(clientKey).first();
+  }
+  if (!row && clientKey && Number.isFinite(legacyId) && legacyId > 0 && fields.upc) {
+    const cand = await env.DB.prepare(
+      "SELECT * FROM expirations WHERE id = ? AND upc = ? AND (client_key IS NULL OR client_key = '')"
+    ).bind(legacyId, fields.upc).first();
+    if (cand) {
+      // Legacy desktop rows seeded alongside D1 rows: only adopt when the
+      // original recorded timestamp matches (never accidentally absorb a new
+      // desktop row whose local id collides with an unrelated web row).
+      const a = syncTime(cand.recorded_at);
+      const b = syncTime(fields.recorded_at);
+      const match = a && b ? a === b : String(cand.recorded_at || "") === String(fields.recorded_at || "");
+      if (match) row = cand;
+    }
+  }
+  return { row, clientKey, cloudId: Number.isFinite(cloudId) ? cloudId : 0 };
+}
+
+/**
+ * Desktop <-> D1 sync endpoint (`POST /api/sync/spoilage`).
+ *
+ * Entries are matched by cloud_id -> client_key -> one-time legacy adoption
+ * (desktop row id + UPC + recorded_at).  When base_fields is supplied, only
+ * fields changed locally are considered; fields also changed on the web keep
+ * the cloud value and are reported in `conflicts` while non-conflicting local
+ * fields merge.  Without base_fields (legacy/first sync) the newer updated_at
+ * wins.  Removed desktop entries arrive in `deleted` and are soft-deleted.
+ * The response returns all active + tombstoned rows so clients can converge.
+ */
+export async function handleSyncSpoilage(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object") return apiError("bad_request", "Invalid JSON body.", 400);
+  const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+  const rawDeleted = Array.isArray(body.deleted) ? body.deleted : [];
+  const today = todayInTZ(env.STORE_TZ);
+  const actor = actorLabel(auth || {}) || "Desktop sync";
+  let created = 0, updated = 0, unchanged = 0, deletedCount = 0;
+  const conflicts = [];
+  const errors = [];
+
+  for (const raw of rawEntries) {
+    if (!raw || typeof raw !== "object") {
+      errors.push({ client_key: "", error: "entry must be an object" });
+      continue;
+    }
+    const clientKey = String(raw.client_key ?? "").trim();
+    try {
+      let row = null;
+      let matched;
+      const fields = normalizeSyncFields(raw, today, nowIso());
+      matched = await findSyncTarget(env, raw, fields);
+      row = matched.row;
+
+      if (row && Number(row.deleted || 0) === 1) {
+        if (raw.restore === true && clientKey && String(row.client_key || "") === clientKey) {
+          // Explicit undo-restore from the desktop outbox: bring a tombstoned
+          // row back with the client's snapshot instead of cloud-delete win.
+          let restored = false;
+          for (let attempt = 0; attempt < 3 && !restored; attempt += 1) {
+            const live = await env.DB.prepare(
+              "SELECT * FROM expirations WHERE id = ?"
+            ).bind(Number(row.id)).first();
+            if (!live) throw new Error("Entry no longer exists for restore.");
+            if (Number(live.deleted || 0) === 0) { restored = true; break; }
+            const qty = fields.quantity !== undefined ? fields.quantity : Number(live.quantity || 0);
+            const thrown = fields.thrown_away !== undefined ? fields.thrown_away : Number(live.thrown_away || 0);
+            if (thrown > qty) throw new Error(`Thrown away units cannot exceed the entry's units (${qty}).`);
+            const expDate = fields.expiration_date || live.expiration_date;
+            const upcVal = fields.upc || live.upc;
+            if (!upcVal || !expDate) throw new Error("Restored entries need upc and expiration_date.");
+            const locVal = fields.location || normalizeLocation(live.location || "backstock");
+            const modeVal = fields.entry_mode || (live.entry_mode === "inventory" ? "inventory" : "delivery");
+            const rev = await nextRev(env);
+            const now = nowIso();
+            const res = await env.DB.prepare(
+              `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?,
+                      source_db = ?, location = ?, entry_mode = ?, thrown_away = ?,
+                      recorded_at = ?, updated_at = ?, deleted = 0, rev = ?,
+                      updated_by = ?, client_key = ?
+                WHERE id = ? AND deleted = 1 AND rev = ?`
+            ).bind(
+              upcVal, expDate, qty,
+              fields.source_db !== undefined ? fields.source_db : (live.source_db || ""),
+              locVal, modeVal, thrown,
+              fields.recorded_at || live.recorded_at || now, now, rev,
+              actor, clientKey, Number(live.id), Number(live.rev || 0),
+            ).run();
+            if (Number(res.meta?.changes || 0) > 0) {
+              updated += 1;
+              restored = true;
+              break;
+            }
+            // Another sync touched the tombstone; re-read/retry.
+          }
+          if (!restored) throw new Error("Entry changed while restoring from undo.");
+          continue;
+        }
+        // Cloud deletion wins; client will remove its local copy from `deleted`.
+        unchanged += 1;
+        continue;
+      }
+
+      if (!row) {
+        if (!clientKey) throw new Error("New entries must include client_key.");
+        if (!fields.upc || !fields.expiration_date || fields.quantity === undefined) {
+          throw new Error("New entries need upc, expiration_date and quantity.");
+        }
+        const now = nowIso();
+        const rev = await nextRev(env);
+        const key = clientKey;
+        const existingKey = await env.DB.prepare("SELECT id FROM expirations WHERE client_key = ?").bind(key).first();
+        if (existingKey) throw new Error(`client_key ${key} already exists on another entry.`);
+        await env.DB.prepare(
+          `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
+                                    entry_mode, thrown_away, recorded_at, updated_at, client_key,
+                                    rev, deleted, created_by, updated_by, field_updates)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`
+        ).bind(
+          fields.upc, fields.expiration_date, fields.quantity,
+          fields.source_db ?? "", fields.location ?? "backstock",
+          fields.entry_mode ?? "delivery", fields.thrown_away ?? 0,
+          fields.recorded_at ?? now, now, key, rev, actor, actor
+        ).run();
+        created += 1;
+        continue;
+      }
+
+      // Existing row: determine fields to apply, with a compare-and-swap retry
+      // if another edit/sync writes the row between our read and UPDATE.
+      const base = raw.base_fields && typeof raw.base_fields === "object" && !Array.isArray(raw.base_fields)
+        ? raw.base_fields : null;
+      let done = false;
+      for (let attempt = 0; attempt < 4 && !done; attempt += 1) {
+        if (attempt > 0) {
+          matched = await findSyncTarget(env, raw, fields);
+          row = matched.row;
+          if (!row) {
+            errors.push({ client_key: clientKey, error: "Entry disappeared while syncing; retry." });
+            done = true;
+            break;
+          }
+          if (Number(row.deleted || 0) === 1) {
+            unchanged += 1;
+            done = true;
+            break;
+          }
+        }
+        const apply = {};
+        const pendingConflicts = [];
+        const identityKey = clientKey || row.client_key || "";
+        if (base) {
+          for (const field of SYNC_FIELDS) {
+            if (!(field in fields)) continue;
+            if (Object.prototype.hasOwnProperty.call(base, field)
+                && valuesEqual(field, base[field], fields[field])) {
+              continue; // local value unchanged since last sync
+            }
+            if (Object.prototype.hasOwnProperty.call(base, field)
+                && !valuesEqual(field, base[field], row[field])) {
+              pendingConflicts.push({
+                client_key: identityKey || row.client_key || "", cloud_id: Number(row.id),
+                field, label: fieldLabel(field),
+                local_value: fields[field], cloud_value: row[field] ?? "",
+              });
+              continue; // keep cloud value on conflict
+            }
+            apply[field] = fields[field];
+          }
+        } else {
+          const incomingTs = syncTime(fields.updated_at);
+          const cloudTs = syncTime(row.updated_at);
+          const localWins = incomingTs >= cloudTs;
+          for (const field of SYNC_FIELDS) {
+            if (!(field in fields)) continue;
+            if (valuesEqual(field, row[field] ?? "", fields[field])) continue;
+            if (localWins) apply[field] = fields[field];
+            else {
+              pendingConflicts.push({
+                client_key: identityKey || row.client_key || "", cloud_id: Number(row.id),
+                field, label: fieldLabel(field),
+                local_value: fields[field], cloud_value: row[field] ?? "",
+              });
+            }
+          }
+        }
+
+        const updates = {};
+        for (const [field, value] of Object.entries(apply)) {
+          if (!valuesEqual(field, row[field] ?? "", value)) updates[field] = value;
+        }
+        const nextQty = updates.quantity !== undefined ? updates.quantity : Number(row.quantity || 0);
+        const nextThrown = updates.thrown_away !== undefined ? updates.thrown_away : Number(row.thrown_away || 0);
+        if (nextThrown > nextQty) {
+          throw new Error(`Thrown away units cannot exceed the entry's units (${nextQty}).`);
+        }
+
+        const dataKeys = Object.keys(updates);
+        if (!dataKeys.length) {
+          // Adopt the client key one time so subsequent lookups are stable.
+          if (!row.client_key && clientKey) {
+            await env.DB.prepare("UPDATE expirations SET client_key = ? WHERE id = ? AND (client_key IS NULL OR client_key = '')")
+              .bind(clientKey, Number(row.id)).run();
+          }
+          conflicts.push(...pendingConflicts);
+          unchanged += 1;
+          done = true;
+          break;
+        }
+
+        const now = nowIso();
+        const rev = await nextRev(env);
+        const changedFields = changedUpdateFields(row, updates);
+        updates.updated_at = now;
+        updates.updated_by = actor;
+        updates.rev = rev;
+        updates.field_updates = mergeFieldMeta(row.field_updates, changedFields, actor, now, rev);
+        if (!row.client_key && clientKey) updates.client_key = clientKey;
+        const sets = Object.keys(updates).map((k) => `${k} = ?`).join(", ");
+        const res = await env.DB.prepare(
+          `UPDATE expirations SET ${sets} WHERE id = ? AND deleted = 0 AND rev = ?`
+        ).bind(...Object.values(updates), Number(row.id), Number(row.rev || 0)).run();
+        if (Number(res.meta?.changes || 0) > 0) {
+          conflicts.push(...pendingConflicts);
+          updated += 1;
+          done = true;
+          break;
+        }
+      }
+      if (!done) {
+        errors.push({ client_key: clientKey, error: "Entry changed on another device while syncing; retry." });
+      }
+    } catch (err) {
+      errors.push({ client_key: clientKey, error: err.message || String(err) });
+    }
+  }
+
+  if (rawDeleted.length) {
+    if (!(auth && auth.permissions && auth.permissions.canDeleteSpoilage)) {
+      errors.push({ deleted: rawDeleted.length, error: "Your permission level cannot delete entries." });
+    } else {
+      for (const del of rawDeleted) {
+        if (!del || typeof del !== "object") continue;
+        const cloudId = Number.parseInt(del.cloud_id ?? "", 10);
+        const clientKey = String(del.client_key ?? "").trim();
+        let row = null;
+        if (Number.isFinite(cloudId) && cloudId > 0) {
+          row = await env.DB.prepare("SELECT * FROM expirations WHERE id = ?").bind(cloudId).first();
+        }
+        if (!row && clientKey) {
+          row = await env.DB.prepare("SELECT * FROM expirations WHERE client_key = ?").bind(clientKey).first();
+        }
+        if (!row || Number(row.deleted || 0) === 1) continue;
+        const rev = await nextRev(env);
+        await env.DB.prepare(
+          "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ?"
+        ).bind(rev, nowIso(), actor, Number(row.id)).run();
+        deletedCount += 1;
+      }
+    }
+  }
+
+  if (created || updated || deletedCount || conflicts.length) {
+    await logActivity(env, auth, "sync-spoilage", {
+      target: "spoilage",
+      detail: `desktop sync: created ${created}, updated ${updated}, deleted ${deletedCount}, conflicts ${conflicts.length}`
+        + (errors.length ? `, errors ${errors.length}` : ""),
+    });
+  }
+
+  const activeRes = await env.DB.prepare(
+    `${ENTRY_SELECT} WHERE e.deleted = 0 ORDER BY e.expiration_date ASC, e.id ASC`
+  ).all();
+  const deletedRes = await env.DB.prepare(
+    "SELECT id, client_key, rev, updated_at FROM expirations WHERE deleted = 1 ORDER BY id ASC"
+  ).all();
+
+  return json({
+    ok: true,
+    server_time: nowIso(),
+    entries: (activeRes.results || []).map(mapEntry),
+    deleted: (deletedRes.results || []).map((r) => ({
+      id: Number(r.id), client_key: r.client_key || "", rev: Number(r.rev || 0),
+      updated_at: r.updated_at || "",
+    })),
+    applied: { created, updated, unchanged, deleted: deletedCount, conflicts: conflicts.length },
+    conflicts,
+    errors,
+  });
+}
+
+export async function queryReport(env, today, days) {
+  const end = addDaysIso(today, days);
+  const res = await env.DB.prepare(
+    `${ENTRY_SELECT}
+     WHERE e.deleted = 0 AND e.expiration_date >= ? AND e.expiration_date <= ?
+       AND (e.quantity - COALESCE(e.thrown_away, 0)) > 0
+     ORDER BY e.expiration_date ASC, e.upc ASC, e.id ASC`)
+    .bind(today, end).all();
+  return (res.results || []).map(mapEntry);
+}
+
+export async function handleReport(env, url) {
+  const today = todayInTZ(env.STORE_TZ);
+  const rawDays = url.searchParams.get("days");
+  const defaultDays = Number.parseInt(env.REPORT_DAYS ?? "", 10);
+  const fallback = Number.isFinite(defaultDays) ? defaultDays : DEFAULT_REPORT_DAYS;
+  const parsed = rawDays == null ? fallback : Number.parseInt(rawDays, 10);
+  const days = Math.max(0, Math.min(30, Number.isFinite(parsed) ? parsed : fallback));
+  const entries = await queryReport(env, today, days);
+  const threshold = redFlagThreshold(env);
+  const redFlags = redFlagItems(entries, today, threshold);
+  return json({
+    today, days, count: entries.length, entries,
+    red_flags: redFlags, red_flag_units: threshold, red_flag_days: RED_FLAG_DAYS,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Restore snapshots + undo history for spoilage entries
+// ---------------------------------------------------------------------------
+
+async function restoreEntrySnapshot(env, snapshot, auth) {
+  const now = nowIso();
+  const rev = await nextRev(env);
+  const actor = actorLabel(auth);
+  const id = Number(snapshot.id);
+  if (!Number.isFinite(id) || id <= 0) throw new Error("Invalid entry snapshot id.");
+  const fields = {
+    upc: String(snapshot.upc || ""),
+    expiration_date: String(snapshot.expiration_date || ""),
+    quantity: Number(snapshot.quantity || 0),
+    source_db: String(snapshot.source_db || ""),
+    location: normalizeLocation(snapshot.location || "backstock"),
+    entry_mode: snapshot.entry_mode === "inventory" ? "inventory" : "delivery",
+    thrown_away: Number(snapshot.thrown_away || 0),
+    recorded_at: String(snapshot.recorded_at || now),
+    client_key: snapshot.client_key ? String(snapshot.client_key) : null,
+    created_by: String(snapshot.created_by || actor),
+    field_updates: typeof snapshot.field_updates === "string"
+      ? (snapshot.field_updates || "{}")
+      : JSON.stringify(snapshot.field_updates && typeof snapshot.field_updates === "object" ? snapshot.field_updates : {}),
+  };
+  if (!fields.upc || !fields.expiration_date) throw new Error("Entry snapshot needs upc and expiration_date.");
+  if (fields.thrown_away > fields.quantity) throw new Error("Thrown away units cannot exceed the entry's units.");
+  const existing = await env.DB.prepare("SELECT id FROM expirations WHERE id = ?").bind(id).first();
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
+              location = ?, entry_mode = ?, thrown_away = ?, recorded_at = ?, updated_at = ?,
+              deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?,
+              field_updates = ?
+        WHERE id = ?`
+    ).bind(
+      fields.upc, fields.expiration_date, fields.quantity, fields.source_db,
+      fields.location, fields.entry_mode, fields.thrown_away, fields.recorded_at, now,
+      rev, fields.client_key, fields.created_by, actor, fields.field_updates, id,
+    ).run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO expirations
+         (id, upc, expiration_date, quantity, source_db, location, entry_mode,
+          thrown_away, recorded_at, updated_at, client_key, rev, deleted,
+          created_by, updated_by, field_updates)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+    ).bind(
+      id, fields.upc, fields.expiration_date, fields.quantity, fields.source_db,
+      fields.location, fields.entry_mode, fields.thrown_away, fields.recorded_at,
+      now, fields.client_key, rev, fields.created_by, actor, fields.field_updates,
+    ).run();
+  }
+  return getEntryRaw(env, id, false);
+}
+
+export async function handleUndoSpoilage(request, env, auth = null) {
+  if (!auth || !auth.permissions?.canWriteSpoilage) {
+    return apiError("forbidden", "Your permission level cannot undo spoilage changes.", 403);
+  }
+  const body = await readJson(request);
+  if (!body || typeof body !== "object") return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const historyId = Number.parseInt(body.id, 10);
+  if (!Number.isFinite(historyId) || historyId <= 0) return apiError("bad_input", "Invalid history id.", 400);
+  const edit = await getHistoryRow(env, { app: "spoilage", scope: "", auth, id: historyId });
+  if (!edit) {
+    return apiError("not_found", "That recent edit is no longer available to undo (it may already be undone).", 404);
+  }
+  if (edit.action === "delete-checkin" && !auth.permissions.canDeleteSpoilage) {
+    return apiError("forbidden", "Admin permission is required to restore a deleted entry.", 403);
+  }
+  const actor = actorLabel(auth);
+  const conflict = (message) => apiError("conflict", message, 409);
+  let actionTaken = "";
+  let resultEntry = null;
+  let resultDeleted = false;
+
+  if (edit.action === "inventory-check") {
+    const before = edit.before || {};
+    const after = edit.after || {};
+    const upc = String(before.upc || after.upc || edit.target || "");
+    if (!upc) return apiError("bad_input", "Inventory check history is missing its UPC.", 400);
+    const location = normalizeLocation(before.location || after.location || "backstock");
+    const beforeRows = Array.isArray(before.rows) ? before.rows : [];
+    const afterRows = Array.isArray(after.rows) ? after.rows : [];
+    const current = await locationRowsRaw(env, upc, location, false);
+    if (rowSignature(current) !== rowSignature(afterRows)) {
+      return conflict(`Cannot undo this inventory check: stock for UPC ${upc} (${location}) changed afterwards. Undo the newer edit(s) first.`);
+    }
+    let applied = false;
+    for (let attempt = 0; attempt < 3 && !applied; attempt += 1) {
+      const live = await locationRowsRaw(env, upc, location, false);
+      if (rowSignature(live) !== rowSignature(afterRows)) {
+        return conflict(`Cannot undo this inventory check: stock for UPC ${upc} (${location}) changed meanwhile.`);
+      }
+      const rev = await nextRev(env);
+      const now = nowIso();
+      const stmts = [];
+      stmts.push(env.DB.prepare(
+        `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+          WHERE upc = ? AND deleted = 0
+            AND (location = ? OR (location = '' AND ? = 'backstock'))`
+      ).bind(rev, now, actor, upc, location, location));
+      for (const snap of beforeRows) {
+        const locVal = normalizeLocation(snap.location || location);
+        const modeVal = snap.entry_mode === "inventory" ? "inventory" : "delivery";
+        const fu = typeof snap.field_updates === "string"
+          ? (snap.field_updates || "{}")
+          : JSON.stringify(snap.field_updates && typeof snap.field_updates === "object" ? snap.field_updates : {});
+        stmts.push(env.DB.prepare(
+          `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
+                  location = ?, entry_mode = ?, thrown_away = ?, recorded_at = ?, updated_at = ?,
+                  deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?, field_updates = ?
+            WHERE id = ?`
+        ).bind(
+          String(snap.upc || upc), String(snap.expiration_date || ""), Number(snap.quantity || 0),
+          String(snap.source_db || ""), locVal, modeVal, Number(snap.thrown_away || 0),
+          String(snap.recorded_at || now), now, rev,
+          snap.client_key ? String(snap.client_key) : null, String(snap.created_by || actor),
+          actor, fu, Number(snap.id),
+        ));
+      }
+      const results = await env.DB.batch(stmts);
+      const changed = (results || []).map((r) => Number(r?.meta?.changes || 0));
+      const maxKeyResults = changed.slice(1);
+      const deleteOk = afterRows.length === 0 ? true : changed[0] > 0;
+      if (changed.length && deleteOk
+          && maxKeyResults.length === beforeRows.length
+          && maxKeyResults.every((n) => n > 0)) {
+        applied = true;
+        actionTaken = "undo-inventory-check";
+        break;
+      }
+    }
+    if (!applied) return conflict("Cannot undo this inventory check: the entries changed on another device. Reload and try again.");
+    const res = await env.DB.prepare(
+      `${ENTRY_SELECT} WHERE e.upc = ? AND e.deleted = 0 ORDER BY e.expiration_date ASC, e.id ASC`
+    ).bind(upc).all();
+    resultEntry = (res.results || []).map(mapEntry);
+  } else if (!edit.before) {
+    // Undo adding a delivery entry: soft-delete the entry.
+    const after = edit.after || {};
+    const id = Number(after.id || edit.target);
+    const current = await getEntryRaw(env, id, false);
+    if (!current) return conflict(`Cannot undo this addition: entry #${id} is no longer active. Undo the newer change first.`);
+    const conflicts = [];
+    for (const field of HISTORY_ENTRY_FIELDS) {
+      if (!(field in after)) continue;
+      if (!valuesEqual(field, current[field], after[field])) {
+        conflicts.push(`${fieldLabel(field)} is now ${historyValue(current[field])} (was ${historyValue(after[field])})`);
+      }
+    }
+    if (conflicts.length) {
+      return conflict(`Cannot undo this addition: ${conflicts.slice(0, 4).join("; ")} changed later. Undo the newer edit(s) first.`);
+    }
+    let applied = false;
+    for (let attempt = 0; attempt < 3 && !applied; attempt += 1) {
+      const fresh = await getEntryRaw(env, id, false);
+      if (!fresh) return conflict(`Cannot undo this addition: entry #${id} changed meanwhile.`);
+      const rev = await nextRev(env);
+      const res = await env.DB.prepare(
+        "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
+      ).bind(rev, nowIso(), actor, id, Number(fresh.rev || 0)).run();
+      if (Number(res.meta?.changes || 0) > 0) applied = true;
+    }
+    if (!applied) return conflict(`Cannot undo this addition: entry #${id} changed on another device. Reload and try again.`);
+    actionTaken = "undo-add-checkin";
+    resultEntry = null;
+    resultDeleted = true;
+  } else if (!edit.after) {
+    // Undo a deletion: restore the full prior snapshot.
+    const before = edit.before;
+    const raw = await env.DB.prepare(
+      "SELECT id, deleted FROM expirations WHERE id = ?"
+    ).bind(Number(before.id)).first();
+    if (raw && Number(raw.deleted || 0) === 0) {
+      return conflict(`Cannot undo this deletion: entry #${before.id} already exists. Undo the newer addition first.`);
+    }
+    await restoreEntrySnapshot(env, before, auth);
+    actionTaken = "undo-delete-checkin";
+    resultEntry = await getEntry(env, before.id);
+  } else {
+    const changes = edit.changes && typeof edit.changes === "object" ? edit.changes : {};
+    const fields = Object.keys(changes).filter((f) =>
+      ["expiration_date", "quantity", "location", "thrown_away"].includes(f));
+    if (!fields.length) return apiError("bad_input", "This history entry has no reversible field changes.", 400);
+    const id = Number(edit.target);
+    let applied = false;
+    for (let attempt = 0; attempt < 4 && !applied; attempt += 1) {
+      const current = await getEntryRaw(env, id, false);
+      if (!current) {
+        return conflict(`Cannot undo this edit: entry #${id} is no longer active. Undo the newer deletion first.`);
+      }
+      const conflicts = [];
+      for (const field of fields) {
+        const c = changes[field] || {};
+        const after = Object.prototype.hasOwnProperty.call(c, "after") ? c.after : current[field];
+        if (!valuesEqual(field, current[field], after)) {
+          conflicts.push(`${fieldLabel(field)} is now ${historyValue(current[field])} (was ${historyValue(after)})`);
+        }
+      }
+      if (conflicts.length) {
+        return conflict(`Cannot undo this edit: ${conflicts.slice(0, 4).join("; ")} changed later. Undo the newer edit(s) first.`);
+      }
+      const dataUpdates = {};
+      for (const field of fields) {
+        const c = changes[field] || {};
+        const before = Object.prototype.hasOwnProperty.call(c, "before") ? c.before : null;
+        const restoreValue = field === "location" ? normalizeLocation(before) : before;
+        if (!valuesEqual(field, current[field], restoreValue ?? "")) dataUpdates[field] = restoreValue;
+      }
+      const nextQty = dataUpdates.quantity !== undefined ? Number(dataUpdates.quantity) : Number(current.quantity || 0);
+      const nextThrown = dataUpdates.thrown_away !== undefined ? Number(dataUpdates.thrown_away) : Number(current.thrown_away || 0);
+      if (nextThrown > nextQty) {
+        return conflict(`Cannot undo this edit: restoring would set thrown-away units (${nextThrown}) above the entry's units (${nextQty}).`);
+      }
+      if (!Object.keys(dataUpdates).length) {
+        resultEntry = await getEntry(env, id);
+        actionTaken = edit.action === "throw-away" ? "undo-throw-away" : "undo-edit-checkin";
+        applied = true;
+        break;
+      }
+      const now = nowIso();
+      const rev = await nextRev(env);
+      const changedFields = changedUpdateFields(current, dataUpdates);
+      const write = {
+        ...dataUpdates,
+        updated_at: now,
+        updated_by: actor,
+        rev,
+        field_updates: mergeFieldMeta(current.field_updates, changedFields, actor, now, rev),
+      };
+      const sets = Object.keys(write).map((k) => `${k} = ?`).join(", ");
+      const res = await env.DB.prepare(
+        `UPDATE expirations SET ${sets} WHERE id = ? AND deleted = 0 AND rev = ?`
+      ).bind(...Object.values(write), id, Number(current.rev || 0)).run();
+      if (Number(res.meta?.changes || 0) > 0) {
+        resultEntry = await getEntry(env, id);
+        actionTaken = edit.action === "throw-away" ? "undo-throw-away" : "undo-edit-checkin";
+        applied = true;
+        break;
+      }
+    }
+    if (!applied) return conflict(`Cannot undo this edit: entry #${id} changed on another device. Reload and try again.`);
+  }
+
+  await deleteHistoryRow(env, edit.id);
+  await logActivity(env, auth, actionTaken, {
+    target: edit.target || "",
+    detail: `undid ${edit.action} #${edit.id}: ${edit.summary || edit.action}`,
+  });
+  const resp = {
+    ok: true, undone: true, history_id: edit.id, action: edit.action,
+    action_taken: actionTaken, summary: edit.summary || "",
+    entry: Array.isArray(resultEntry) ? null : resultEntry,
+    entries: Array.isArray(resultEntry) ? resultEntry : undefined,
+    deleted: resultDeleted || !resultEntry,
+  };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}

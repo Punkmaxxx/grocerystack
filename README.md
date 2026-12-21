@@ -1,0 +1,123 @@
+# GrocerStack — unified monorepo (sanitized snapshot)
+
+This repository is a **generated, sanitized snapshot** of the four Grocery Suite
+apps so they can be packaged, tested and later wrapped in an installer as one
+product. It is isolated from the individual repositories and contains **no
+databases, no store inventory data and no personal identifiers**.
+
+| Path | Source repo | What it is |
+|---|---|---|
+| `apps/barcode-inventory/` | `barcode-inventory` | Inventory scanner: Tk GUI + CLI, SQLite aisle databases, cloud sync + workflow client |
+| `apps/spoilage-tracker/` | `spoilage-tracker` | Expiry-date tracker: Tk GUI + CLI, email reports, daily-data backup |
+| `apps/spoilage-tracker/web/` | `spoilage-tracker` (`web/`) | Cloudflare Worker + D1 + PWA web apps (`/`, `/spoilage/`, `/inventory/`, `/co-pos/`) |
+| `apps/copos-sim/` | `copos-sim` | Clean-room CoPOS terminal simulator + CLI |
+| `apps/copos-bridge/` | `copos-bridge` | CoPOS ↔ inventory translation/import/export tool + CLI |
+
+The four app directories sit side by side exactly as they did as separate
+checkouts, so the apps' existing sibling lookups (for example a spoilage
+tracker finding `../barcode-inventory/databases`) keep working unchanged.
+
+Support files:
+
+- `scripts/sync_rules.json` — single place for the sync configuration: upstream
+  map, exclusions, redaction rules, file overrides and audit patterns.
+- `scripts/sync_from_upstream.py` — one-way sync from the individual repos into
+  `apps/` (see below).
+- `scripts/audit_clean.py` — offline cleanliness audit (also run automatically
+  by the sync).
+- `templates/wrangler.toml` — sanitized Cloudflare Worker template that
+  replaces the upstream `wrangler.toml` (placeholder D1 ids, `workers_dev = true`,
+  routes commented out).
+- `upstream.lock.json` — commit hash / branch / dirty state of each upstream
+  repo at the time of the last sync (counts only, no identifiers).
+- `.sync-manifest.json` — files owned by the sync (used to remove stale files).
+
+## Keeping this repo in sync while developing the individual repos
+
+**Yes — keep developing in the four individual repos as you do today.** They
+remain the source of truth. After you pull/commit/change anything there (even
+uncommitted edits), run:
+
+```bash
+cd grocerystack
+python3 scripts/sync_from_upstream.py          # sync tracked files + audit
+python3 scripts/sync_from_upstream.py --check  # CI/drift check, writes nothing
+```
+
+The sync reads the *tracked* files of each repo (`git ls-files`), so local
+runtime artefacts (databases, backups, configs, node_modules) are never picked
+up. It copies them into `apps/<name>/`, applies the rules below, deletes files
+that were previously synced but no longer exist upstream, refreshes
+`upstream.lock.json` and `.sync-manifest.json`, then runs the audit.
+
+By default the upstream repos are expected as siblings of this repo
+(`../barcode-inventory`, `../spoilage-tracker`, `../copos-sim`,
+`../copos-bridge`). On another machine (or in CI with fresh clones) point at
+them with `--source-root <dir-containing-the-four-repos>`.
+
+**Rule to avoid lost work:** never make a real app-code change *only* inside
+`apps/…`, because the next sync will overwrite it with the upstream version.
+Make app changes in the individual repos and let the sync pull them in. Things
+that belong only to the monorepo (the future `suite/` hub, installer/build
+files, docs) live **outside** `apps/` and are never touched by the sync.
+Hand-added files inside `apps/` that are not in `.sync-manifest.json` survive
+the sync (e.g. `apps/spoilage-tracker/web/README.md`), unless upstream
+introduces a file at the same path (upstream wins).
+
+## What gets stripped on every sync
+
+- **Excluded paths:** internal dev logs (`HANDOFF.md`), the upstream cloud
+  deployment diary (`web/README.md` — replaced here by a short clean README),
+  `node_modules`, `backups/`, `databases/`, `seed.sql`, databases/spreadsheets
+  (`*.db*`, `*.sqlite*`, `*.xlsx` except the synthetic test fixture), and every
+  real config/secret file (`.env`, `.brevo-api-key`, `.cloudflare-dns-token`,
+  `cloud-sync.json`, `spoilage-mail.json`, `spoilage-sync.json`,
+  `workflow-session.json`, `copos-mapping.json`). The `*.example.json`
+  templates are kept.
+- **Redactions** (see `scripts/sync_rules.json`): the author's email, username,
+  personal domain and GitHub handle become placeholders; deployment UUIDs
+  become `REDACTED-DEPLOYMENT-ID`; the old project/brand name and store-specific
+  aisle name become generic names; service/cache names are renamed to
+  `spoilage-tracker*`.
+- **Placeholder hosts use `.invalid` (RFC 2606)** so they can never resolve.
+  The default cloud/workflow URLs in `cloud_sync.py` and `workflow_client.py`
+  now point to `https://store.example.invalid` instead of a live server, so a
+  local-only install with no config will never call anyone's deployment.
+- `wrangler.toml` is generated from `templates/wrangler.toml`: no custom
+  domain routes, `workers_dev = true`, and D1 ids replaced by
+  `REPLACE_WITH_MAIN_D1_DATABASE_ID` / `REPLACE_WITH_COPOS_D1_DATABASE_ID`.
+- Some sanitized README sections still mention generic example products and
+  barcodes from examples/tests; no real inventory rows remain anywhere.
+
+Run the audit standalone any time:
+
+```bash
+python3 scripts/audit_clean.py     # exit 1 on any identifier, data file or secret
+```
+
+## Verification of this snapshot
+
+Run from the repo root (Tk GUI tests need a display; use `xvfb-run -a` headless):
+
+```bash
+(cd apps/barcode-inventory  && xvfb-run -a python3 -m unittest test_inventory)
+(cd apps/spoilage-tracker   && python3 -m unittest test_spoilage)
+(cd apps/copos-sim          && python3 -m unittest test_copos_sim)
+(cd apps/copos-bridge       && python3 -m unittest test_copos_bridge)
+(cd apps/copos-bridge       && python3 -m unittest test_integration_copos_sim)
+(cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
+```
+
+Snapshot test results: inventory 149/149, spoilage 39/39 (3 skipped),
+copos-sim 42/42 (6 skipped), copos-bridge 49/49 (6 skipped) + integration 1/1,
+web 84/84 — all passing after sanitization.
+
+## Next steps
+
+Phase 0 code work (not yet done — the apps are still unmodified upstream code):
+introduce the relocatable data-root/config helper (`suite/`), wire its env
+vars into the four apps, de-duplicate the four shared modules that are copied
+byte-for-byte between `barcode-inventory` and `spoilage-tracker`, and add a
+read-only-app-dir smoke test. Then Phase 1: PyInstaller + AppImage + `.deb`
+build pipeline and the first-run wizard. See the packaging research notes kept
+outside this repo (`../installer-research.md`).

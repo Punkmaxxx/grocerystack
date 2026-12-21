@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to spoilage-sync.json (git-ignored). Token is optional here: set SPOILAGE_SYNC_TOKEN, put a token_file path, or just log in with `gh auth login` (gh auth token is used automatically). The data repo must already exist.",
+  "enabled": true,
+  "provider": "github",
+  "repo": "YOUR_GITHUB_USERNAME/spoilage-tracker-data",
+  "branch": "main",
+  "web_url": "https://store.example.invalid",
+  "_comment_cloud": "D1 sync uses the same GitHub-enabled flag; web_url is the Worker origin. The token is resolved from SPOILAGE_CLOUD_TOKEN / SPOILAGE_CLOUD_TOKEN_FILE / web_token / web_token_file, or the sibling barcode-inventory/cloud-sync.json (url/token/operator) when omitted."
+}

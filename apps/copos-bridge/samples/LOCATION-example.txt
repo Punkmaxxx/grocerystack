@@ -1,0 +1,4 @@
+Location Code	Description	Linear Feet
+1a.1	Aisle 1 Top Shelf	2
+1a.2	Aisle 1 Middle Shelf	2
+COOL1	Walk-in Cooler	4

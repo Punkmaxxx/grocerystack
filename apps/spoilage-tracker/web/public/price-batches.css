@@ -1,0 +1,13 @@
+.pb-form { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.pb-form label { display: flex; flex-direction: column; gap: 3px; font-size: 0.9rem; color: var(--muted-foreground, #555); }
+.pb-form input, .pb-form select, .pb-form textarea { padding: 6px 8px; border: 1px solid var(--border, #cbd5e1); border-radius: 6px; font: inherit; color: inherit; background: var(--card, #fff); }
+.pb-form h3 { margin: 4px 0; font-size: 1rem; }
+.pb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.pb-actions { margin: 8px 0; align-items: center; flex-wrap: wrap; }
+.pb-table-wrap { overflow-x: auto; margin: 8px 0; }
+.pb-lines td, .pb-lines th { vertical-align: top; }
+.pb-add-line { border-top: 1px solid var(--border, #e5e7eb); padding-top: 10px; }
+@media (max-width: 720px) {
+  .pb-grid { grid-template-columns: 1fr 1fr; }
+  .pb-lines { font-size: 0.82rem; }
+}

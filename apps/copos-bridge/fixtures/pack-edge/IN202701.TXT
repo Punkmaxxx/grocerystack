@@ -1,0 +1,4 @@
+Item Code	Quantity	Break Pack	Description	Brand	Location	Department	Category
+.1001	30		Organic Rolled Oats			1	PROD
+036000291452-2			NDUJA SPICY CALABRIAN	NDUJA	3a.1	1	DELI
+012000161002	5		Checksum Bad Example Item	BAD	1a.1	1	BEV

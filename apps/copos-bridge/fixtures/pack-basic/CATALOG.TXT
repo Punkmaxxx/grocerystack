@@ -1,0 +1,2 @@
+SKU	Brand	Item Description	Pack	Size	UPC	Department	CoPOS Category	Vendor's Category	Unit Cost	MSRP
+COLA-12	COLA	Cola 12 Pack	4	12 oz	012000161001	1	BEV	Beverages	5.35	7.99

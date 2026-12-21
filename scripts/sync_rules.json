@@ -1,0 +1,139 @@
+{
+  "comment": "Sync rules for scripts/sync_from_upstream.py. The four individual GitHub repos stay the source of truth; this monorepo consumes sanitized snapshots of their tracked files.",
+  "upstreams": {
+    "barcode-inventory": {
+      "source": "../barcode-inventory",
+      "dest": "apps/barcode-inventory"
+    },
+    "spoilage-tracker": {
+      "source": "../spoilage-tracker",
+      "dest": "apps/spoilage-tracker"
+    },
+    "copos-sim": {
+      "source": "../copos-sim",
+      "dest": "apps/copos-sim"
+    },
+    "copos-bridge": {
+      "source": "../copos-bridge",
+      "dest": "apps/copos-bridge"
+    }
+  },
+  "exclude_names": [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+    "backups",
+    "databases",
+    "HANDOFF.md",
+    "seed.sql",
+    "workflow-session.json",
+    "cloud-sync.json",
+    "spoilage-mail.json",
+    "spoilage-sync.json",
+    "copos-mapping.json",
+    ".env",
+    ".brevo-api-key",
+    ".cloudflare-dns-token",
+    "copos-sim.db",
+    "copos-bridge.db",
+    "spoilage.db"
+  ],
+  "exclude_suffixes": [
+    ".db",
+    ".db-shm",
+    ".db-wal",
+    ".sqlite",
+    ".sqlite3",
+    ".pem",
+    ".key",
+    ".log"
+  ],
+  "exclude_exact": [
+    "web/README.md"
+  ],
+  "allow_binary_exact": [
+    "web/tests/fixtures/copos-itemdb.xlsx",
+    "web/public/vendor/zxing_reader.wasm"
+  ],
+  "redactions": [
+    ["punkmaxx@gmail\\.com", "store@example.com"],
+    ["spoiled-rotten\\.date", "store.example.invalid"],
+    ["spoiled-rotten-date", "store.example.invalid"],
+    ["spoiled-rotten-shell-", "spoilage-tracker-shell-"],
+    ["<title>Spoiled Rotten — Spoilage Tracker &amp; Barcode Inventory</title>", "<title>Spoilage Tracker &amp; Barcode Inventory</title>"],
+    ["<title>Spoiled Rotten", "<title>Spoilage Tracker"],
+    ["spoiled-rotten", "spoilage-tracker"],
+    ["Spoiled Rotten", "Spoilage Tracker"],
+    ["SpoiledRotten", "SpoilageTracker"],
+    ["Punkmaxxx", "YOUR-ORG"],
+    ["punkmaxx", "your-org"],
+    ["Cheese Kraut", "Produce"],
+    ["cheese-kraut", "produce"],
+    ["\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", "REDACTED-DEPLOYMENT-ID"]
+  ],
+  "file_overrides": {
+    "web/wrangler.toml": "templates/wrangler.toml"
+  },
+  "audit": {
+    "forbidden_text": [
+      "punkmaxx",
+      "spoiled-rotten",
+      "spoiledrotten",
+      "spoiled rotten",
+      "cheese[ -]kraut",
+      "\\bzoat\\b",
+      "/home/zoat",
+      "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b"
+    ],
+    "forbidden_names": [
+      "HANDOFF.md",
+      "seed.sql",
+      "workflow-session.json",
+      "cloud-sync.json",
+      "spoilage-mail.json",
+      "spoilage-sync.json",
+      "copos-mapping.json",
+      "copos-sim.db",
+      "copos-bridge.db",
+      "spoilage.db",
+      ".env",
+      ".brevo-api-key",
+      ".cloudflare-dns-token"
+    ],
+    "forbidden_suffixes": [
+      ".db",
+      ".db-shm",
+      ".db-wal",
+      ".sqlite",
+      ".sqlite3",
+      ".pem",
+      ".key"
+    ],
+    "forbidden_dirs": [
+      "node_modules",
+      "backups",
+      "databases",
+      "__pycache__"
+    ],
+    "allow_binary_exact": [
+      "spoilage-tracker/web/tests/fixtures/copos-itemdb.xlsx",
+      "spoilage-tracker/web/public/vendor/zxing_reader.wasm"
+    ],
+    "email_allow_regex": [
+      "@(?:[A-Za-z0-9-]+\\.)*(?:example\\.(?:com|net|org|invalid|test)|example|test|invalid)$",
+      "^you@gmail\\.com$",
+      "^xxxx@smtp-brevo\\.com$",
+      "^[a-z]@example\\.test$",
+      "^[A-Za-z]{1,8}@[A-Za-z]\\.com$",
+      "^rua@dmarc\\.brevo\\.com$",
+      "@smtp-relay\\.mailin\\.fr$"
+    ],
+    "audit_skip_paths": [
+      "scripts/sync_rules.json",
+      "upstream.lock.json",
+      ".sync-manifest.json",
+      "apps/spoilage-tracker/web/public/vendor/"
+    ]
+  }
+}

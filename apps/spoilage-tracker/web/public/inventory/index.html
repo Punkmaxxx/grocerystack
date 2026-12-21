@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Barcode Inventory">
+  <title>Barcode Inventory — Spoilage Tracker</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="/workflow.css">
+  <link rel="stylesheet" href="/price-batches.css">
+  <link rel="stylesheet" href="/category-changes.css">
+  <link rel="stylesheet" href="/camera-scan.css">
+</head>
+<body class="inventory-app">
+
+  <!-- Login view -->
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card card">
+      <h1>Barcode Inventory</h1>
+      <p class="sub">Scan products into labeled aisle databases</p>
+      <p class="nav-links"><a href="/">Home</a> · <a href="/spoilage/">Spoilage Tracker →</a> · <a href="/co-pos/">CoPOS area →</a></p>
+      <label for="loginUsername">Username</label>
+      <input id="loginUsername" type="text" autocomplete="username"
+             autocapitalize="none" spellcheck="false" placeholder="Username (e.g. Zack)" required>
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" autocomplete="current-password"
+             placeholder="Password" required>
+      <div id="loginError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Sign in</button>
+    </form>
+    <form id="changePwForm" class="login-card card hidden">
+      <h1>Set your password</h1>
+      <p id="changePwSub" class="sub">Temporary password accepted. Choose your own password to continue.</p>
+      <label for="newPassword">New password</label>
+      <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required>
+      <label for="newPasswordConfirm">Confirm new password</label>
+      <input id="newPasswordConfirm" type="password" autocomplete="new-password" minlength="6" required>
+      <div id="changePwError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Save password &amp; continue</button>
+    </form>
+  </div>
+
+  <!-- App view -->
+  <div id="appView" class="app hidden">
+    <div id="offlineBanner" class="offline-banner hidden">Offline — using this device's local backup copy. Changes are saved locally and will sync when the connection returns.</div>
+    <header class="header">
+      <div>
+        <div class="app-nav"><a href="/">← Home</a><a href="/spoilage/">Spoilage Tracker →</a><a href="/co-pos/">CoPOS area →</a></div>
+        <h1>Barcode Inventory</h1>
+        <p class="sub">Scan products into labeled aisle databases</p>
+      </div>
+      <div class="header-right">
+        <div id="stats" class="stats">Loading…</div>
+        <div class="user-chip">
+          <span id="userBadge" class="user-badge"></span>
+          <button id="changePwBtn" class="link-btn" type="button">Change password</button>
+        </div>
+        <button id="logoutBtn" class="link-btn" type="button">Log out</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <label for="dbSelect">Database:</label>
+        <select id="dbSelect" aria-label="Inventory database"></select>
+        <button id="newDbBtn" class="btn" type="button">+ New database</button>
+        <button id="manageDbBtn" class="btn" type="button">Manage databases…</button>
+        <button id="syncDataBtn" class="btn sync-data-btn" type="button" title="Sync local catalog copy with the cloud catalog: add local new items, bring cloud new items, merge both ways, or wipe local and refresh from cloud">Sync Data</button>
+      </div>
+      <div class="toolbar-actions">
+        <button id="editBtn" class="btn" type="button" disabled>Edit product…</button>
+        <button id="qtyPlusBtn" class="btn" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
+        <button id="qtyMinusBtn" class="btn" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
+        <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
+        <button id="relookupBtn" class="btn" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
+        <button id="manageCatBtn" class="btn" type="button" title="Rename or delete product categories">Manage categories…</button>
+        <button id="addCatBtn" class="btn" type="button">+ Add category</button>
+        <button id="refreshBtn" class="btn" type="button">↻ Refresh</button>
+        <div class="export-group">
+          <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
+          <button id="exportJsonBtn" class="btn" type="button">Export JSON</button>
+        </div>
+      </div>
+    </div>
+    <div class="toolbar audit-row">
+      <div class="toolbar-group">
+        <span class="toolbar-label">Audit modes:</span>
+        <button id="auditBtn" class="btn audit-btn" type="button" aria-pressed="false" title="Audit catalog mode: scan a whole aisle; UPCs already in this database are ignored (no quantity change), new UPCs are added once and queued for lookup; green = new audit item, orange = existing item not scanned">Audit catalog</button>
+        <button id="inventoryAuditBtn" class="btn audit-inventory-btn" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; Enter saves, or it auto-saves and closes after 5 seconds; scanning the next UPC saves and advances">Audit inventory</button>
+        <button id="anomaliesBtn" class="btn anomalies-btn" type="button" title="Show only catalog audit anomalies: new items added during Audit catalog and existing items not scanned">Anomalies</button>
+        <button id="undoBtn" class="btn undo-btn" type="button" title="List your last 10 edits in this database and selectively undo one or more">Undo changes…</button>
+        <button id="dataQualityBtn" class="btn" type="button" title="Data quality reports: duplicate UPCs across aisles, missing vendor/cost/category, GS1 validation, bulk enrichment preview">Data quality…</button>
+        <button id="bulkCatBtn" class="btn" type="button" disabled title="Move selected products to another aisle database (and optionally change discontinued status)">Move to:</button>
+        <span class="hint">Audit catalog: green = new, orange = unscanned · Anomalies lists both</span>
+      </div>
+    </div>
+    <div id="auditLegend" class="audit-legend hidden">
+      <span class="audit-chip audit-chip-new">New item added in Audit catalog</span>
+      <span class="audit-chip audit-chip-missing">Existing item not scanned yet</span>
+      <span id="auditLegendCounts" class="hint"></span>
+    </div>
+
+    <div class="rule"></div>
+
+    <div class="scan-row">
+      <label for="scanInput">Scan product UPC/EAN:</label>
+      <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
+             autocapitalize="off" spellcheck="false" placeholder="Scan barcode or type digits + Enter">
+      <button id="scanBtn" class="btn primary" type="button">Enter</button>
+      <button id="cameraScanBtn" class="btn primary camera-scan-btn" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+        Scan with camera
+      </button>
+      <span id="queueHint" class="hint">Scanner bursts work while this page is focused</span>
+    </div>
+
+    <div class="search-row">
+      <label for="searchInput">Search:</label>
+      <input id="searchInput" type="search" autocomplete="off"
+             placeholder="UPC, product, brand, vendor, category, size">
+    </div>
+    <div class="mobile-sort-row" id="mobileSortRow">
+      <label for="mobileSortSelect">Sort</label>
+      <select id="mobileSortSelect" aria-label="Sort products"></select>
+      <button id="mobileSortDirBtn" class="btn" type="button" aria-label="Toggle sort direction">↑</button>
+      <div id="mobileViewToggle" class="mobile-view-toggle" role="group" aria-label="Mobile product view">
+        <button id="mobileCardsBtn" class="btn view-btn" type="button" aria-pressed="true">Cards</button>
+        <button id="mobileTableBtn" class="btn view-btn" type="button" aria-pressed="false">Table</button>
+      </div>
+    </div>
+    <div id="notice" class="notice" aria-live="polite"></div>
+    <details id="activityPanel" class="activity-panel">
+      <summary>Recent activity / changes by user</summary>
+      <div id="activityList" class="activity-list">Loading…</div>
+    </details>
+
+    <div class="table-wrap card">
+      <table id="entriesTable">
+        <thead><tr id="headRow"></tr></thead>
+        <tbody id="entriesBody"></tbody>
+      </table>
+      <div id="emptyState" class="empty hidden">
+        No products in this database yet. Scan a product to add the first one.
+      </div>
+    </div>
+  </div>
+
+  <!-- Product details modal -->
+  <div id="productModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="productModalTitle">
+    <div class="modal-card card inventory-modal">
+      <h2 id="productModalTitle">Product details</h2>
+      <div id="productModalUpc" class="upc mono"></div>
+      <div id="productModalMeta" class="hint"></div>
+      <div class="rule"></div>
+      <form id="productForm" novalidate>
+        <div class="form-grid">
+          <label>Title
+            <input id="pfTitle" type="text" autocomplete="off">
+          </label>
+          <label>Brand
+            <input id="pfBrand" type="text" autocomplete="off">
+          </label>
+          <label>Vendor
+            <input id="pfVendor" type="text" autocomplete="off">
+          </label>
+          <label>Category
+            <select id="pfCategory"></select>
+          </label>
+          <label>GS1 category (GPC)
+            <input id="pfGpc" type="text" autocomplete="off">
+          </label>
+          <label>Size
+            <input id="pfSize" type="text" autocomplete="off">
+          </label>
+          <label>Image URL
+            <input id="pfImage" type="url" autocomplete="off">
+          </label>
+          <label>SRP
+            <input id="pfSrp" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+          </label>
+          <label>Cost
+            <input id="pfCost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+          </label>
+          <label>Shelf stock
+            <input id="pfShelf" type="number" min="0" step="1" inputmode="numeric">
+          </label>
+          <label>Back stock
+            <input id="pfBack" type="number" min="0" step="1" inputmode="numeric">
+          </label>
+          <label>Quantity on hand
+            <input id="pfQuantity" type="number" min="0" step="1" inputmode="numeric">
+          </label>
+          <label class="span-2 check-field">
+            <input id="pfDiscontinued" type="checkbox">
+            <span>Discontinued / no longer available — keep in database (uncheck if it becomes available again)</span>
+          </label>
+          <div id="pfStockWarning" class="stock-warning hidden" role="alert"></div>
+          <label class="span-2">Allergens
+            <input id="pfAllergens" type="text" autocomplete="off">
+          </label>
+          <label class="span-2">Description
+            <textarea id="pfDescription" rows="2"></textarea>
+          </label>
+          <label class="span-2">Ingredients
+            <textarea id="pfIngredients" rows="2"></textarea>
+          </label>
+          <label class="span-2">Nutriments (JSON)
+            <textarea id="pfNutriments" rows="2" class="mono"></textarea>
+          </label>
+        </div>
+        <div id="pfError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button id="pfRelookupBtn" class="btn" type="button">Re-lookup</button>
+          <button id="pfCancelBtn" class="btn" type="button">Cancel</button>
+          <button id="pfSaveBtn" class="btn" type="button">Save changes</button>
+          <button id="pfSaveCloseBtn" class="btn primary" type="submit">Save &amp; close</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- New database modal -->
+  <div id="newDbModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="newDbTitle">
+    <div class="modal-card card">
+      <h2 id="newDbTitle">New database</h2>
+      <form id="newDbForm" novalidate>
+        <label for="newDbLabel">Database label</label>
+        <input id="newDbLabel" type="text" placeholder="e.g. Produce" autocomplete="off" required>
+        <div id="newDbError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button id="newDbCancel" type="button" class="btn">Cancel</button>
+          <button type="submit" class="btn primary">Create database</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Manage databases modal -->
+  <div id="manageDbModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="manageDbTitle">
+    <div class="modal-card card inventory-modal">
+      <h2 id="manageDbTitle">Manage databases</h2>
+      <p class="hint">Rename, copy, clear, or delete labeled databases. Default is protected from rename/delete.</p>
+      <div class="rule"></div>
+      <div id="manageDbList" class="manage-list"></div>
+      <div id="manageDbError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="manageDbClose" type="button" class="btn primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Audit inventory modal -->
+  <div id="inventoryAuditModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="inventoryAuditTitle">
+    <div class="modal-card card audit-inventory-card">
+      <h2 id="inventoryAuditTitle">Audit inventory</h2>
+      <div id="inventoryAuditMeta" class="audit-inventory-meta"></div>
+      <label for="inventoryAuditQty">Units on hand</label>
+      <input id="inventoryAuditQty" type="text" inputmode="numeric" autocomplete="off">
+      <div id="inventoryAuditError" class="error" role="alert"></div>
+      <p class="hint">Press Enter to save · auto-saves in 5 seconds · scanning next UPC saves &amp; advances</p>
+      <div class="modal-buttons">
+        <button id="inventoryAuditSave" type="button" class="btn primary">Save (Enter)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Audit anomalies modal -->
+  <div id="anomaliesModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="anomaliesTitle">
+    <div class="modal-card card anomalies-card">
+      <h2 id="anomaliesTitle">Audit anomalies</h2>
+      <p id="anomaliesSummary" class="hint"></p>
+      <div class="rule"></div>
+      <div class="anomalies-table-wrap">
+        <table id="anomaliesTable">
+          <thead><tr><th>Type</th><th>UPC/EAN</th><th>Product</th><th>Brand</th><th>Category</th><th>Size</th><th>Qty</th></tr></thead>
+          <tbody id="anomaliesBody"></tbody>
+        </table>
+      </div>
+      <div id="anomaliesEmpty" class="empty hidden"></div>
+      <div class="modal-buttons">
+        <button id="anomaliesResetBtn" class="btn" type="button">Reset audit marks</button>
+        <button id="anomaliesCloseBtn" class="btn primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Undo recent edits modal -->
+  <div id="undoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="undoTitle">
+    <div class="modal-card card undo-card">
+      <h2 id="undoTitle">Undo recent changes</h2>
+      <p id="undoWho" class="hint"></p>
+      <div id="undoList" class="undo-list"></div>
+      <div id="undoEmpty" class="empty hidden"></div>
+      <div id="undoError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="undoCancelBtn" class="btn" type="button">Close</button>
+        <button id="undoApplyBtn" class="btn primary" type="button" disabled>Undo selected change</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sync Data modal -->
+  <div id="syncDataModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="syncDataTitle">
+    <div class="modal-card card sync-data-card">
+      <h2 id="syncDataTitle">Sync Data</h2>
+      <p class="hint">How do you want to sync this browser's local catalog copy with the cloud catalog?</p>
+      <div class="sync-options">
+        <label class="sync-option"><input type="radio" name="syncMode" value="merge" checked>
+          <span><strong>Merge both ways (recommended)</strong><small>Add local new items to cloud AND bring cloud new items into local. Existing items are never overwritten; cloud quantities are untouched.</small></span></label>
+        <label class="sync-option"><input type="radio" name="syncMode" value="push">
+          <span><strong>Add local new items to cloud only</strong><small>Upload cached items/databases missing from the cloud. Existing cloud items and quantities are not changed.</small></span></label>
+        <label class="sync-option"><input type="radio" name="syncMode" value="pull">
+          <span><strong>Bring cloud new items into local only</strong><small>Download items/databases scanned on another device that are missing from your local copy. Existing local items and quantities are not changed.</small></span></label>
+        <label class="sync-option"><input type="radio" name="syncMode" value="wipe">
+          <span><strong>Wipe local &amp; refresh from cloud</strong><small>Discard this browser's local cache/unsynced changes, then completely replace the local copy with the cloud catalog (recovery/corruption). Cloud data is untouched.</small></span></label>
+      </div>
+      <div id="syncDataInfo" class="hint sync-info"></div>
+      <div id="syncDataError" class="error" role="alert"></div>
+      <div id="syncDataStatus" class="sync-status" aria-live="polite"></div>
+      <div class="modal-buttons">
+        <button id="syncDataCancel" type="button" class="btn">Close</button>
+        <button id="syncDataRun" type="button" class="btn primary">Run Sync</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Move to another aisle database modal -->
+  <div id="bulkCatModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bulkCatTitle">
+    <div class="modal-card card">
+      <h2 id="bulkCatTitle">Move to another aisle database</h2>
+      <p id="bulkCatInfo" class="hint"></p>
+      <label for="bulkCatSelect">Destination aisle database for selected products</label>
+      <select id="bulkCatSelect"></select>
+      <label for="bulkCatDiscSelect">Also change discontinued status (optional)</label>
+      <select id="bulkCatDiscSelect">
+        <option value="keep">Leave unchanged</option>
+        <option value="1">Mark discontinued (keep in database)</option>
+        <option value="0">Mark active again</option>
+      </select>
+      <div id="bulkCatError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="bulkCatCancel" type="button" class="btn">Cancel</button>
+        <button id="bulkCatApply" type="button" class="btn primary">Move selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manage categories modal -->
+  <div id="manageCatModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="manageCatTitle">
+    <div class="modal-card card inventory-modal">
+      <h2 id="manageCatTitle">Manage categories</h2>
+      <p class="hint">Rename a category across every product/database, or delete an unused category. Assign products to another category first before deleting one that is still in use.</p>
+      <div class="rule"></div>
+      <div id="manageCatList" class="manage-list"></div>
+      <div id="manageCatError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="manageCatClose" type="button" class="btn primary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add category modal -->
+  <div id="catModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="catTitle">
+    <div class="modal-card card">
+      <h2 id="catTitle">Add category</h2>
+      <form id="catForm" novalidate>
+        <label for="catName">Category name</label>
+        <input id="catName" type="text" autocomplete="off" required>
+        <div id="catError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button id="catCancel" type="button" class="btn">Cancel</button>
+          <button type="submit" class="btn primary">Add category</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Change password modal -->
+  <div id="passwordModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="passwordTitle">
+    <div class="modal-card card password-card">
+      <h2 id="passwordTitle">Change password</h2>
+      <p id="passwordWho" class="hint"></p>
+      <label for="pmNewPassword">New password</label>
+      <input id="pmNewPassword" type="password" autocomplete="new-password" minlength="6">
+      <label for="pmConfirmPassword">Confirm new password</label>
+      <input id="pmConfirmPassword" type="password" autocomplete="new-password" minlength="6">
+      <div id="pmError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="pmCancel" type="button" class="btn">Close</button>
+        <button id="pmSave" type="button" class="btn primary">Save password</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Changed-elsewhere conflict modal -->
+  <div id="conflictModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="conflictTitle">
+    <div class="modal-card card conflict-card">
+      <h2 id="conflictTitle">Changed on another device</h2>
+      <p id="conflictMessage" class="conflict-message"></p>
+      <div id="conflictMeta" class="hint"></div>
+      <div id="conflictFields" class="conflict-fields"></div>
+      <div id="conflictError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="conflictKeepBtn" type="button" class="btn">Keep existing data</button>
+        <button id="conflictForceBtn" type="button" class="btn primary">Force this add/edit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Data quality report + bulk enrichment preview modals -->
+  <div id="dqModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dqTitle">
+    <div class="modal-card card dq-card">
+      <div class="dq-head">
+        <h2 id="dqTitle">Data quality &amp; enrichment</h2>
+        <button id="dqCloseBtn" class="btn" type="button">Close</button>
+      </div>
+      <p id="dqSummary" class="hint"></p>
+      <div class="dq-toolbar">
+        <input id="dqSearch" type="search" placeholder="Filter by UPC, product, brand, database…" aria-label="Filter data quality report">
+        <button id="dqBulkBtn" class="btn" type="button">Bulk enrichment…</button>
+        <button id="dqRefreshBtn" class="btn" type="button">↻ Refresh</button>
+      </div>
+      <div class="dq-tabs" role="tablist">
+        <button id="dqTabDuplicates" type="button" class="btn dq-tab" data-dq-tab="duplicates" aria-pressed="true">Duplicates</button>
+        <button id="dqTabMissing" type="button" class="btn dq-tab" data-dq-tab="missing" aria-pressed="false">Missing fields</button>
+        <button id="dqTabGs1" type="button" class="btn dq-tab" data-dq-tab="gs1" aria-pressed="false">GS1 validation</button>
+        <span id="dqTabCounts" class="hint"></span>
+      </div>
+      <div id="dqBody" class="dq-body"></div>
+      <div id="dqNotice" class="dq-notice" role="status" aria-live="polite"></div>
+      <p class="hint">Reports are read-only · enrichment previews only fill empty fields and never overwrite existing values · duplicate removal always asks for confirmation and is undoable.</p>
+    </div>
+  </div>
+
+  <div id="dqPreviewModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dqPreviewTitle">
+    <div class="modal-card card dq-card dq-preview-card">
+      <div class="dq-head">
+        <h2 id="dqPreviewTitle">Bulk enrichment preview</h2>
+        <button id="dqPreviewCloseBtn" class="btn" type="button">Close</button>
+      </div>
+      <p class="hint">Fill ONLY empty target fields — existing values are never overwritten. Preview first, then apply selected rows.</p>
+      <div class="dq-controls">
+        <label>Source
+          <select id="dqPreviewSource">
+            <option value="cross-aisle">Cross-aisle — same UPC in another aisle database</option>
+            <option value="external">External — online lookup chain</option>
+          </select>
+        </label>
+        <div class="dq-field-picks" id="dqPreviewFields"></div>
+        <div class="dq-scope-picks" id="dqPreviewScopes"></div>
+        <button id="dqPreviewRunBtn" class="btn primary" type="button">Preview</button>
+      </div>
+      <div id="dqPreviewNotice" class="dq-notice" role="status" aria-live="polite"></div>
+      <div class="dq-table-wrap">
+        <table id="dqPreviewTable">
+          <thead><tr><th>Select</th><th>Database</th><th>UPC</th><th>Product</th><th>Would fill</th><th>Source</th></tr></thead>
+          <tbody id="dqPreviewBody"></tbody>
+        </table>
+      </div>
+      <div class="modal-buttons">
+        <button id="dqPreviewSelectAll" class="btn" type="button">Select all</button>
+        <button id="dqPreviewClear" class="btn" type="button">Clear selection</button>
+        <button id="dqPreviewApplyBtn" class="btn primary" type="button" disabled>Apply selected (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/outbox.js"></script>
+  <script src="/camera-scan.js"></script>
+  <script src="app.js"></script>
+  <script src="/workflow.js"></script>
+  <script src="/price-batches.js"></script>
+  <script src="/category-changes.js"></script>
+</body>
+</html>

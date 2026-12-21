@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""One-way sync: individual upstream repos -> sanitized snapshots in apps/.
+
+The four GitHub repos (barcode-inventory, spoilage-tracker, copos-sim,
+copos-bridge) remain the source of truth and can be developed independently.
+This script copies their *tracked* files (including uncommitted local edits),
+applies the exclusion + redaction rules from scripts/sync_rules.json, replaces
+per-file overrides (templates/), records upstream commits in upstream.lock.json,
+and finally runs scripts/audit_clean.py.
+
+It only ever writes inside the configured apps/<dest> directories and the two
+metadata files at the repo root. Run it after pulling/committing upstream work.
+
+Usage:
+  python3 scripts/sync_from_upstream.py            # sync + audit
+  python3 scripts/sync_from_upstream.py --check    # dry-run: report drift only
+  python3 scripts/sync_from_upstream.py --no-audit
+  python3 scripts/sync_from_upstream.py --source-root /path/to/repos/containing/the/four
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent
+RULES_PATH = HERE / "sync_rules.json"
+LOCK_PATH = REPO_ROOT / "upstream.lock.json"
+MANIFEST_PATH = REPO_ROOT / ".sync-manifest.json"
+
+
+def load_rules(path: Path = RULES_PATH) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def git_info(src: Path) -> dict:
+    """Return commit/head/dirty info for an upstream git worktree."""
+    def run(args: list[str]) -> str:
+        return subprocess.run(
+            ["git", "-C", str(src)] + args,
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+
+    commit = run(["rev-parse", "HEAD"]) or "unknown"
+    branch = run(["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
+    status = run(["status", "--porcelain"])
+    dirty_files = [line for line in status.splitlines() if line.strip()]
+    tracked_out = subprocess.run(
+        ["git", "-C", str(src), "ls-files", "-z"],
+        capture_output=True, check=False,
+    ).stdout.decode("utf-8", "surrogateescape")
+    tracked = [f for f in tracked_out.split("\0") if f]
+    return {"commit": commit, "branch": branch, "dirty": bool(dirty_files),
+            "dirty_count": len(dirty_files), "tracked": tracked}
+
+
+def is_excluded(rel: str, rules: dict) -> bool:
+    """rel is a POSIX path relative to the upstream repo root."""
+    if rel in set(rules.get("exclude_exact", [])):
+        return True
+    name = rel.rsplit("/", 1)[-1]
+    parts = rel.split("/")
+    if name in set(rules.get("exclude_names", [])):
+        return True
+    if any(part in set(rules.get("exclude_names", [])) for part in parts[:-1]):
+        return True
+    lower = name.lower()
+    for suf in rules.get("exclude_suffixes", []):
+        if lower.endswith(suf.lower()):
+            return True
+    # .xlsx files are excluded unless explicitly allow-listed for tests.
+    if lower.endswith(".xlsx") and rel not in set(rules.get("allow_binary_exact", [])):
+        return True
+    for pattern in rules.get("exclude_globs", []):
+        if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(name, pattern):
+            return True
+    return False
+
+
+def apply_redactions(text: str, rules: dict, counts: dict) -> str:
+    for pattern, replacement in rules.get("redactions", []):
+        text, n = re.subn(pattern, replacement, text)
+        if n:
+            counts[pattern] = counts.get(pattern, 0) + n
+    return text
+
+
+def build_payloads(src: Path, rules: dict, src_name: str) -> tuple[dict[str, bytes], dict]:
+    """Compute the sanitized destination payload {rel_to_dest: bytes}."""
+    excluded = []
+    payload: dict[str, bytes] = {}
+    redaction_counts: dict[str, int] = {}
+    info = git_info(src)
+    allow_binary = set(rules.get("allow_binary_exact", []))
+    overrides = rules.get("file_overrides", {})
+
+    for rel in sorted(info["tracked"]):
+        if is_excluded(rel, rules):
+            excluded.append(rel)
+            continue
+        full = src / rel
+        if not full.is_file():
+            # Tracked file deleted in the working tree (uncommitted delete).
+            excluded.append(rel + " (missing on disk)")
+            continue
+        rel_key = f"{src_name}/{rel}"
+        if rel in overrides:
+            override_path = REPO_ROOT / overrides[rel]
+            data = override_path.read_bytes()
+        else:
+            data = full.read_bytes()
+        if b"\x00" in data[:8192]:
+            # Binary payload: only allow-listed fixtures / wasm assets reach here.
+            if rel not in allow_binary and rel_key not in allow_binary:
+                excluded.append(rel + " (unlisted binary)")
+                continue
+            payload[rel] = data
+            continue
+        text = data.decode("utf-8", "surrogateescape")
+        text = apply_redactions(text, rules, redaction_counts)
+        payload[rel] = text.encode("utf-8", "surrogateescape")
+
+    info_out = {
+        "commit": info["commit"],
+        "branch": info["branch"],
+        "dirty": info["dirty"],
+        "dirty_files": info["dirty_count"],
+        "tracked_files": len(info["tracked"]),
+        "synced_files": len(payload),
+        "excluded_files": len(excluded),
+        # Index + hit count only: raw rule patterns are intentionally not stored
+        # in upstream.lock.json (they name the very identifiers being hidden).
+        "redactions": {
+            "rule_hits": [
+                {"index": i, "count": n} for i, n in enumerate(redaction_counts.values())
+            ],
+            "total": sum(redaction_counts.values()),
+        },
+    }
+    return payload, info_out
+
+
+def load_manifest() -> dict:
+    if MANIFEST_PATH.is_file():
+        try:
+            return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    return {}
+
+
+def prune_empty_dirs(root: Path, start: Path) -> None:
+    cur = start
+    while cur != root and cur.is_dir():
+        try:
+            next(cur.iterdir())
+            break
+        except StopIteration:
+            cur.rmdir()
+            cur = cur.parent
+
+
+def sync(check: bool = False, source_root: Path | None = None) -> int:
+    rules = load_rules()
+    manifest = load_manifest()
+    lock_old = {}
+    if LOCK_PATH.is_file():
+        try:
+            lock_old = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            lock_old = {}
+    lock_upstreams = {}
+    drift: list[str] = []
+    new_manifest: dict[str, list[str]] = {}
+
+    for name, cfg in rules.get("upstreams", {}).items():
+        src = Path(cfg["source"])
+        if source_root is not None:
+            src = source_root / name
+        else:
+            src = (REPO_ROOT / cfg["source"]).resolve()
+        if not src.is_dir():
+            print(f"ERROR: upstream source not found for {name}: {src}", file=sys.stderr)
+            return 2
+        dest_rel = cfg["dest"]
+        dest = (REPO_ROOT / dest_rel).resolve()
+        if REPO_ROOT not in dest.parents:
+            print(f"ERROR: destination escapes repo: {dest_rel}", file=sys.stderr)
+            return 2
+
+        payload, info = build_payloads(src, rules, name)
+        info["source"] = cfg["source"]
+        info["dest"] = dest_rel
+        lock_upstreams[name] = info
+        new_manifest[name] = sorted(payload.keys())
+
+        if check:
+            for rel, data in payload.items():
+                p = dest / rel
+                if not p.is_file():
+                    drift.append(f"missing: {dest_rel}/{rel}")
+                elif p.read_bytes() != data:
+                    drift.append(f"differs: {dest_rel}/{rel}")
+            for rel in manifest.get(name, []):
+                if rel not in payload and (dest / rel).is_file():
+                    drift.append(f"stale: {dest_rel}/{rel}")
+            continue
+
+        dest.mkdir(parents=True, exist_ok=True)
+        for rel, data in sorted(payload.items()):
+            p = dest / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if not p.is_file() or p.read_bytes() != data:
+                p.write_bytes(data)
+        # Remove files that were previously managed by sync but are gone upstream now.
+        for rel in manifest.get(name, []):
+            if rel not in payload:
+                p = dest / rel
+                if p.is_file():
+                    p.unlink()
+                    prune_empty_dirs(dest, p.parent)
+        print(f"synced {name}: {len(payload)} files, {info['excluded_files']} excluded, "
+              f"commit {info['commit'][:10]}{' (dirty)' if info['dirty'] else ''}")
+
+    if check:
+        if drift:
+            print(f"DRIFT: {len(drift)} file(s) out of date:")
+            for d in drift[:60]:
+                print("  " + d)
+            if len(drift) > 60:
+                print(f"  ... {len(drift) - 60} more")
+            return 1
+        print("UP TO DATE: apps/ matches the sanitized upstream snapshots")
+        return 0
+
+    manifest.update(new_manifest)
+    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lock = {
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "generated_by": "scripts/sync_from_upstream.py",
+        "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
+        "upstreams": lock_upstreams,
+    }
+    LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {MANIFEST_PATH.name} and {LOCK_PATH.name}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", action="store_true", help="dry-run: report drift without writing")
+    ap.add_argument("--no-audit", action="store_true", help="skip the post-sync cleanliness audit")
+    ap.add_argument("--source-root", help="directory holding the four upstream repo checkouts")
+    args = ap.parse_args(argv)
+
+    source_root = Path(args.source_root).resolve() if args.source_root else None
+    rc = sync(check=args.check, source_root=source_root)
+    if rc != 0 or args.check:
+        return rc
+
+    if not args.no_audit:
+        sys.path.insert(0, str(HERE))
+        from audit_clean import audit_tree, load_rules as load_audit_rules
+        audit_rules = load_audit_rules()
+        violations = audit_tree(REPO_ROOT, audit_rules)
+        if violations:
+            print(f"AUDIT FAILED: {len(violations)} violation(s)")
+            seen = set()
+            for rel, line, msg in violations:
+                key = (rel, line, msg)
+                if key in seen:
+                    continue
+                seen.add(key)
+                loc = f"{rel}:{line}" if line else rel
+                print(f"  {loc}: {msg}")
+            return 1
+        print("audit clean: no personal identifiers, store data or database files in the snapshot")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

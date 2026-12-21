@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+.venv/
+venv/
+.env
+.DS_Store
+
+# runtime data: labeled databases + order.json
+databases/
+cloud-sync.json
+
+# cached desktop workflow sign-in session (never commit)
+workflow-session.json

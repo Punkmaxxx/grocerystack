@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>CoPOS Bridge — store.example.invalid/co-pos</title>
+  <link rel="stylesheet" href="/co-pos/style.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="bridge-body">
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card hidden">
+      <h1 id="loginTitle">CoPOS Bridge</h1>
+      <p id="loginSub" class="sub">Inventory ↔ CoPOS translation · shared Spoilage Tracker login</p>
+      <p class="nav-links"><a href="/co-pos/">← CoPOS area</a> · <a href="/co-pos/sim/">CoPOS Simulator →</a> · <a href="/">Home</a></p>
+      <label for="loginUsername">Username</label>
+      <input id="loginUsername" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username" required>
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Password" required>
+      <div id="loginError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Sign in</button>
+    </form>
+    <form id="changePwForm" class="login-card hidden">
+      <h1>Set your password</h1>
+      <p id="changePwSub" class="sub">Temporary password accepted. Choose your own password to continue.</p>
+      <label for="newPassword">New password</label>
+      <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required>
+      <label for="newPasswordConfirm">Confirm new password</label>
+      <input id="newPasswordConfirm" type="password" autocomplete="new-password" minlength="6" required>
+      <div id="changePwError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Save password &amp; continue</button>
+    </form>
+  </div>
+
+  <div id="appView" class="app hidden">
+    <header class="header">
+      <div>
+        <div class="app-nav"><a href="/">← Home</a><a href="/co-pos/">CoPOS area</a><a href="/co-pos/sim/">CoPOS Simulator →</a><a href="/inventory/">Barcode Inventory</a></div>
+        <h1>CoPOS Bridge</h1>
+        <p class="sub">Cloud Barcode Inventory ⇄ CoPOS item/category/price/count files</p>
+      </div>
+      <div class="header-right">
+        <div id="stats" class="stats">Loading catalog…</div>
+        <div class="user-chip">
+          <span id="userBadge" class="user-badge"></span>
+          <button id="logoutBtn" class="link-btn" type="button">Log out</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button id="tabExport" class="tab-btn active" type="button" role="tab">Export → CoPOS</button>
+      <button id="tabImport" class="tab-btn" type="button" role="tab">Import ← CoPOS</button>
+      <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
+    </div>
+    <div id="notice" class="notice" aria-live="polite"></div>
+
+    <!-- Export -->
+    <section id="exportPanel" class="tab-panel">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>1. Cloud catalog &amp; databases</h2><button id="refreshCatalogBtn" class="btn" type="button">↻ Refresh catalog</button></div>
+        <p class="hint">Choose which inventory databases feed the CoPOS export. Duplicate GTINs across selected databases merge into the best row (stock &gt; 0, priced, titled, then DB order).</p>
+        <div id="dbPicker" class="db-picker"></div>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>2. Category mapping</h2><button id="autoMapBtn" class="btn" type="button">Reset auto codes</button></div>
+        <p class="hint">CoPOS category codes are max 8 chars; descriptions max 30. Auto codes are deterministic (uppercase, unique). Edit any cell to override; mapping is saved in this browser.</p>
+        <div class="table-scroll">
+          <table class="map-table">
+            <thead><tr><th>Local category</th><th>CoPOS code (≤8)</th><th>Description (≤30)</th><th>Dept</th><th>Food</th><th>R/Wt</th><th>Margin</th></tr></thead>
+            <tbody id="mapBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>3. Generate files</h2></div>
+        <div class="options-row">
+          <label>File prefix <input id="prefixInput" class="input" type="text" value="001" maxlength="12" style="width:90px"></label>
+          <label class="check-label"><input id="writePricing" type="checkbox" checked> Write IPTMP pricing file</label>
+          <button id="generateBtn" class="btn primary" type="button">Generate CoPOS files</button>
+          <button id="downloadZipBtn" class="btn" type="button" disabled>Download ZIP (all files)</button>
+        </div>
+        <div id="exportSummary" class="summary-grid"></div>
+        <div id="exportWarnings" class="warnings"></div>
+        <div id="exportDownloads" class="download-row"></div>
+        <div id="exportPreviewWrap" class="hidden">
+          <div class="options-row">
+            <label for="previewSelect">Preview file:</label>
+            <select id="previewSelect" class="input" style="min-width:220px"></select>
+            <span class="hint" id="previewMeta"></span>
+          </div>
+          <pre id="filePreview" class="file-preview"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Import -->
+    <section id="importPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>1. Choose a CoPOS file</h2></div>
+        <p class="hint">Auto-detects CoPOS 4.1 Item Database <strong>.xlsx</strong> (browser parses it locally), <code>ITEMS###.TXT</code> template, <code>IPTMP###.TXT</code> pricing, <code>ITMCAT.TXT</code> categories (staged as category reference for item imports), <code>INYYYYMM.TXT</code> counts, and <code>SA######.TXT</code>/movement/<code>txMMDDYY.TXT</code> TLOG files for summaries. Nothing is written until you preview and apply.</p>
+        <div class="file-row">
+          <input id="importFile" type="file" accept=".TXT,.txt,.TSV,.tsv,.xlsx,.xlsm">
+          <span id="fileInfo" class="hint">No file selected.</span>
+        </div>
+        <div id="importFileSummary" class="summary-grid"></div>
+      </div>
+      <div class="card panel-card" id="importScopeCard">
+        <div class="panel-title"><h2>2. Databases to update / scope</h2></div>
+        <p class="hint">Checked databases populate the <strong>Target dropdown in section 3</strong> and are used for <strong>counts</strong> compare/apply and Export → CoPOS. Choose one database in the dropdown for single-target matching/writes, or choose <strong>Write selected databases</strong> to update <strong>all checked databases at once</strong>. New items follow the same choice (turn on Do not create new items to update existing rows only).</p>
+        <div id="importDbPicker" class="db-picker"></div>
+        <div class="options-row">
+          <button id="importDbAllBtn" class="btn small" type="button">Select all databases</button>
+          <button id="importDbNoneBtn" class="btn small" type="button">Deselect all databases</button>
+          <span class="hint">Check databases here to make them available in the Target dropdown below (and for counts/export).</span>
+        </div>
+      </div>
+
+
+      <div id="itemsImportOptions" class="card panel-card hidden">
+        <div class="panel-title"><h2>3. Fields &amp; safety options</h2></div>
+        <div class="field-checks" id="fieldChecks">
+          <label class="check-label"><input type="checkbox" data-field="title" checked> Title</label>
+          <label class="check-label"><input type="checkbox" data-field="brand" checked> Brand</label>
+          <label class="check-label"><input type="checkbox" data-field="vendor" checked> Vendor</label>
+          <label class="check-label"><input type="checkbox" data-field="category" checked> Category</label>
+          <label class="check-label"><input type="checkbox" data-field="size" checked> Size</label>
+          <label class="check-label"><input type="checkbox" data-field="price" checked> Price (SRP)</label>
+          <label class="check-label"><input type="checkbox" data-field="cost" checked> Cost (Unit Cost)</label>
+          <label class="check-label"><input type="checkbox" data-field="qty_on_hand" checked> Qty (QOH)</label>
+          <button id="fieldsAllBtn" class="btn small" type="button">All fields</button>
+          <button id="fieldsVendorsBtn" class="btn small" type="button">Vendors only</button>
+          <button id="fieldsCostsBtn" class="btn small" type="button">Costs only</button>
+          <button id="fieldsPricesBtn" class="btn small" type="button">Prices only</button>
+        </div>
+        <p class="hint">Field/heading-only import: untick fields you do not want touched. Matching still uses UPC/alt codes. Vendor Code → Vendor, Unit Cost → Cost, and Price fill empty fields and conflict when different — tick "Overwrite differing fields" to amend existing entries. To amend existing products only, also tick "Do not create new items". All item updates and new items go only to the database(s) selected here: a single chosen DB, or all checked DBs via Write selected databases.</p>
+        <div class="options-row">
+          <label class="check-label"><input id="optOverwrite" type="checkbox"> Overwrite differing fields</label>
+          <label class="check-label"><input id="optOverwriteQty" type="checkbox"> Overwrite quantities (requires Qty selected)</label>
+          <label class="check-label"><input id="optNoNew" type="checkbox" checked> Do not create new items <span class="hint">(default — unchecking asks you to confirm the number of new items before Apply)</span></label>
+          <label>Import target (options follow checked databases above — pick one DB or Write selected databases):
+            <select id="targetSelect" class="input"></select>
+          </label>
+          <label id="newTargetWrap">New database label <input id="newTargetInput" class="input" type="text" value="copos-import" maxlength="60"></label>
+        </div>
+        <div class="options-row">
+          <button id="previewPlanBtn" class="btn primary" type="button">Preview import plan</button>
+          <button id="applyPlanBtn" class="btn primary" type="button" disabled>Apply import</button>
+          <span id="planMeta" class="hint"></span>
+        </div>
+        <div id="planSummary" class="summary-grid"></div>
+        <div id="planWarnings" class="warnings"></div>
+        <div class="table-scroll" id="planTableWrap"></div>
+      </div>
+
+      <div id="countsImportOptions" class="card panel-card hidden">
+        <div class="panel-title"><h2>3. Apply inventory counts</h2></div>
+        <p class="hint">Sets matched cloud inventory quantities to the counted values, preserving each row's shelf/back-stock split (back stock preserved up to counted qty, remainder to shelf). Unknown codes are listed and skipped; no new products are created.</p>
+        <div class="options-row">
+          <button id="previewCountsBtn" class="btn primary" type="button">Compare counts</button>
+          <button id="applyCountsBtn" class="btn primary" type="button" disabled>Apply counts</button>
+          <span id="countsMeta" class="hint"></span>
+        </div>
+        <div id="countsSummary" class="summary-grid"></div>
+        <div class="table-scroll" id="countsTableWrap"></div>
+      </div>
+
+      <div id="passiveImportInfo" class="card panel-card hidden">
+        <div class="panel-title"><h2>Parsed file summary</h2></div>
+        <div id="passiveInfoBody"></div>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Import log</h2></div>
+        <pre id="importLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

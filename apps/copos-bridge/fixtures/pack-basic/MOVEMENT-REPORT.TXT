@@ -1,0 +1,2 @@
+Item Code	Description	Department	Category	Brand	Vendor	Cost	SRP	COGS	Gross Profit	Achieved Margin	Applied Margin	Date Added	Date Last Sold	Sold last 6 months	Sold Last 3 months	Sold last 30 days	Inactive
+012000161001	Cola 12 Pack Cans 12 oz	1	BEV	COLA	UNFI	5.35	7.99	10.70	5.28	33.0	33	12/15/2026	12/19/2026	2	2	2	

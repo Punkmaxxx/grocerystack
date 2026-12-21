@@ -1,0 +1,625 @@
+# Barcode Inventory Scanner
+
+A local-first inventory app for a **standard wireless barcode reader**: scan
+UPC/EAN codes, look up full product information online, and keep a per-aisle
+SQLite inventory with quantity tracking. Comes with both a **Tkinter GUI**
+(`scanner_app.py`) and a **terminal CLI** (`barcode_scanner.py`).
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![GUI](https://img.shields.io/badge/GUI-Tkinter-macOS) ![DB](https://img.shields.io/badge/Storage-SQLite-lightgrey)
+
+## Features
+
+- **HID barcode scanner support** on Linux desktop with a Tkinter GUI and CLI.
+- **Product lookup** from Open Food Facts, UPCitemdb, OpenGtinDB and Open Library; unknown items are saved and queued for re-lookup.
+- **Labeled SQLite databases** — one per aisle/section, with a persistent per-database FIFO lookup queue.
+- **Current product fields** — Vendor, SRP, Cost, Shelf stock, Back stock and a **Discontinued / no longer available** flag on the edit form and main table (kept in the database for reference; legacy fields auto-migrate with a backup). The web `/inventory/` table shows sortable **SRP, Cost, Vendor** columns with fixed compact widths (Size 92px, SRP/Cost 52px, Vendor 76px; Product takes remaining width; 1600px max page; no horizontal scroll at 1280/1440); mobile cards keep SRP/Cost/Qty and mobile Table mode shows every column.
+- **Multi-select bulk actions** — select several rows with Ctrl/Shift or checkbox clicks; **⌫ Delete**, **↻ Re-lookup**, **+1 Qty** and **−1 Qty** apply to every selected product, and **Move to:** on the audit (second) row moves the selection to another aisle database (not a category) with optional discontinued status. The quick category dropdown and the Discontinued checkbox also apply to all selected rows. Each row change is recorded individually in Undo history. Confirmation previews the count for destructive deletes; recent deletions remain restorable.
+- **All databases view** — the Database dropdown includes **All databases**, a read-only combined table of every aisle database (Database column, combined stats, search and sorting, combined CSV/JSON export). Duplicate UPCs stay distinct by database; scanning/editing/deleting/moving/undo/sync stay disabled until a specific database is selected.
+- **Category parity & approval (web + desktop)** — web header **Categories** modal and desktop **Workflow… → Categories…** window audit cloud category labels vs the shared registry, preview merges/renames across all aisles (product count by aisle, registry effects, warnings/samples), submit manager/admin approval requests, and let admins approve & apply (updates all active cloud products + repairs registry) or reject (products unchanged). Production request #1 `Bakery & Bread → Bread` was approved by Zack and applied to 109 cloud products (registry old label soft-deleted); run desktop Sync Data pull/merge to align any remaining local old labels. Category audit uses a dedicated responsive modal layout (up to 1080px, stacked sections, grid form fields, wrapping aisle chips, fixed-layout table, preserved form state; similar-name review normalized-equal/1-letter variants).
+- **Price batches (staged SRP/Cost changes)** — add lines by **Auto-detect aisle (by UPC)** or an explicit aisle; failed entries stay in the form, wrong-aisle errors name the aisle that actually contains the product. manager/admin header **Price batches** button opens the staged price-change workbench (also a **Price batches…** button inside the desktop **Workflow…** window). Drafts hold product lines (aisle + UPC + new SRP and/or Cost) with current SRP/Cost/title snapshots; manager/admin can add/remove lines and edit title/effective date/note while draft, admin approves (no date = approved/ready, future date = scheduled), due scheduled batches auto-apply lazily or via the scheduled cron, applied batches roll back using previous-value snapshots while skipping products changed since apply. Only entered price fields are written (other price/inventory fields preserved, rev increments for sync); no CoPOS writes yet — lines are designed for a future bridge translation layer.
+- **Data quality & enrichment** — the **Data quality…** dialog reports duplicate UPCs across aisles, missing vendor/cost/category fields, and GS1 check-digit/length issues, with filter/search and jump-to-product. Guided actions: choose a keeper and preview filling only empty fields on other duplicates, move a duplicate to another aisle, explicitly remove a duplicate (confirmation + Undo history; never automatic), bulk enrichment preview with source choice per batch (**cross-aisle** same-UPC copy or **external** UPCitemdb/Open Food Facts chain), field + database scope selection, dry-run preview, and apply only to still-empty target fields — existing values are never overwritten.
+- **Multi-user workflow (desktop + web parity)** — **Workflow…** in the header opens the shared Inbox / Tasks / Activity / Users window. Sign in with a named user account: the session is cached in git-ignored `workflow-session.json` (mode 0600; passwords are never saved) and the last-known identity remains as an offline fallback for role/aisle gating. Roles are admin / manager / staff / readonly; admins manage users, roles, email notification toggles and per-aisle **none / read / write / manage** assignments (unrestricted users keep historical role defaults until restricted). Local DB controls, scans/edits/deletes/moves/relookups/undo and All databases rows are filtered or blocked for inaccessible aisles and read-only access; DB/category/sync controls follow role permissions. Tasks cover counts, markdowns, aisle resets, receiving and custom: statuses open/in_progress/blocked/finished, with an explicit **Finished tasks** filter/button (web and desktop) plus All tasks so completed work stays easy to find; priorities low/normal/high/urgent, assignee, aisle, optional UPC, due date and description; staff claim/unclaim unassigned tasks, update assigned task status and add notes; managers/admins create, assign, edit, delete and close tasks. Notes support `@username` / `@"Display Name"` mentions, creating inbox notifications; the Inbox defaults to unread items with a **Show read** toggle, **Mark read / Mark all read** work, and notifications for tasks marked finished or deleted clear automatically; edit conflicts generate conflict inbox entries; optional per-user Brevo email notifications use the Worker mail path once an admin sets the user email and enable the toggle. `workflow_client.py` + `workflow_ui.py` are shared with the Spoilage Tracker desktop app.
+- **Admin-only Access log** — header **Access log** button + modal (web) and **Workflow… → Access log** tab (desktop) for admin accounts only: **site access** entries from `site_access_log` (authenticated page loads logged server-side via Worker `run_worker_first=true`, plus successful sign-ins) merged with the global **change log** from `activity_log` (database edits, tasks, notes/@mentions, imports, price batches, category approvals, user admin, etc.; no-op syncs hidden). Filter All / Site access / Changes + search user/action/target/details; server `GET /api/admin/access-log` requires a signed-in admin session (manager/staff/readonly 403; machine sync token refused). Migration `0016_site_access_log.sql`; desktop shared `workflow_ui.py` + `workflow_client.py` parity; admin UI never renders the button/tab for non-admins.
+- **CoPOS Bridge safety (sibling repo `copos-bridge` + web `/co-pos/bridge/`)** — web **Do not create new items** defaults checked; unchecking it makes Apply import confirm “Are you sure you want to write X new items?” (new CoPOS codes × target DBs). Target dropdown follows checked scope: single target is target-only; **Write selected databases** updates matches/new items across all checked DBs; **Deselect all databases** clears scope; desktop Create new items defaults off and confirms count, with Import tab Database/source bar defaulting to aisle databases.
+- **Manage categories…** — a search-row dialogue lists every preset/custom category with cross-database usage counts. Rename moves all products in every local database to the new name (including orphan categories present only on imported rows) and queues one cloud `category-rename` op; delete is refused while any product still uses the category (reassign its products via the category cell/details dialog first) and otherwise queues `category-delete`. Saved `databases/categories.json` is authoritative, so renamed/deleted built-in defaults stay changed, and cloud category tombstones update other desktops' registries during sync.
+- **Undo changes… (per-user recent edits)** — opens a query window listing
+  the last 10 edits by the current desktop user in the current database
+  (`edit_history` table in each SQLite file; keyed by OS login unless
+  `INVENTORY_UNDO_USER` overrides it). Select one or more changes
+  (Ctrl/Shift-click; newest-first unwind) — scan addition, quantity/field
+  edit, database move or delete — and press **Undo selected change(s)**.
+  Undoing a scan/add that created a new product removes it; undoing an edit
+  restores only the fields that edit changed; undoing a delete restores the
+  full snapshot and, with cloud sync on, queues
+  `POST /api/inventory/products/:upc/restore` so the cloud row is resurrected;
+  undoing a move returns the product to its source database. A newer edit to
+  the same field blocks the older undo with a conflict message (`Undo the
+  newer edit(s) first`); a partial multi-undo stops at the first conflict and
+  reports how many succeeded. History is isolated per user, keeps 20 rows per
+  user/database, clears on Clear database and is not copied by database
+  copies. Live Mode reports that undo is local-mode only (use the web app's
+  Undo changes… there).
+- **Stock recount warning** whenever shelf stock + back stock does not equal quantity on hand.
+- **Audit catalog** with green new-item and amber missed-item highlights, plus an **Anomalies** popup showing only those items; **Audit inventory** for units-on-hand counts.
+- **Multi-select, bulk re-lookup, bulk +1/−1 quantity, bulk move to another aisle database, category rename/delete, quick category curation, CSV/JSON export, All databases view** and search.
+- **Audit-hardened I/O** — quantity bounds (max 100,000,000), http(s)-only product image links, formula-neutralized CSV exports, and shelf/back stock kept in sync when setting quantities.
+- **Undo changes…** — a per-user query window lists the last 10 edits in the current aisle database (scans, quantity/field edits, deletes, database moves) and supports selecting several entries to undo newest-first; newer edits to the same field block stale undos with a clear conflict message, and undoing a delete queues an explicit cloud restore so restored products come back on other devices too.
+- **Sync Data / Live Mode / background cloud sync** against the shared multi-user D1 inventory at `store.example.invalid/inventory/`.
+
+## Detailed features
+
+- **Works with any HID barcode scanner** — no drivers, no vendor SDK.
+- **Product lookup** from several free, no-API-key public databases (the
+  Open Food Facts family, UPCitemdb, OpenGtinDB, Open Library) checked in
+  order — the first source that has the product wins.
+- **Quantity tracking** — every re-scan increments `quantity_on_hand`.
+  Stock is split into **shelf stock** and **back stock**; scans add to shelf
+  stock, absolute counts preserve back stock, and the product-details window
+  warns when `shelf stock + back stock` does not equal quantity on hand so a
+  recount can be done.
+- **SRP, Cost and Vendor** — product entries carry numeric **SRP** and
+  **Cost** plus a **Vendor** field; the desktop table displays SRP, Cost and Qty,
+  the web table displays SRP, Cost and Vendor (Vendor after Cost, compact fixed
+  widths),
+  (the old manufacturer / model / color / currency / price-range / serving-size
+  fields are removed). Opening a pre-change database automatically backs it
+  up to `backups/<name>-pre-fields.db` and migrates `manufacturer`→`vendor`,
+  old prices→`srp`, and the counted quantity→`shelf_stock` (with `back_stock`
+  0). Newer databases also migrate in place to add the default
+  `discontinued` flag (0 = active).
+- **Discontinued products** — tick **Discontinued / no longer available** in
+  the product-details window or the quick checkbox above the table (works on
+  one or multiple selected rows). Discontinued products stay in the database
+  with a `DISCONTINUED ·` prefix in the Product column, can still be edited,
+  searched, exported and looked up, and remain available in case another
+  vendor is found; uncheck to mark active again. The flag syncs with cloud
+  sync/Undo history and is included in CSV/JSON exports.
+- **Labeled databases** — one SQLite file per aisle/section/store, switchable
+  from the GUI dropdown or with `--label` on the CLI; the GUI **Edit
+  databases…** popup reorders, copies, renames, clears and deletes them
+  (delete/clear ask for confirmation; Default is protected from rename/delete).
+- **GTIN validation** with check digits; invalid scans are warned about but
+  still recorded.
+- **Editable entries** — double-click a product row to open an editable
+  product-details window: every database field is a text entry; **Save
+  changes** validates and writes back without closing (status shows Saved ✓),
+  while **Save & close** validates, saves, and closes the window only on
+  success (validation/save errors keep the window open so nothing is lost).
+  Prices, quantity, stock split and nutrition JSON are validated before write.
+- **Quick category curation from the table** — click any Category cell in
+  the main table (or use the “Category for selected product” dropdown) to
+  pick or clear a preset category and save immediately, without opening the
+  product-details window. The dropdown applies the chosen category to every
+  selected row; for a brand-wide change select all matching rows and use
+  the category dropdown for the selected row(s) or **Manage categories…** to
+  rename the category itself across all local databases; use **Move to:** to
+  move selected products to another aisle database.
+- **Audit catalog mode (toolbar toggle)** — curate a database against the
+  physical aisle: scanning a UPC already present in the current database is
+  ignored completely (no quantity change, no lookup); an unseen UPC is added
+  once as an unknown placeholder (qty 1) and queued for lookup like a normal
+  scan. The mode stays ON across database switches/new databases, and the
+  button (`Audit catalog: ON`) plus window title show the active state.
+  During Audit catalog, **newly added items are highlighted green** and
+  **catalog items not yet scanned are highlighted amber** (scanned existing
+  items keep the normal row color); highlights only appear in Audit catalog
+  and disappear in the default and Audit inventory modes. The **Anomalies**
+  button opens a popup listing just the new and unscanned items (with a
+  reset-marks action for the current database).
+- **Audit inventory mode (toolbar toggle)** — simplified stock-count flow:
+  scanning an item already in the current database opens a popup asking only
+  **Units on hand** (prefilled with current stock); Enter saves it as the new
+  absolute stock number, and if Enter isn't pressed the entered number is
+  auto-saved and the popup closes after **5 seconds**. Scanning the next UPC
+  auto-saves the current count and opens the next item's popup, so rapid aisle
+  counting doesn't lose figures. Unseen UPCs are skipped (use Audit catalog to
+  add them). Mutually exclusive with Audit catalog; stays ON across database
+  switches/new databases.
+- **Sync Data (top toolbar button)** — opens a dialog to sync this computer's
+  local catalog copy with the shared cloud catalog (`https://store.example.invalid`):
+  add local new items to cloud only, bring cloud new items into local only,
+  merge both ways (recommended additive merge), or wipe local (after automatic
+  backup) and refresh from the cloud copy. Additive sync never overwrites
+  existing rows/quantities, so multiple employees can use the system at once.
+  Audit buttons now live on their own row below the database selector.
+- **Live Mode (toolbar toggle)** — default OFF keeps the local SQLite database
+  as the working copy (manual Sync Data, plus a safe additive cloud merge on
+  app exit when cloud sync is configured). Turning Live Mode ON switches this
+  desktop into a cloud-database client like the web app: cloud data mirrors
+  into `databases/live-mirror/`, scans and edits go straight to the shared
+  cloud D1 database, a background refresh runs every 30 seconds, and
+  per-field conflict notices appear when the same field was edited/added on
+  another device: edits to different fields merge cleanly, while conflicting
+  fields are listed with your value, their value and editor (Keep existing
+  data vs Force this add/edit). Turning Live Mode OFF returns to the
+  untouched local databases.
+- **Background cloud sync (auto-pull + outbox)** — in the default local mode,
+  when cloud sync is configured (`cloud-sync.json`), the app keeps the local
+  catalog in step with the shared cloud automatically: every 30 seconds it
+  pulls the incremental cloud change feed (missing cloud items, databases and
+  categories are added locally; cloud-tracked rows refresh when newer unless a
+  local edit for that UPC is still queued), pushes additive local-only
+  additions (databases, categories and products the cloud lacks — existing
+  cloud rows and quantities are never overwritten), and replays local
+  mutations (scans, field edits, absolute quantity sets, deletes) through a
+  persistent outbox with idempotent `op_id`s and offline retry. The header
+  shows `Cloud sync: …` status. Live Mode, Sync Data dialogs and `--db`
+  single-file mode stay out of the adapter's way (it pauses for manual
+  sync/Live Mode and stops on exit).
+- **Resilient lookups** — unknown/new UPCs are written into the database
+  immediately as `lookup_status = not_found` with their quantity, then
+  enriched when the online lookup finishes; nothing can be lost while
+  offline or while switching databases, and unknown rows can be re-looked-up
+  later without losing counts.
+- **Per-database ordered lookup queue** — rapid scans are queued and looked up
+  one at a time in scan order; queues are kept per database and persisted in
+  each database file, so switching databases, creating a new database, or
+  restarting the app never drops a backlog — the old aisle's lookups keep
+  finishing in the background while the new aisle starts its own queue.
+  Flaky connections get brief automatic retries, so a scan is never dropped
+  or overtaken by the next one.
+- **Export** to CSV or JSON; search across UPC, title, brand and category.
+- **Offline unit tests** for validation, scanner-burst detection and DB
+  behaviour.
+
+## How it works with a wireless scanner
+
+Almost all wireless/USB barcode readers work in **HID (keyboard wedge)
+mode**: pulling the trigger types the barcode digits exactly like a
+keyboard, then sends **Enter**. No driver or special API is needed.
+
+- **GUI** (`scanner_app.py`): macOS-inspired design with custom styling,
+  scanner bursts detected by keystroke timing (digits arriving milliseconds
+  apart, ending with Enter) anywhere in the window except the Search box.
+  You can also type/paste a code into the entry box and press Enter. New
+  products are looked up in a background thread while you keep scanning.
+- **CLI** (`barcode_scanner.py`): keep the `UPC>` prompt focused and scan;
+  each barcode arrives as one input line. Also supports one-shot and batch
+  modes.
+
+> **One-time scanner setup:** make sure the reader is in **HID/keyboard
+> mode** with an **Enter/Return suffix** enabled (the factory defaults on
+> most readers already do both). Pair it over Bluetooth/USB and the computer
+> sees it as a keyboard.
+
+## Requirements
+
+- Python **3.10+** (3.14 tested)
+- **No third-party packages required** (stdlib only: `tkinter`, `sqlite3`,
+  `urllib`, …)
+- Optional: **Pillow** — if installed, the details window shows a product
+  thumbnail
+- A display server for the GUI (the CLI runs headless)
+
+## Installation
+
+```bash
+git clone https://github.com/YOUR-ORG/barcode-inventory.git
+cd barcode-inventory
+```
+
+Nothing to install. (If you want image thumbnails: `pip install pillow`.)
+
+## Usage
+
+### GUI
+
+```bash
+python3 scanner_app.py                          # default database
+python3 scanner_app.py --label "Canned Goods"   # one labeled database (aisle)
+python3 scanner_app.py --db /path/to/my.db      # explicit file outside databases/
+```
+
+GUI highlights: macOS-inspired design with iOS color palette, custom
+flat buttons with hover effects, alternating table rows, **Database:**
+dropdown + **+ New database** dialog for switching labels, an **Edit
+databases…** popup for reordering, copying, renaming, clearing and deleting
+databases, live search across
+UPC/title/brand/category, double-click a row for an **editable product
+details window** (every field is a text entry, **Save changes** writes back
+to SQLite; nutrition JSON, thumbnail, inline re-lookup), and action buttons for
+**↻ Re-lookup**, **+1/−1 Qty**, **Delete**, and **Export CSV/JSON** via
+dropdown menu (the export filename follows the current label). Select multiple
+rows with Ctrl/Cmd-click or Shift-click and press **↻ Re-lookup** — every
+selected row is queued in on-screen order on the per-database FIFO lookup
+queue (quantity unchanged; summary log reports queued/skipped). Click any
+column heading to sort the table — first click sorts ascending (▲), a
+second click sorts descending (▼); the chosen sort stays active as scans
+arrive and the list refreshes.
+
+### CLI
+
+```bash
+# Interactive: scan at the prompt
+python3 barcode_scanner.py [--label NAME | --db PATH]
+
+# One-shot / batch
+python3 barcode_scanner.py [--label NAME] 012000161155 036000291452
+
+# Stats, search, export, all databases
+python3 barcode_scanner.py --databases
+python3 barcode_scanner.py --label Beverages --stats
+python3 barcode_scanner.py --label Beverages --search water
+python3 barcode_scanner.py --label Beverages --export beverages.csv   # or .json
+```
+
+Interactive commands: a bare UPC/EAN records a scan; also `list`, `stats`,
+`search <text>`, `qty <code> <n>`, `delete <code>`, `refresh <code>`,
+`export <file>`, `databases`, `new <label>`, `use <label>`, `help`, `quit`.
+
+## Labeled databases (one per aisle)
+
+Each label is its own SQLite file under `databases/`, named after the label:
+`Canned Goods` → `databases/canned-goods.db`.
+
+- **GUI**: pick a label from the **Database:** dropdown (the order there is
+  the saved order), or create one with **+ New database**. The **Edit
+  databases…** button next to it opens a popup where you can:
+  - reorder the list with **↑ Move up** / **↓ Move down** (saved to
+    `databases/order.json`, so the dropdown and CLI listings follow it),
+  - clone the selected database with **Copy database** — it gets the next
+    free numbered name (`Chips` → `Chips 2`, then `Chips 3`, …; copying
+    `Chips 2` continues the numbering),
+  - rename the selected database (the `.db` file is renamed, data kept),
+  - wipe all products with **Clear entries** (a confirmation dialog shows
+    the product/unit counts; the database and its label are kept),
+  - delete the selected database — the confirmation dialog shows the
+    product/unit counts before deleting.
+  The `Default` database can be reordered, copied and cleared, but is
+  protected from rename and delete. Pending lookups are kept per database:
+  switching or creating a new database keeps the old database's queue
+  running and writes its results there — it never discards a scan.
+- **CLI**: pass `--label "Canned Goods"` to any command, or use the
+  interactive `new` / `use` / `databases` commands.
+- `--db PATH` and `--label NAME` are mutually exclusive.
+- With neither option, the `default` database is used: a legacy
+  `inventory.db` next to the scripts is picked up automatically as
+  "Default"; otherwise `databases/default.db` is created.
+
+## Product information lookup
+
+For each new (or previously unknown) code the public sources are checked
+**in order**, and the first one that has the product wins — a "not found"
+simply moves on to the next source:
+
+| # | Source | Covers |
+|---|---|---|
+| 1 | [Open Food Facts](https://world.openfoodfacts.org) | food & drinks |
+| 2 | [Open Beauty Facts](https://world.openbeautyfacts.org) | cosmetics & hygiene |
+| 3 | [Open Pet Food Facts](https://world.openpetfoodfacts.org) | pet food |
+| 4 | [Open Products Facts](https://world.openproductsfacts.org) | other products |
+| 5 | [UPCitemdb](https://www.upcitemdb.com) (trial endpoint, ~100 lookups/day) | general retail: title, brand, vendor (from manufacturer), description, category, size, images |
+| 6 | [OpenGtinDB](https://opengtindb.org) | general EAN database (free demo queryid; may be rate-limited) |
+| 7 | [Open Library](https://openlibrary.org) | books — only queried for ISBN-13 codes (978/979) |
+
+The Open * Facts sources are unlimited and keyless, so they come first (and
+cover most groceries); UPCitemdb's small free daily quota is only spent when
+all of them miss. `lookup_sources` records which source answered.
+
+**Weights & measures are stored in English units.** When a lookup finds a
+product, its imported `size` is converted automatically
+from metric to US customary units before it reaches the database — e.g.
+`28 g` → `1 oz`, `170 g` → `6 oz`, `330 ml` → `11.2 fl oz`, `2 L` →
+`67.6 fl oz`, `16 oz`-and-up → pounds (`3000 g` → `6.6 lb`). Strings that
+already carry an English measure are normalised and lose their redundant
+metric part (`170 g / 6 Oz` → `6 oz`, `5 oz (142 g)` → `5 oz`,
+`1 portion (30 g)` → `1 portion (1.1 oz)`). Conversion is idempotent and
+only applies to imported lookup data — manual edits are kept exactly as you
+type them.
+
+**Brands are normalized on import too** — every lookup's `brand` lands in one
+house style: trimmed/collapsed spacing + consistent Title Case (`KETTLE BRAND`
+→ `Kettle Brand`, `living intentions` → `Living Intentions`, `The GOOD Crisp
+Company` → `The Good Crisp Company`, `BOOM CHICKA POP` → `Boom Chicka Pop`).
+Short acronyms (`USA`, `SA/NV`, `P&G`) and deliberate mixed-case names
+(`LesserEvil`, `PopCorners`) are preserved; small connectors stay lowercase
+(`Party Of` → `Party of`, `Snyder's of Hanover`); curly apostrophes become
+straight and a stray ` s` becomes `'s` (`Mark’s` → `Mark's`, `Barbara s` →
+`Barbara's`). Manual edits through the details window are kept as typed.
+
+**Categories are a curated preset list.** The `category` field is chosen from
+a dropdown of **60 general grocery-store categories** (`Baby & Toddler` …
+`Yogurt`, alphabetized). Provider-imported categories are kept only when
+they exactly match a preset — otherwise the category stays blank for you to
+pick from the dropdown (the details dialog refuses non-preset values on
+save). Need a new category? Use **＋ Add category** next to the Search box:
+it amends the shared category list (`databases/categories.json`) which feeds
+every database's dropdown; names are normalized (Title Case, collapsed
+spacing) and duplicates are refused. **Manage categories…** lists every
+registry + orphan category with usage counts across local databases and lets
+you rename or delete it: rename updates all products using that name (and
+queues one cloud `category-rename` op); delete is refused while any product
+still uses it, so reassign those products first using the category cell/details dialog or Manage categories. To move whole products between aisles use **Move to:**.
+Renamed/deleted built-in defaults stay changed because the saved category
+list is now authoritative; cloud category tombstones update other desktops'
+registries during sync. The existing Chips database was remapped to presets —
+  `Chips & Crisps` (106), `Popcorn, Puffs & Pretzels` (38),
+`Cheese` (2), `Crackers` (2), `General Merchandise` (1).
+
+**New items auto-categorize on import.** When a lookup finds a product,
+`infer_category()` resolves a preset category for it in this order:
+1. exact preset name in the provider category (including `>` breadcrumb
+   segments);
+2. keyword rulebook scored over title / provider category / brand — the
+   provider category is *conformed* to the nearest preset (`Corn chips` →
+   `Chips & Crisps`, `Dairy Products > Cheese` → `Cheese`, `Snack Foods >
+   Popcorn` → `Popcorn, Puffs & Pretzels`) and the product name resolves
+   items without a usable category (`Orange Juice` → `Beverages`, `Frozen
+   Blueberries` → `Frozen Fruit`, `Dry Dog Food Chicken` → `Pet Food &
+   Supplies`);
+3. description as a last fallback;
+4. if nothing resolves, the category stays **blank** until you pick one from
+   the dropdown or add a new category from the main screen.
+
+Specifics beat generics (`cheese puffs` before `cheese`, `chips` before
+`salt`, bakery before produce), and OFF's `Food, Beverages & Tobacco …
+Fresh & Frozen Vegetables` taxonomy paths don't trigger false hits.
+
+### GS1 Verified lookup (GTIN-14 correction, manual assist)
+
+GS1's public **Verified by GS1** search on gs1.org is not a keyless API:
+queries sit behind a Terms-of-Use dialog and Google reCAPTCHA (max 30
+queries per 24 h), and programmatic API access is only sold through GS1
+member organisations. So the app cannot query GS1 automatically — but it
+does the GTIN correction for you:
+
+- A UPC-A that GS1 matches as GTIN-14 is zero-padded automatically:
+  `850077328084` → `00850077328084`. `gtin14()` / `gs1_verified_url()` in
+  `inventory_db.py` produce the canonical form.
+- When no provider finds a code, the Activity Log (GUI) and the CLI print
+  the GS1 link for the padded GTIN:
+  `https://www.gs1.org/services/verified-by-gs1/results?gtin=00850077328084`
+- **GS1 lookup ↗** in the product details window opens that page in your
+  browser (accept the terms / solve the captcha to see brand, product
+  description, net content and the global product category).
+- Log the GS1 **Global product category (GPC)** in the **GS1 category
+  (GPC)** field of the details window — it lives in the `gpc_category`
+  column (searchable, exported to CSV/JSON) alongside the provider
+  `category` for cross-referencing. Older databases gain the column
+  automatically when opened.
+- CLI: `python3 barcode_scanner.py --gs1 850077328084` (or `gs1 <code>` at
+  the interactive prompt) prints the same URL.
+
+If no source knows the code (or the network is down), the scan is still
+saved with `lookup_status = not_found` and the quantity incremented.
+Re-scan the item later (or use **Re-lookup selected**) and the details fill
+in without losing your count.
+
+**Lookup queue (GUI):** lookups run in a single background worker, one
+scan at a time in the exact order they were scanned (FIFO), with jobs tagged
+by database. Every unknown/new scan is saved immediately as an unknown row
+(UPC + quantity) and its lookup is queued — so the UPC is already in the
+database before the network answers. Queues are kept **per database** and
+stored in each `.db` file (`pending_lookups` table): switching to another
+database or creating a new one does **not** clear the backlog — the old
+database's lookups keep finishing and write into that old database while the
+new database gets its own queue, and pending lookups resume on restart. The
+header shows per-database progress, e.g. `Lookup queue: Chips — 3 pending` or
+`Lookup queue: 4 pending (Chips 3 · New aisle 1)`. The cloud `/inventory/` web
+app mirrors this queue in D1 (`inventory_lookup_queue`) with the same
+placeholder-first, per-database persistence semantics (see
+`spoilage-tracker/web/README.md`). If the connection is
+spotty, a lookup that failed due to network errors is retried briefly (up to
+3 attempts) before staying unknown; a clean "not found" from all sources is
+kept as an unknown row with its quantity. Scanning the same queued code
+again immediately increments its quantity instead of starting a second
+lookup.
+
+**Audit catalog mode (GUI):** press **Audit catalog** on the toolbar to
+switch scanning into catalog-curation mode. Every scan first checks the
+current database by UPC: if the UPC exists (found or unknown), the scan is
+ignored with no quantity change and no lookup. If it is new, it is saved once
+as an unknown placeholder with qty 1 and added to that database's persistent
+lookup queue exactly like a normal unknown scan. Audit mode persists when you
+switch databases or create a new one, so you can walk aisle by aisle; new-UPC
+lookups keep finishing per database through the same per-database queue. The
+button turns highlighted (`Audit catalog: ON`) and the window title appends
+`AUDIT CATALOG` while active. While active, newly scanned items are marked
+green (`audit-new`) and unscanned catalog items are marked amber
+(`audit-missing`); the marks are per database and reset with **Anomalies** →
+**Reset audit marks** (or when switching modes). **Anomalies** opens a popup
+with only those two lists — new items added in this audit and catalog items
+missed by the scan — for quick isolated review.
+
+**Audit inventory mode (GUI):** press **Audit inventory** on the toolbar (green
+`Audit inventory: ON`; window title appends `AUDIT INVENTORY`). Scanning a UPC
+that exists in the current database opens a simplified popup showing the
+product and a single field, **Units on hand**, prefilled with the current stock
+and selected. Press **Enter** to save the entered number as the new absolute
+stock (replacement, not an increment) and close. If Enter isn't pressed within
+**5 seconds**, the entered number is auto-saved and the popup closes. While the
+popup is focused, scanning the next UPC is detected as a scanner burst, saves
+the current figure first, closes the popup, and opens the next item's popup.
+Unknown UPCs are skipped with a log message (add them in Audit catalog mode).
+Audit inventory and Audit catalog are mutually exclusive and the mode persists
+across database switches/new databases.
+
+## Sync Data (computer ↔ shared cloud catalog)
+
+The **Sync Data** button on the top toolbar (next to the database selector)
+opens a modal asking how the local catalog copy should sync with the shared
+cloud catalog served by `https://store.example.invalid`:
+
+| Mode | Effect |
+|---|---|
+| **Merge both ways (recommended)** | Add local new items/databases/categories to cloud (missing rows only), then bring cloud new items into local. Existing items and quantities on either side are never overwritten. |
+| **Add local new items to cloud only** | Upload rows/databases present locally but missing from cloud. Existing cloud rows (including quantities and soft-deleted tombstones) are skipped. |
+| **Bring cloud new items into local only** | Download active cloud rows/databases missing locally. Existing local rows are preserved. |
+| **Wipe local & refresh from cloud** | Back up `databases/*.db`, `order.json`, `categories.json` to `databases/backups/sync-refresh-<timestamp>/`, then completely replace the local catalog with the active cloud copy. Cloud is untouched. |
+
+- **Configuration:** the dialog stores the cloud URL + sync token in the
+  git-ignored `cloud-sync.json` (mode `0600`) next to the script; see
+  `cloud-sync.example.json`. Environment overrides:
+  `BARCODE_SYNC_URL`, `BARCODE_SYNC_TOKEN`, `BARCODE_SYNC_CONFIG`,
+  `BARCODE_SYNC_ACTOR` (employee/operator label, `X-Actor`),
+  `BARCODE_SYNC_DEVICE` (device/machine label, `X-Device`; defaults to the
+  computer hostname). Both labels appear in the cloud activity log.
+- **What is sent:** local database metadata + product rows in batches of 80
+  via `POST /api/sync/inventory/add` (additive server-side only), and cloud
+  data via `GET /api/sync/inventory/export`. Additive writes use
+  `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so they are safe while other
+  employees are scanning/editing; a local copy with stale quantities cannot
+  overwrite cloud values.
+- **Multi-user rule:** the inventory app, spoilage app, and shared D1
+  database are intended for multiple employees at once. Web apps refresh
+  cloud state every 30 seconds; cloud scan writes use an atomic SQLite
+  `INSERT ... ON CONFLICT DO UPDATE` so concurrent scans of the same new UPC
+  cannot collide or lose counts. Desktop Sync Data is manual and additive; in
+  local mode the background auto-pull/outbox adapter (below) additionally
+  keeps the desktop copy fresh and pushes local mutations idempotently.
+- **Testing:** desktop cloud-sync client lives in `cloud_sync.py` and the
+  background adapter in `cloud_agent.py`; local `cloud_sync`/`cloud_agent`
+  tests use temporary registries and an in-memory fake cloud, and the Sync
+  Data dialog runs network I/O on a worker thread with a queue polled by
+  Tk's `after`.
+
+## Live Mode (desktop as a cloud client)
+
+Default mode is local-first: the SQLite files under `databases/` are saved on
+every scan/edit, cloud uploads are manual via **Sync Data**, and closing the
+program performs a best-effort additive cloud merge when `cloud-sync.json` is
+configured (so unsynced additions/new cloud items meet at exit; cloud rows are
+never overwritten).
+
+Press **Live Mode** on the top toolbar to switch into cloud-client mode:
+
+- The desktop builds a disposable mirror under `databases/live-mirror/` from
+  `GET /api/sync/inventory/export`; the original local databases are not
+  touched.
+- Scans call `POST /api/inventory/scan` through a background FIFO worker (UI
+  scanner input stays responsive); product edits, inline categories, quantity
+  amendments, Delete and Audit inventory stock saves call the cloud API with
+  optimistic `base_rev` checks.
+- A worker refreshes the mirror from the cloud every **30 seconds** (and after
+  queued lookups) unless a dialog is open; other devices' additions and edits
+  appear automatically.
+- **Conflict alerts:** if the server returns HTTP 409 (`conflict`), a modal
+  alert says the item is being edited/added elsewhere and lists each
+  conflicting field (yours vs theirs, editor, time). Only changed fields are
+  sent with `base_fields` baselines, so another device's edit to an unrelated
+  field merges automatically (the save notice reports it). Choose **Keep
+  existing data** (default; keeps the other device's values for conflicting
+  fields, adopts the server row and still saves your non-conflicting fields)
+  or **Force this add/edit** (retries with `force:true` + the latest
+  revision). Same behavior covers simultaneous scanner additions of the same
+  new UPC; known-product scans increment atomically without a base rev.
+- Attribution/device labels: cloud requests carry `X-Actor` from `"operator"`
+  in `cloud-sync.json` (env `BARCODE_SYNC_ACTOR`; defaults to `desktop-sync`)
+  and `X-Device` from `"device"` (env `BARCODE_SYNC_DEVICE`; defaults to the
+  hostname). Set e.g. `"operator": "Zack"` and `"device": "Front counter PC"`
+  per machine. The machine uses the admin `SYNC_TOKEN`; per-employee
+  accounts/roles apply to the web tools.
+- Database/category management and manual Sync Data are disabled while Live
+  Mode is on; exit Live Mode to return to local SQLite. The button turns green
+  (`Live Mode: ON`) and the window title appends `LIVE MODE`.
+
+## Background cloud sync (auto-pull + outbox)
+
+In the default local mode the app runs one background daemon thread
+(`cloud_agent.py`) whenever `cloud-sync.json` is configured and the registry
+is the default `databases/` folder. It keeps the local-first catalog
+participating in the shared multi-user cloud without manual clicks:
+
+- **Auto-pull (every ~30 s):** calls `GET /api/sync/changes?since=<rev>` with
+  a cursor persisted in `databases/cloud-sync-state.json`. Missing cloud
+  databases (creating the local SQLite file), categories and products are
+  added locally; cloud-tracked rows (local `rev` > 0) adopt newer cloud rows
+  when no local mutation for that UPC is pending in the outbox; identical
+  pre-existing rows are linked to the cloud revision; divergent local-only
+  rows (`rev` = 0) are never overwritten, and cloud tombstones only remove
+  cloud-tracked rows.
+- **Additive push:** uploads local databases, categories and product rows
+  that the cloud does not have yet (`POST /api/sync/inventory/add`, batches
+  of 80). Existing cloud rows, quantities and tombstones are never
+  overwritten. Pending scan deltas are subtracted from the pushed snapshot
+  quantity so the queued scan operations still apply exactly once (and queue
+  the cloud lookup).
+- **Outbox:** every local mutation made in the GUI's current database —
+  scans, product field edits, absolute quantity sets, and deletes — appends
+  an op with a unique `op_id` to `databases/cloud-outbox.json` and is
+  replayed in order through the cloud's existing mutation endpoints
+  (`POST /api/inventory/scan` atomic increment without a base revision,
+  `PATCH/DELETE /api/inventory/products/:upc?db=`, `op_id` dedupe server
+  side). Product field edits record only the changed fields plus their
+  original `base_fields` baselines; if another device changed the same field,
+  the outbox keeps the cloud value for the conflicting field (adopts it
+  locally), replays any non-conflicting fields, and logs an Activity warning;
+  edits to different fields merge. Repeated scans of the same UPC coalesce
+  into one delta; deleting an
+  item supersedes its queued scan/edit ops. Offline or 5xx failures keep the
+  queue and retry with backoff across app restarts; a 401/403 keeps the queue
+  and shows an auth warning (fix the token in Sync Data); explicit 4xx
+  rejections or rows deleted on the cloud are dropped with an Activity Log
+  warning. Desktop changes carry `X-Actor` (`operator`) + `X-Device`
+  (`device`) labels from `cloud-sync.json`.
+- **Status and coordination:** the header shows a compact `Cloud sync: …`
+  badge (synced time, queued count, offline/auth error). The adapter pauses
+  while manual **Sync Data** runs (from its worker thread) and while **Live
+  Mode** is on, and stops before the exit merge/close. `wipe_local_refresh`
+  resets the cursor and clears the outbox because local then equals cloud.
+  `BARCODE_SYNC_INTERVAL` (or `ScannerApp(..., sync_interval=)`) overrides
+  the 30 s pull interval; tests can pass `sync_background=True` with a temp
+  registry (`--db` mode stays offline).
+
+## Database schema (`products` table, SQLite)
+
+`upc` (PK) · `title` · `brand` · `vendor` · `description` ·
+`category` · `gpc_category` · `size` · `image_url` · `srp` · `cost` ·
+`shelf_stock` · `back_stock` · `discontinued` (0/1) · `allergens` ·
+`ingredients` · `nutriments` (JSON) · `lookup_status`
+(`found`/`not_found`) · `lookup_sources` · `quantity_on_hand` ·
+`last_scanned_at` · `created_at` · `updated_at` · cloud sync
+`rev`/`created_by`/`updated_by` columns.
+
+`shelf_stock + back_stock` should equal `quantity_on_hand`; the details window
+shows a recount warning when they differ.
+
+Each database also has an internal `pending_lookups` table (`id`, `upc`,
+`queued_at`) holding pending lookup markers so unfinished queues resume
+after switching databases or restarting the app.
+
+`databases/cloud-sync-state.json` (change-feed cursor + cloud key/index) and
+`databases/cloud-outbox.json` (pending cloud mutations) are runtime files next
+to the SQLite databases and are git-ignored with the rest of `databases/`.
+
+## Project structure
+
+| File | Purpose |
+|---|---|
+| `scanner_app.py` | Tkinter GUI: scanner-burst detection, product table, `DetailPopover` (macOS-style details popup), database switching, Audit modes, Sync Data dialog, Live Mode, background cloud-sync status, export |
+| `cloud_sync.py` | Desktop ↔ shared D1 catalog sync (additive push/pull, merge, backed-up wipe refresh, sync state + outbox persistence) |
+| `cloud_agent.py` | Background local-mode auto-pull + outbox adapter (`CloudAgent`, `SyncedInventoryDB`) |
+| `barcode_scanner.py` | Terminal CLI: interactive scanning, one-shot mode, export/stats |
+| `inventory_db.py` | SQLite layer + UPCitemdb/Open Food Facts lookup + GTIN validation |
+| `test_inventory.py` | Offline unit tests (validation, burst detection, DB behaviour, cloud sync adapter) |
+| `databases/` | Labeled SQLite databases (created at runtime, git-ignored) |
+
+## Tests
+
+```bash
+python3 -m unittest test_inventory -v   # 149 offline tests, incl. mocked-HTTP lookup mapping, bulk re-lookup/delete/qty/move selection, all-databases view, data-quality reports/enrichment core + Xvfb GUI, workflow client/UI + per-aisle permissions + Xvfb GUI, schema migration, category registry rename/remove + cloud category sync, discontinued flag, multi-select undo history, stock warning (also runs under pytest if installed)
+```
+
+## Troubleshooting
+
+- **Scans type into the wrong place (GUI)**: click the main window first; the
+  Search box intentionally ignores scanner bursts.
+- **Nothing happens when scanning**: check the reader sends an Enter suffix
+  and is in HID mode; test it in a text editor first.
+- **Lookup always says not found**: the free APIs are rate-limited and have
+  partial coverage. Unknown items are kept and can be refreshed later.
+- **No thumbnail in the details window**: install Pillow.
+
+## Notes & limits
+
+- Lookup coverage depends on the free APIs: grocery/food items are well
+  covered by Open Food Facts, general retail by UPCitemdb.
+- The UPCitemdb trial endpoint is rate-limited; heavy bulk scanning may hit
+  limits. Unknown items are saved and can be refreshed later.
+- For very heavy use, UPCitemdb offers keyed endpoints; add a key by
+  changing `UPCITEMDB_URL` in `inventory_db.py`.
+
+## License
+
+No license file is included in this repository. All rights reserved by the
+author unless a license is added.

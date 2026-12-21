@@ -1,0 +1,12 @@
+{
+  "_comment": "NOTE: SMTP2GO only accepts signup with an email at a domain you own (Gmail/Yahoo addresses are rejected at signup - 'error code 6'). If you do not have a domain, use Gmail SMTP + App Password (spoilage-mail.example.json) or Brevo/Mailjet (spoilage-mail.brevo.example.json). Create an SMTP user in the SMTP2GO dashboard (username/password are those SMTP credentials, not your login password) and verify your sender domain/address.",
+  "smtp_host": "mail.smtp2go.com",
+  "smtp_port": 587,
+  "security": "starttls",
+  "username": "your-smtp2go-smtp-user",
+  "password": "your-smtp2go-smtp-password",
+  "from_addr": "your-verified-sender@example.com",
+  "to_addrs": ["store@example.com"],
+  "daily_time": "07:00",
+  "subject_prefix": "Spoilage report"
+}

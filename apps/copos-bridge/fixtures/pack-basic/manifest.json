@@ -1,0 +1,73 @@
+{
+  "pack": "pack-basic",
+  "synthetic": true,
+  "description": "Small clean synthetic pack: 3 valid GTIN items, 2 categories, counts, pricing, sale, movement, locations, catalog and one TLOG sale.",
+  "files": [
+    {
+      "file": "CATALOG.TXT",
+      "bytes": 173,
+      "sha256": "23c5d369e5bf5dd252e0d19bd202ef162fa47e8f2e8f158e6f8ba443feb81b09"
+    },
+    {
+      "file": "IN202612.TXT",
+      "bytes": 208,
+      "sha256": "c7a03c78a44d101abd49fcbbaea018cab057f350f72aeb34c5770dec0b68f7a8"
+    },
+    {
+      "file": "IPTMP001.TXT",
+      "bytes": 328,
+      "sha256": "aefc2d9b6bb928a7b70184b023e3e367f74ac8679c7256ab3e8cb55b3f75a751"
+    },
+    {
+      "file": "ITEMS001.TXT",
+      "bytes": 2129,
+      "sha256": "968c008c6c2b1e06d6a479be5ae59b413e0cbb6ee039047628d7daa03a248f9d"
+    },
+    {
+      "file": "ITMCAT.TXT",
+      "bytes": 274,
+      "sha256": "cf4bdbef6b63c9e5daa631b129e30611ce49c1dc07beb1a3b6ea35a5a778a103"
+    },
+    {
+      "file": "LOCATION.TXT",
+      "bytes": 91,
+      "sha256": "7c234db52effcd4e0a782a53b44aedee7981d690a431d49a24637ae168535a86"
+    },
+    {
+      "file": "MOVEMENT-REPORT.TXT",
+      "bytes": 315,
+      "sha256": "6cd6a79cefa781e5110551038c1297f7baafef1dae548820bae63afc00d51020"
+    },
+    {
+      "file": "SA012026.TXT",
+      "bytes": 242,
+      "sha256": "f3a3fc6fda4fabbb3facf3fa44c4827c248fae73e8b5ade68283db7ede9fa356"
+    },
+    {
+      "file": "tx121926.txt",
+      "bytes": 372,
+      "sha256": "2bd9630c6b5a61cc28b91820dfee458746fc78edc4b9137d1557abc6296b6ce3"
+    }
+  ],
+  "expected": {
+    "ITMCAT.TXT": "categories",
+    "ITEMS001.TXT": "items",
+    "IPTMP001.TXT": "pricing",
+    "SA012026.TXT": "sale_file",
+    "IN202612.TXT": "counts",
+    "MOVEMENT-REPORT.TXT": "movement",
+    "LOCATION.TXT": "location",
+    "CATALOG.TXT": "catalog",
+    "tx121926.txt": "tlog"
+  },
+  "expected_counts": {
+    "items": 3,
+    "categories": 2,
+    "pricing": 2,
+    "counts": 2,
+    "movement": 1,
+    "locations": 2,
+    "catalog": 1
+  },
+  "contains_personal_data": false
+}

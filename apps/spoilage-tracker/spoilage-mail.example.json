@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to spoilage-mail.json (git-ignored) and fill in. For Gmail you MUST use a 16-character App Password (Google Account > Security > App passwords after enabling 2-Step Verification) — a normal password gets 'Connection unexpectedly closed' / 'SMTP login rejected'. Or set SPOILAGE_SMTP_* / SPOILAGE_EMAIL_* environment variables instead.",
+  "smtp_host": "smtp.gmail.com",
+  "smtp_port": 465,
+  "security": "ssl",
+  "username": "you@gmail.com",
+  "password": "your-16-char-app-password",
+  "from_addr": "you@gmail.com",
+  "to_addrs": ["you@gmail.com"],
+  "daily_time": "07:00",
+  "subject_prefix": "Spoilage report"
+}

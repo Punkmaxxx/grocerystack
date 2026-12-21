@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0000A8">
+  <title>CoPOS Area — Spoilage Tracker</title>
+  <link rel="stylesheet" href="/co-pos/style.css">
+</head>
+<body class="copos-portal">
+  <main class="portal">
+    <header class="portal-header">
+      <div class="portal-nav"><a href="/">← Spoilage Tracker home</a><a href="/spoilage/">Spoilage Tracker</a><a href="/inventory/">Barcode Inventory</a></div>
+      <div class="eyebrow">store.example.invalid/co-pos</div>
+      <h1>CoPOS area</h1>
+      <p class="lead">A dedicated corner of the domain for the clean-room CoPOS simulator and the inventory ↔ CoPOS bridge. Sign in once — the same browser session works here, in Spoilage Tracker and in Barcode Inventory.</p>
+    </header>
+
+    <section class="portal-grid" aria-label="CoPOS apps">
+      <a class="portal-card sim-card" href="/co-pos/sim/">
+        <div class="terminal-preview" aria-hidden="true">
+          <div class="tp-top"><span>[4.1]</span><span>&gt;&gt;&gt; CoPOS - Main Menu &lt;&lt;&lt;</span></div>
+          <div class="tp-line">*1) Register</div>
+          <div class="tp-line">*3) Reports</div>
+          <div class="tp-line">*4) Database</div>
+          <div class="tp-line">*6) Inventory</div>
+          <div class="tp-line">*10) Import / Export</div>
+          <div class="tp-prompt">Job =&gt;: <span>4.1_</span></div>
+        </div>
+        <div class="portal-card-body">
+          <div class="badge">CoPOS simulator · web</div>
+          <h2>CoPOS Simulator</h2>
+          <p>Blue-screen CoPOS clone in the browser. Browse, search and sort the store item database, edit items/categories/locations, ring sales, run reports, enter counts, import CoPOS files and export CoPOS templates.</p>
+          <ul>
+            <li>Items · Categories · Locations with clickable heading sort</li>
+            <li>Register, pricing, counts and reports · shared cloud store</li>
+            <li>Read-only <strong>App database</strong> source over Barcode Inventory</li>
+          </ul>
+          <span class="open">Open CoPOS Simulator →</span>
+        </div>
+      </a>
+
+      <a class="portal-card" href="/co-pos/bridge/">
+        <div class="bridge-preview" aria-hidden="true">
+          <div class="file-chip">ITMCAT.TXT</div>
+          <div class="file-chip">ITEMS001.TXT</div>
+          <div class="file-chip">IPTMP001.TXT</div>
+          <div class="arrow">⇄</div>
+          <div class="file-chip cloud">Cloud inventory</div>
+        </div>
+        <div class="portal-card-body">
+          <div class="badge">Inventory ↔ CoPOS bridge · web</div>
+          <h2>CoPOS Bridge</h2>
+          <p>Translate the cloud Barcode Inventory catalog into CoPOS files and import CoPOS item, count or XLSX files back into inventory with field/heading selection and safety previews.</p>
+          <ul>
+            <li>Export ITMCAT, ITEMS001, IPTMP001 + manifest / ZIP</li>
+            <li>Preview matches, conflicts, new items; prices-only or selected fields</li>
+            <li>Counts import preserves shelf/back stock split</li>
+          </ul>
+          <span class="open">Open CoPOS Bridge →</span>
+        </div>
+      </a>
+    </section>
+
+    <section class="portal-shared">
+      <h3>One shared login, one cloud catalog</h3>
+      <p>The bridge reads the same D1 inventory databases as <a href="/inventory/">/inventory/</a>. The simulator keeps its own CoPOS database in the same Worker and can switch to a read-only view of that catalog. Data writes require a signed-in admin or staff account; read-only accounts can inspect and export.</p>
+      <p class="small">Clean-room simulator for format testing — not affiliated with CoPOS. Store data remains behind the shared login.</p>
+    </section>
+  </main>
+</body>
+</html>

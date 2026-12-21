@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Runtime data, databases and backups (never commit)
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/backups/
+**/databases/
+**/seed.sql
+**/exports/
+apps/**/spoilage.db*
+
+# Secrets and local config (only *.example.json belongs in git)
+**/.env
+**/.brevo-api-key
+**/.cloudflare-dns-token
+**/cloud-sync.json
+**/spoilage-mail.json
+**/spoilage-sync.json
+**/workflow-session.json
+**/copos-mapping.json
+**/*.pem
+**/*.key
+
+# Node
+**/node_modules/
+**/.wrangler/
+**/.dev.vars
+
+# Internal upstream dev notes (stay in the individual repos)
+**/HANDOFF.md
+
+# Spreadsheets: only the synthetic web test fixture is allowed
+**/*.xlsx
+!apps/spoilage-tracker/web/tests/fixtures/copos-itemdb.xlsx
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,40 @@
+name = "spoilage-tracker"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Free URL: https://<worker-name>.<your-subdomain>.workers.dev
+# For a custom domain instead: set workers_dev = false, add a route below,
+# and make sure the domain's DNS is on the same Cloudflare account.
+workers_dev = true
+
+# routes = [
+#   { pattern = "store.example.invalid", custom_domain = true },
+#   { pattern = "www.store.example.invalid", custom_domain = true }
+# ]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[observability]
+enabled = true
+
+[vars]
+STORE_TZ = "America/New_York"
+REPORT_DAYS = "6"
+RED_FLAG_UNITS = "12"
+DAILY_EMAIL_FROM = "Spoilage Tracker <spoilage@store.example.invalid>"
+DAILY_EMAIL_SUBJECT_PREFIX = "Spoilage report"
+
+# After `npx wrangler d1 create <store>-db`, paste the returned database_id here.
+[[d1_databases]]
+binding = "DB"
+database_name = "spoilage-tracker-db"
+database_id = "REPLACE_WITH_MAIN_D1_DATABASE_ID"
+
+# Dedicated CoPOS simulator/bridge database — separate from inventory/spoilage.
+[[d1_databases]]
+binding = "COPOS_DB"
+database_name = "copos-tracker-db"
+database_id = "REPLACE_WITH_COPOS_D1_DATABASE_ID"

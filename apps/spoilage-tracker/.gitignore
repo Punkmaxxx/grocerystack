@@ -1,0 +1,21 @@
+# runtime data — never commit
+spoilage.db
+spoilage.db-wal
+spoilage.db-shm
+spoilage-mail.json
+spoilage-sync.json
+*.token
+*.db-wal
+*.db-shm
+backups/
+reference/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# local credential files for Brevo/Cloudflare setup scripts
+.brevo-api-key
+.cloudflare-dns-token
+
+# cached desktop workflow sign-in session (never commit)
+workflow-session.json

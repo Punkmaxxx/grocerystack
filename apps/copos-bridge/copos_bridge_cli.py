@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""copos-bridge CLI - translate between local barcode-inventory data and CoPOS.
+
+Examples
+--------
+    python3 copos_bridge_cli.py status
+    python3 copos_bridge_cli.py export --out ./copos-out
+    python3 copos_bridge_cli.py classify ITEMS001.TXT
+    python3 copos_bridge_cli.py import-items ITEMS001.TXT ITMCAT.TXT --apply
+    python3 copos_bridge_cli.py import-tlog tx122526.txt
+    python3 copos_bridge_cli.py import-counts IN202612.TXT --apply
+    python3 copos_bridge_cli.py report
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import backups as bk
+import copos_formats as fmt
+import translator as tr
+from store import BridgeStore
+
+
+def _print_json(obj) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def _store(args) -> BridgeStore:
+    return BridgeStore(args.store or tr.default_store_path())
+
+
+def _barcode_dir(args) -> str:
+    return args.barcode_dir or tr.default_barcode_dir()
+
+
+def cmd_status(args) -> int:
+    bdir = _barcode_dir(args)
+    print(f"Database          : {os.path.abspath(bdir)}")
+    try:
+        cat = tr.load_local_catalog(bdir)
+        labels = ", ".join(f"{d['label']} ({d['count']})" for d in cat["databases"])
+        print(f"Local catalog     : {len(cat['rows'])} products in {len(cat['databases'])} databases ({cat.get('backend', '')})")
+        print(f"                    {labels}")
+        print(f"Local categories  : {len(cat['categories'])}")
+    except FileNotFoundError as exc:
+        print(f"Local catalog     : {exc}")
+    store = _store(args)
+    try:
+        items = store.items()
+        cats = store.categories()
+        summary = store.sales_summary()
+        print(f"Staging store     : {store.path}")
+        print(f"  CoPOS items     : {len(items)}")
+        print(f"  CoPOS categories: {len(cats)}")
+        print(f"  Sales / returns : {summary.get('sales_count', 0)} / {summary.get('return_count', 0)}"
+              f" (net total {summary.get('sales_total', 0) - summary.get('returns_total', 0):.2f})")
+        print(f"  Movement rows   : {len(store.movement())}")
+        print(f"  Count rows      : {len(store.counts())}")
+        print(f"  Links           : {len(store.links())}")
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_export(args) -> int:
+    bdir = _barcode_dir(args)
+    mp = args.mapping or tr.default_mapping_path()
+    out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "copos-out")
+    try:
+        cat = tr.load_local_catalog(bdir)
+        scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        cat = tr.filter_catalog(cat, scope) if scope is not None else cat
+        manifest = tr.export_files(bdir, mp, out, catalog=cat, prefix=args.prefix)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    s = manifest["summary"]
+    print(f"Wrote CoPOS files to {os.path.abspath(out)}")
+    for kind, path in manifest["files"].items():
+        print(f"  {kind:10s} {os.path.basename(path)}")
+    print(f"Items: {s['items']}  Categories: {s['categories']}  Pricing rows: {s['pricing_rows']}")
+    print(f"Local rows: {s['local_rows']}  Duplicates merged: {s['duplicates_merged']}  "
+          f"Warnings: {s['warnings']}  Notes: {s['notes']}")
+    if args.verbose and (manifest["warnings"] or manifest["notes"]):
+        for w in (manifest["warnings"] + manifest["notes"])[:80]:
+            print(f"  [{w['level']}] {w['code']}: {w['message']}")
+    if args.json:
+        _print_json(manifest)
+    return 0
+
+
+def cmd_classify(args) -> int:
+    for path in args.files:
+        print(f"{os.path.basename(path)}\t{fmt.detect_kind(path)}")
+    return 0
+
+
+def cmd_fields(args) -> int:
+    print("Importable fields (field key -> local column(s) <- CoPOS headings):")
+    for line in tr.import_field_help_lines():
+        print("  " + line)
+    print('\nUse with: import-items FILE... --fields "Unit SRP" [--overwrite] [--apply]')
+    print('Field selection accepts field keys, aliases or CoPOS column headings,')
+    print('comma-separated and/or repeated (--fields "price,title" --fields "Unit SRP").')
+    print('"all" (or omitting --fields) imports every field. Matching always uses')
+    print('UPC/alt codes; only the selected fields are filled/compared/applied.')
+    return 0
+
+
+def cmd_import_items(args) -> int:
+    bdir = _barcode_dir(args)
+    store = _store(args)
+    mapping = tr.MappingConfig(args.mapping or tr.default_mapping_path())
+    try:
+        try:
+            selected_fields = tr.resolve_field_selection(args.fields)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        if args.fields is not None:
+            print(f"Fields: {tr.field_selection_label(selected_fields)}")
+        for path in args.files:
+            low = path.lower()
+            kind = "items" if low.endswith((".xlsx", ".xlsm")) else fmt.detect_kind(path)
+            print(f"Importing {os.path.basename(path)} (detected: {kind})")
+            if kind == "items" and low.endswith((".xlsx", ".xlsm")):
+                items, meta = tr.parse_copos_items_xlsx_file(path)
+                res = store.upsert_items(items, source_file=os.path.basename(path))
+                res["parsed"] = len(items)
+                print(f"  XLSX parsed={len(items)} sheet={meta.get('sheet', '')}")
+            elif kind == "categories":
+                res = tr.import_categories_file(path, store)
+            elif kind == "pricing":
+                res = tr.import_pricing_file(path, store)
+            elif kind == "sale_file":
+                res = tr.import_sale_file(path, store)
+            elif kind == "movement":
+                res = tr.import_movement_file(path, store)
+            elif kind == "counts":
+                res = tr.import_counts_file(path, store)
+            elif kind == "tlog":
+                res = tr.import_tlog_file(path, store)
+            else:
+                res = tr.import_items_file(path, store)
+            print("  " + ", ".join(f"{k}={v}" for k, v in res.items()
+                                   if k in ("parsed", "added", "updated", "rows", "headers", "lines")))
+        # Always build a plan from the staging store's current items so that
+        # category/pricing/movement-only imports still preview correctly.
+        staged = [dict(r) for r in store.items()]
+        # convert store rows to plan input shape
+        plan_input = [_store_row_to_item(r) for r in staged]
+        cat = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(cat, args.db_scope)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        if scope is not None:
+            print(f"Database scope: {', '.join(scope)}")
+        cats_by_code = {c["code"]: dict(c) for c in store.categories()}
+        plan = tr.build_import_plan(plan_input, cat, mapping, cats_by_code,
+                                    fields=selected_fields, db_slugs=scope)
+        target_label = args.target_label
+        if scope is not None:
+            scope_dbs = [d for d in cat["databases"]
+                         if (d.get("slug") or "") in set(scope)]
+            scope_labels = {(d.get("label") or "") for d in scope_dbs}
+            scope_slugs = {d.get("slug") or "" for d in scope_dbs}
+            if target_label:
+                existing_target = next(
+                    (d for d in cat["databases"]
+                     if target_label in (d.get("label"), d.get("slug"))), None)
+                if existing_target and existing_target.get("slug") not in set(scope):
+                    print(f"ERROR: target database {target_label!r} is outside --db-scope")
+                    return 2
+            elif plan.get("entries") and any(e["status"] == "new" for e in plan["entries"]):
+                if scope_labels:
+                    target_label = scope_dbs[0].get("label")
+                    print(f"Defaulting target database to selected database: {target_label}")
+        c = plan["counts"]
+        print(f"Plan: {c['matched']} matched, {c['new']} new, "
+              f"{c['conflicts']} field conflicts, {c['duplicate_copos']} CoPOS duplicates")
+        if args.verbose or not args.apply:
+            for e in plan["entries"]:
+                local = e.get("local") or {}
+                label = e["status"]
+                extra = ""
+                if e["status"] == "matched":
+                    extra = f" [{local.get('db', '')} {local.get('upc', '')}]"
+                    if e["fill"]:
+                        extra += " fill=" + ",".join(sorted(e["fill"].keys()))
+                    if e["conflicts"]:
+                        extra += " conflicts=" + ",".join(
+                            f"{x['field']}({x['ours']}!={x['copos']})" for x in e["conflicts"])
+                print(f"  {e['item_code']:<16} {label:<9} {e['copos'].get('description', '')[:40]}{extra}")
+        if args.json:
+            _print_json(plan)
+        if args.apply:
+            res = tr.apply_import_plan(
+                plan, bdir, target_label=target_label, mapping=mapping,
+                overwrite=args.overwrite, overwrite_qty=args.overwrite_qty,
+                apply_new=not args.no_new, store=store)
+            print(f"Applied: {res['added']} added, {res['updated']} updated, "
+                  f"{res['skipped']} skipped, {res['conflicts']} conflicts, "
+                  f"{res['duplicates_copos']} CoPOS duplicates")
+            print(f"Fields applied: {tr.field_selection_label(res.get('fields'))}")
+            print(f"Backup: {res['backup_dir']}")
+            print(f"Target database: {res['target_db']}")
+            if args.json:
+                _print_json(res)
+        mapping.save()
+    finally:
+        store.close()
+    return 0
+
+
+def _store_row_to_item(row) -> dict:
+    d = dict(row)
+    for k in ("raw_json",):
+        d.setdefault(k, "")
+    if d.get("raw_json"):
+        try:
+            d["raw"] = json.loads(d["raw_json"])
+        except ValueError:
+            pass
+    # ensure numeric/bool fields sensible
+    return d
+
+
+def cmd_import_file(args) -> int:
+    """Import arbitrary non-item CoPOS files into the staging store."""
+    store = _store(args)
+    try:
+        for path in args.files:
+            kind = args.kind or fmt.detect_kind(path)
+            print(f"{os.path.basename(path)} -> {kind}")
+            if kind == "tlog":
+                res = tr.import_tlog_file(path, store)
+                s = res["summary"]
+                print(f"  transactions={res['parsed_transactions']} headers={res['headers']} lines={res['lines']}")
+                print(f"  sales={s['sales_count']} returns={s['return_count']} "
+                      f"net={s['sales_total'] - s['returns_total']:.2f} tax={s['sales_tax']:.2f}")
+                for t in s["top_items"][:5]:
+                    print(f"    top {t['item_code'] or t['canonical_key']}: qty={t['net_qty']} sales={t['net_sales']}")
+                if s["unmatched_codes"]:
+                    print(f"    unmatched codes: {len(s['unmatched_codes'])}")
+            elif kind == "counts":
+                res = tr.import_counts_file(path, store)
+                print(f"  rows={res['rows']} month={res['count_month'] or '(none)'}")
+            else:
+                res = tr.import_any_file(path, kind, store)
+            if res.get("error"):
+                print(f"  ERROR: {res['error']}")
+            elif args.json:
+                _print_json(res)
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_counts(args) -> int:
+    bdir = _barcode_dir(args)
+    store = _store(args)
+    try:
+        cat = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        pricing = tr.MappingConfig(args.mapping or tr.default_mapping_path())
+        comp = tr.compare_counts(store, cat, pricing, count_month=args.month, db_slugs=scope)
+        t = comp["totals"]
+        print(f"Count month: {comp['count_month'] or '(none)'}  matched={t['matched']} "
+              f"unknown={t['unknown']} variances={t['variance_rows']}  "
+              f"local units={t['local_qty']:.0f} CoPOS units={t['copos_qty']:.0f}")
+        for e in comp["entries"]:
+            if e["status"] == "unknown":
+                print(f"  {e['item_code']:<16} UNKNOWN CoPOS qty={e['copos_qty']:g} {e['description'][:40]}")
+            elif e["status"] == "variance":
+                print(f"  {e['item_code']:<16} {e['local']['db']:<20} local={e['local_qty']:g} "
+                      f"copos={e['copos_qty']:g} delta={e['delta']:+g} {e['description'][:30]}")
+        if args.json:
+            _print_json(comp)
+        if args.apply:
+            res = tr.apply_counts(comp, bdir, store)
+            print(f"Applied quantities: {res['updated']} rows updated; backup {res['backup_dir']}")
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_backups(args) -> int:
+    bdir = _barcode_dir(args)
+    ledger = bk.BackupLedger(bdir)
+    action = getattr(args, "backup_action", None) or "list"
+    try:
+        if action == "list":
+            records = ledger.records(include_pruned=bool(getattr(args, "all", False)))
+            if getattr(args, "json", False):
+                _print_json(records)
+                return 0
+            print(f"Backups root: {ledger.root}")
+            if not records:
+                print("No CoPOS import backups recorded yet.")
+                return 0
+            for rec in records:
+                print(ledger.format_row(rec))
+                for f in rec.get("files") or []:
+                    state = "existed" if f.get("existed") else "created by import"
+                    print(f"    {f.get('name')}  [{state}]  {f.get('original')}")
+            return 0
+        if action == "restore":
+            if not getattr(args, "backup_id", None):
+                print("ERROR: backups restore requires a backup id (see `backups list`).")
+                return 2
+            res = ledger.restore(args.backup_id)
+            print(f"Restored backup {res['restore_of']}")
+            for p in res.get("restored", []):
+                print(f"  restored {p}")
+            for p in res.get("removed", []):
+                print(f"  removed  {p} (created by import)")
+            print(f"Safety snapshot saved: {res.get('safety_backup_id')} ({res.get('safety_backup_dir')})")
+            if getattr(args, "json", False):
+                _print_json(res)
+            return 0
+        if action == "delete":
+            if not getattr(args, "backup_id", None):
+                print("ERROR: backups delete requires a backup id.")
+                return 2
+            res = ledger.delete(args.backup_id)
+            print(f"Deleted backup {res['id']} ({res.get('deleted_backup_dir', '')})")
+            return 0
+        if action == "prune":
+            pruned = ledger.prune(keep=getattr(args, "keep", bk.KEEP_DEFAULT) or bk.KEEP_DEFAULT)
+            print(f"Pruned {len(pruned)} old backup(s); kept {args.keep} newest per target")
+            for bid in pruned:
+                print(f"  pruned {bid}")
+            return 0
+        print(f"ERROR: unknown backups action {action!r}")
+        return 2
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+
+
+def cmd_report(args) -> int:
+    store = _store(args)
+    try:
+        s = store.sales_summary()
+        print(f"Sales: {s['sales_count']}  Returns: {s['return_count']}  "
+              f"Net: {s['sales_total'] - s['returns_total']:.2f}  Tax: {s['sales_tax']:.2f}  "
+              f"Gross profit: {s['gross_profit']:.2f}")
+        print("Top items (net qty):")
+        for t in s["top_items"]:
+            print(f"  {t['item_code'] or t['canonical_key']:<16} qty={t['net_qty']:g} "
+                  f"sales={t['net_sales']:.2f}")
+        if s["unmatched_codes"]:
+            print(f"Unmatched codes: {', '.join(s['unmatched_codes'][:20])}")
+        if args.json:
+            _print_json(s)
+    finally:
+        store.close()
+    return 0
+
+
+def cmd_mapping(args) -> int:
+    bdir = _barcode_dir(args)
+    mp = args.mapping or tr.default_mapping_path()
+    mapping = tr.MappingConfig(mp)
+    cat = tr.load_local_catalog(bdir)
+    added = mapping.ensure_categories(cat["categories"])
+    if added:
+        print(f"Added {len(added)} auto category mappings:")
+        for name in added:
+            e = mapping.category(name)
+            print(f"  {name:<28} -> {e['code']:<8} dept={e['department']} rw={e['random_weight']}")
+    if not args.dry_run:
+        mapping.save()
+        print(f"Saved mapping: {mapping.path}")
+    print(f"Categories mapped: {len(mapping.data['categories'])}")
+    return 0
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="copos-bridge", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--store", help="staging SQLite store path (default ./copos-bridge.db)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def common(sp):
+        sp.add_argument("--barcode-dir", "--database", dest="barcode_dir",
+                        help="SQLite database path (CoPOS sim items DB, barcode-inventory DB) or barcode-inventory databases/ folder (default: built ../copos-sim/copos-sim.db when present)")
+        sp.add_argument("--mapping", help="mapping JSON path (default ./copos-mapping.json)")
+        sp.add_argument("--json", action="store_true", help="also print machine-readable JSON")
+        sp.add_argument("--verbose", action="store_true")
+
+    sp = sub.add_parser("status", help="show local catalog and staging store status")
+    common(sp)
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("export", help="build CoPOS ITMCAT/ITEMS/IPTMP files from local databases")
+    common(sp)
+    sp.add_argument("--out", help="output directory (default ./copos-out)")
+    sp.add_argument("--prefix", default="001", help="### suffix for ITEMS###.TXT / IPTMP###.TXT")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only export these inventory database labels or slugs (default all)")
+    sp.set_defaults(func=cmd_export)
+
+    sp = sub.add_parser("classify", help="detect the CoPOS layout of one or more files")
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.set_defaults(func=cmd_classify)
+
+    sp = sub.add_parser(
+        "import-items",
+        help="import CoPOS item/template files and preview or apply the merge",
+        epilog=("Available fields / CoPOS headings:\n  "
+                + "\n  ".join(tr.import_field_help_lines())
+                + '\n\nExamples:\n'
+                  '  # only fill/compare prices using the CoPOS "Unit SRP" heading\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit SRP"\n'
+                  '  # apply prices only, overwriting existing prices, no new items\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --fields price --overwrite --no-new --apply\n'
+                  '  # headings can be comma-separated or repeated\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --headings "Description,Unit SRP"\n'),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.add_argument("--fields", "--headings", "--only", dest="fields", action="append",
+                    metavar="FIELD[,FIELD...]",
+                    help="only import these fields/CoPOS headings (comma-separated or repeated; "
+                         "'all' = everything, default)")
+    sp.add_argument("--apply", action="store_true", help="write changes to local databases (backed up)")
+    sp.add_argument("--target-label", default=None, help="database label for new items (default copos-import)")
+    sp.add_argument("--overwrite", action="store_true", help="replace differing existing fields")
+    sp.add_argument("--overwrite-qty", action="store_true", help="also apply CoPOS on-hand quantities")
+    sp.add_argument("--no-new", action="store_true", help="do not create new items")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only match/update these inventory database labels or slugs (default all; comma/repeat)")
+    sp.set_defaults(func=cmd_import_items)
+
+    sp = sub.add_parser("fields", help="list importable fields and CoPOS column headings")
+    sp.set_defaults(func=cmd_fields)
+
+    sp = sub.add_parser("import-tlog", help="import transaction log files (txMMDDYY.TXT)")
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.add_argument("--kind", default="tlog")
+    sp.set_defaults(func=cmd_import_file, _forced_kind="tlog")
+
+    sp = sub.add_parser("import-counts", help="import inventory count export (INYYYYMM.TXT) and compare")
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.add_argument("--month", help="count month YYYY-MM to compare (default latest import)")
+    sp.add_argument("--apply", action="store_true", help="set matched local quantities to counted values")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only compare/apply these inventory database labels or slugs (default all)")
+    sp.set_defaults(func=lambda a: _import_counts_dispatch(a, p))
+
+    sp = sub.add_parser("import-file", help="import any CoPOS file (categories/pricing/sale/movement/counts/TLOG)")
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.add_argument("--kind", help="force kind: items|categories|pricing|sale_file|movement|tlog|counts|location")
+    sp.set_defaults(func=cmd_import_file)
+
+    sp = sub.add_parser("counts", help="compare imported counts with local quantities")
+    common(sp)
+    sp.add_argument("--month", help="count month YYYY-MM")
+    sp.add_argument("--apply", action="store_true", help="update local quantities to counted values")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only compare/apply these inventory database labels or slugs (default all)")
+    sp.set_defaults(func=cmd_counts)
+
+    sp = sub.add_parser("report", help="sales/TLOG summary from the staging store")
+    common(sp)
+    sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("backups", help="list/restore/delete/prune reversible CoPOS import backups")
+    common(sp)
+    sp.add_argument("backup_action", nargs="?", default="list",
+                    choices=["list", "restore", "delete", "prune"])
+    sp.add_argument("backup_id", nargs="?")
+    sp.add_argument("--keep", type=int, default=bk.KEEP_DEFAULT,
+                    help="newest snapshots to keep per target when pruning (default 20)")
+    sp.add_argument("--all", action="store_true", help="include pruned/deleted ledger rows")
+    sp.set_defaults(func=cmd_backups)
+
+    sp = sub.add_parser("mapping", help="show/extend category mappings for all local categories")
+    common(sp)
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_mapping)
+
+    args = p.parse_args(argv)
+    if args.command == "import-tlog":
+        args.kind = "tlog"
+    return args.func(args) or 0
+
+
+def _import_counts_dispatch(args, parser) -> int:
+    # import counts files then compare/apply
+    bdir = _barcode_dir(args)
+    store = _store(args)
+    try:
+        for path in args.files:
+            res = tr.import_counts_file(path, store)
+            print(f"{os.path.basename(path)}: rows={res['rows']} month={res['count_month'] or '(none)'}")
+        cat = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        comp = tr.compare_counts(store, cat, count_month=args.month, db_slugs=scope)
+        t = comp["totals"]
+        print(f"Count month: {comp['count_month'] or '(none)'}  matched={t['matched']} "
+              f"unknown={t['unknown']} variances={t['variance_rows']}  "
+              f"local units={t['local_qty']:.0f} CoPOS units={t['copos_qty']:.0f}")
+        for e in comp["entries"]:
+            if e["status"] == "unknown":
+                print(f"  {e['item_code']:<16} UNKNOWN CoPOS qty={e['copos_qty']:g}")
+            elif e["status"] == "variance":
+                print(f"  {e['item_code']:<16} {e['local']['db']:<20} local={e['local_qty']:g} "
+                      f"copos={e['copos_qty']:g} delta={e['delta']:+g}")
+        if args.apply:
+            res = tr.apply_counts(comp, bdir, store)
+            print(f"Applied quantities: {res['updated']} rows updated; backup {res['backup_dir']}")
+        if args.json:
+            _print_json(comp)
+    finally:
+        store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

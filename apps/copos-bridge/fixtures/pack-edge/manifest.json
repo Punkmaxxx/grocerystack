@@ -1,0 +1,43 @@
+{
+  "pack": "pack-edge",
+  "synthetic": true,
+  "description": "Dirty/edge synthetic pack: PLU .1001, UPC pack suffix -2, invalid check digit 012000161002, blank QOH/cost, leading apostrophe description, Y1/Y2/Y3 taxable flags.",
+  "files": [
+    {
+      "file": "IN202701.TXT",
+      "bytes": 230,
+      "sha256": "8af943fc2f37a063ed885d568aebf781b2c6cde0f7f34a67b00c393d434b0dbe"
+    },
+    {
+      "file": "IPTMP002.TXT",
+      "bytes": 298,
+      "sha256": "a5c33d2043fdce809ccc7e621f5f0cc9010d8d21d15c1c9fc681373183bb4d91"
+    },
+    {
+      "file": "ITEMS001.TXT",
+      "bytes": 2056,
+      "sha256": "fa36fbffc2b4a31da18363c53a16ec0cae3a38c5ead0ad03c02939373371f569"
+    },
+    {
+      "file": "ITMCAT.TXT",
+      "bytes": 274,
+      "sha256": "d0f876a6305300034d1799fcab8ef19791e1d86d4bcf1fc3f43d0fda900cc530"
+    }
+  ],
+  "expected": {
+    "ITMCAT.TXT": "categories",
+    "ITEMS001.TXT": "items",
+    "IN202701.TXT": "counts",
+    "IPTMP002.TXT": "pricing"
+  },
+  "edge_cases": [
+    "plu .1001",
+    "pack suffix -2",
+    "invalid check digit",
+    "blank qty_on_hand",
+    "blank unit_cost",
+    "leading apostrophe description",
+    "dirty taxable flags Y1/Y2/Y3"
+  ],
+  "contains_personal_data": false
+}

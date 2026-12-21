@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+*.TXT
+*.txt
+*.xlsx
+*.xls
+*.xlsm
+!README.md
+!HANDOFF.md
+!test_*.py
+.DS_Store

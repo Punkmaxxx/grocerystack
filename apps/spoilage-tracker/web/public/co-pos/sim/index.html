@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0000A8">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>CoPOS Simulator — store.example.invalid/co-pos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="copos-sim-body">
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card hidden">
+      <div class="login-brand">[4.4] &nbsp; >>> CoPOS - Sign In <<<</div>
+      <h1 id="loginTitle">CoPOS Simulator</h1>
+      <p id="loginSub" class="sub">Clean-room CoPOS simulator · shared Spoilage Tracker login</p>
+      <p class="nav-links"><a href="/co-pos/">← CoPOS area</a> · <a href="/spoilage/">Spoilage Tracker</a> · <a href="/inventory/">Barcode Inventory</a></p>
+      <label for="loginUsername">User ID</label>
+      <input id="loginUsername" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username" required>
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Password" required>
+      <div id="loginError" class="error" role="alert"></div>
+      <button type="submit" class="term-btn primary wide">Sign in</button>
+    </form>
+    <form id="changePwForm" class="login-card hidden">
+      <div class="login-brand">[4.4] &nbsp; >>> Password Change Required <<<</div>
+      <h1>Set your password</h1>
+      <p id="changePwSub" class="sub">Temporary password accepted. Choose your own password to continue.</p>
+      <label for="newPassword">New password</label>
+      <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required>
+      <label for="newPasswordConfirm">Confirm new password</label>
+      <input id="newPasswordConfirm" type="password" autocomplete="new-password" minlength="6" required>
+      <div id="changePwError" class="error" role="alert"></div>
+      <button type="submit" class="term-btn primary wide">Save password &amp; continue</button>
+    </form>
+  </div>
+
+  <div id="appView" class="app hidden">
+    <header class="term-header">
+      <div class="term-topline">
+        <span id="screenId" class="term-id">[4.4]</span>
+        <span id="screenTitle" class="term-title">&gt;&gt;&gt; CoPOS - Main Menu &lt;&lt;&lt;</span>
+        <span class="term-meta"><span id="clock"></span> · Station: 104</span>
+      </div>
+      <div class="source-bar">
+        <span class="source-label">SOURCE:</span>
+        <button id="srcCopos" class="src-btn active" type="button">CoPOS database</button>
+        <button id="srcApp" class="src-btn" type="button">App database (READ-ONLY)</button>
+        <span id="sourceMeta" class="source-meta"></span>
+        <span class="term-links">
+          <a href="/co-pos/">CoPOS area</a> · <a href="/co-pos/bridge/">Bridge →</a>
+          <span id="userBadge" class="user-badge"></span>
+          <button id="logoutBtn" class="link-btn" type="button">Log out</button>
+        </span>
+      </div>
+    </header>
+    <div id="readonlyBar" class="readonly-bar hidden">App database mode — READ-ONLY (derived CoPOS view of Barcode Inventory). Switch SOURCE to CoPOS database to edit, ring sales, count or import.</div>
+    <main id="screen" class="screen"></main>
+    <div id="promptLine" class="prompt-line">
+      <label id="promptLabel" for="promptInput">Job =&gt;:</label>
+      <input id="promptInput" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Enter option e.g. 4.1">
+    </div>
+    <div class="choice-bar">
+      <span class="you-can">You Can:</span>
+      <div id="choiceBar" class="choice-buttons"></div>
+      <span id="statusLine" class="status-line"></span>
+    </div>
+    <div id="modalRoot"></div>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

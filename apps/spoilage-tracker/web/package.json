@@ -1,0 +1,17 @@
+{
+  "name": "spoilage-tracker-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Cloudflare Worker web UI + API + D1 database for Spoilage Tracker",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test tests/*.test.mjs",
+    "db:init": "wrangler d1 execute spoilage-tracker-db --remote --file migrations/0001_init.sql",
+    "db:seed": "wrangler d1 execute spoilage-tracker-db --remote --file seed.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.175.0"
+  }
+}

@@ -1,0 +1,1 @@
+SKU	Brand	Item Description	Pack	Size	UPC	Department	CoPOS Category	Vendor's Category	Unit Cost	MSRP

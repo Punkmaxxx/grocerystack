@@ -1,0 +1,4 @@
+Item Code	Quantity	Break Pack	Description	Brand	Location	Department	Category
+012000161001	20		Cola 12 Pack Cans 12 oz	KO	1a.1	1	BEV
+400123456003	12		Late July Sea Salt Tortilla Chips 8 oz	LATEJ	2b.1	1	CHIP
+.1001	30		Organic Rolled Oats			1	PROD

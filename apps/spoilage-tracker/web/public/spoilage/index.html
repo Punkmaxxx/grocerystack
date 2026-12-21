@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Spoilage Tracker">
+  <title>Spoilage Tracker</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="/workflow.css">
+  <link rel="stylesheet" href="/price-batches.css">
+  <link rel="stylesheet" href="/category-changes.css">
+  <link rel="stylesheet" href="/camera-scan.css">
+</head>
+<body class="spoilage-app">
+
+  <!-- Login view -->
+  <div id="loginView" class="login-wrap hidden">
+    <form id="loginForm" class="login-card card">
+      <h1>Spoilage Tracker</h1>
+      <p class="sub">Expiration-date &amp; incoming-stock log</p>
+      <p class="nav-links"><a href="/">Home</a> · <a href="/inventory/">Barcode Inventory →</a> · <a href="/co-pos/">CoPOS area →</a></p>
+      <label for="loginUsername">Username</label>
+      <input id="loginUsername" type="text" autocomplete="username"
+             autocapitalize="none" spellcheck="false" placeholder="Username (e.g. Zack)" required>
+      <label for="loginPassword">Password</label>
+      <input id="loginPassword" type="password" autocomplete="current-password"
+             placeholder="Password" required>
+      <div id="loginError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Sign in</button>
+    </form>
+    <form id="changePwForm" class="login-card card hidden">
+      <h1>Set your password</h1>
+      <p id="changePwSub" class="sub">Temporary password accepted. Choose your own password to continue.</p>
+      <label for="newPassword">New password</label>
+      <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required>
+      <label for="newPasswordConfirm">Confirm new password</label>
+      <input id="newPasswordConfirm" type="password" autocomplete="new-password" minlength="6" required>
+      <div id="changePwError" class="error" role="alert"></div>
+      <button type="submit" class="btn primary wide">Save password &amp; continue</button>
+    </form>
+  </div>
+
+  <!-- App view -->
+  <div id="appView" class="app hidden">
+    <div id="offlineBanner" class="offline-banner hidden">Offline — using this device's local backup copy. Changes are saved locally and will sync when the connection returns.</div>
+    <header class="header">
+      <div>
+        <div class="app-nav"><a href="/">← Home</a><a href="/inventory/">Barcode Inventory →</a><a href="/co-pos/">CoPOS area →</a></div>
+        <h1>Spoilage Tracker</h1>
+        <p class="sub">Expiration-date &amp; incoming-stock log</p>
+      </div>
+      <div class="header-right">
+        <div id="stats" class="stats">Loading…</div>
+        <div class="user-chip">
+          <span id="userBadge" class="user-badge"></span>
+          <button id="changePwBtn" class="link-btn" type="button">Change password</button>
+        </div>
+        <button id="logoutBtn" class="link-btn" type="button">Log out</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <label for="sourceFilter">Reference database:</label>
+        <select id="sourceFilter" aria-label="Reference database"></select>
+      </div>
+      <div class="toolbar-actions">
+        <button id="editBtn" class="btn" type="button" disabled>Edit entry…</button>
+        <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
+        <button id="throwBtn" class="btn" type="button" disabled>Thrown away…</button>
+        <button id="undoBtn" class="btn undo-btn" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
+        <button id="reportBtn" class="btn" type="button">Expiring report…</button>
+        <button id="sendEmailBtn" class="btn" type="button">Send email</button>
+        <button id="recipientsBtn" class="btn" type="button">Report recipients…</button>
+        <button id="refreshBtn" class="btn" type="button">↻ Refresh</button>
+        <div class="export-group">
+          <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
+          <button id="exportJsonBtn" class="btn" type="button">Export JSON</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="rule"></div>
+
+    <div class="scan-row">
+      <span class="mode-toggle" role="group" aria-label="Check-in mode">
+        <span class="hint">Mode:</span>
+        <button id="modeDeliveryBtn" class="btn mode-btn active" type="button">Delivery check-in</button>
+        <button id="modeInventoryBtn" class="btn mode-btn" type="button">Inventory check</button>
+      </span>
+      <label for="scanInput">Scan or enter UPC/EAN:</label>
+      <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
+             autocapitalize="off" spellcheck="false" placeholder="Scan barcode or type digits + Enter">
+      <button id="scanBtn" class="btn primary" type="button">Enter</button>
+      <button id="cameraScanBtn" class="btn primary camera-scan-btn" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+        Scan with camera
+      </button>
+      <span id="scanModeHint" class="hint">Delivery: date + units (adds to stock)</span>
+    </div>
+
+    <div class="search-row">
+      <label for="searchInput">Search:</label>
+      <input id="searchInput" type="search" autocomplete="off"
+             placeholder="product, brand, UPC, category, source">
+    </div>
+    <div class="mobile-sort-row" id="mobileSortRow">
+      <label for="mobileSortSelect">Sort</label>
+      <select id="mobileSortSelect" aria-label="Sort entries"></select>
+      <button id="mobileSortDirBtn" class="btn" type="button" aria-label="Toggle sort direction">↑</button>
+    </div>
+    <div id="notice" class="notice" aria-live="polite"></div>
+    <div id="redFlagBanner" class="red-flag-banner hidden"></div>
+    <details id="activityPanel" class="activity-panel">
+      <summary>Recent activity / changes by user</summary>
+      <div id="activityList" class="activity-list">Loading…</div>
+    </details>
+
+    <div class="table-wrap card">
+      <table id="entriesTable">
+        <thead><tr id="headRow"></tr></thead>
+        <tbody id="entriesBody"></tbody>
+      </table>
+      <div id="emptyState" class="empty hidden">
+        No expiration entries match. Scan a product to log its expiration date and stock.
+      </div>
+    </div>
+  </div>
+
+  <!-- Log / edit expiration modal -->
+  <div id="entryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="entryModalTitle">
+    <div class="modal-card card">
+      <h2 id="entryModalTitle">Log expiration</h2>
+      <div id="entryProduct" class="product-line"></div>
+      <div id="entryUpc" class="upc mono"></div>
+      <div class="rule"></div>
+      <form id="entryForm" novalidate>
+        <div class="field-row">
+          <label for="entryDate">Expiration date</label>
+          <input id="entryDate" type="date" required>
+          <span class="field-hint">YYYY-MM-DD</span>
+        </div>
+        <div class="field-row">
+          <label for="entryQty">Stock / inventory</label>
+          <input id="entryQty" type="number" min="0" step="1" inputmode="numeric" required>
+          <span class="field-hint">units received</span>
+        </div>
+        <div class="field-row">
+          <label for="entryLocation">Location</label>
+          <select id="entryLocation">
+            <option value="backstock">Backstock</option>
+            <option value="shelf">Shelf</option>
+          </select>
+          <span class="field-hint">where this stock is kept</span>
+        </div>
+        <div id="entryStockInfo" class="stock-info"></div>
+        <div id="entryError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button type="button" id="entryCancelBtn" class="btn">Cancel</button>
+          <button type="submit" id="entrySaveBtn" class="btn primary">Save entry</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Mark thrown away modal -->
+  <div id="throwModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="throwTitle">
+    <div class="modal-card card throw-card">
+      <h2 id="throwTitle">Mark thrown away</h2>
+      <div id="throwEntryInfo" class="product-line"></div>
+      <div class="rule"></div>
+      <label for="throwInput">How many units were thrown away?</label>
+      <input id="throwInput" type="number" min="0" step="1" inputmode="numeric">
+      <p id="throwHint" class="hint"></p>
+      <div id="throwError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="throwCancelBtn" class="btn" type="button">Cancel</button>
+        <button id="throwSaveBtn" class="btn primary" type="button">Confirm thrown away</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Expiring report modal -->
+  <div id="reportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+    <div class="modal-card card report-card">
+      <h2 id="reportTitle">Expiring report</h2>
+      <div id="reportSubtitle" class="sub"></div>
+      <div class="rule"></div>
+      <div id="reportFlags" class="report-flags hidden"></div>
+      <pre id="reportText" class="report-text"></pre>
+      <div class="modal-buttons">
+        <button id="reportCopyBtn" class="btn" type="button">Copy text</button>
+        <button id="reportCloseBtn" class="btn primary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change password modal -->
+  <div id="passwordModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="passwordTitle">
+    <div class="modal-card card password-card">
+      <h2 id="passwordTitle">Change password</h2>
+      <p id="passwordWho" class="hint"></p>
+      <label for="pmNewPassword">New password</label>
+      <input id="pmNewPassword" type="password" autocomplete="new-password" minlength="6">
+      <label for="pmConfirmPassword">Confirm new password</label>
+      <input id="pmConfirmPassword" type="password" autocomplete="new-password" minlength="6">
+      <div id="pmError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="pmCancel" type="button" class="btn">Close</button>
+        <button id="pmSave" type="button" class="btn primary">Save password</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Inventory check modal (location -> total -> date/unit lots loop) -->
+  <div id="checkModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="checkTitle">
+    <div class="modal-card card check-card">
+      <h2 id="checkTitle">Inventory check</h2>
+      <div id="checkProduct" class="product-line"></div>
+      <div id="checkUpc" class="upc mono"></div>
+      <div id="checkStockInfo" class="hint"></div>
+      <div class="rule"></div>
+      <div id="checkStepLocation" class="check-step">
+        <p class="check-question">Is this shelf stock or backstock?</p>
+        <div class="check-choice">
+          <button id="checkShelfBtn" class="btn primary" type="button">Shelf stock</button>
+          <button id="checkBackBtn" class="btn primary" type="button">Backstock</button>
+        </div>
+        <p class="hint">Shelf = out on the sales floor · Backstock = storage/back room.</p>
+      </div>
+      <div id="checkStepTotal" class="check-step hidden">
+        <label id="checkTotalLabel" for="checkTotalInput">How many total units did you count?</label>
+        <input id="checkTotalInput" type="number" min="0" step="1" inputmode="numeric">
+        <p class="hint">Enter the full physical count for this location (0 clears its stored lots).</p>
+        <div class="modal-buttons check-left">
+          <button id="checkTotalBackBtn" class="btn" type="button">Back</button>
+          <button id="checkTotalNextBtn" class="btn primary" type="button">Continue</button>
+        </div>
+      </div>
+      <div id="checkStepLots" class="check-step hidden">
+        <h3 id="checkLotsHeading">Expiration date + unit count</h3>
+        <p id="checkProgress" class="check-progress"></p>
+        <div class="field-row">
+          <label for="checkDate">Expiration date</label>
+          <input id="checkDate" type="date">
+          <span class="field-hint">YYYY-MM-DD</span>
+        </div>
+        <div class="field-row">
+          <label for="checkQty">Unit count</label>
+          <input id="checkQty" type="number" min="1" step="1" inputmode="numeric">
+          <span class="field-hint">units at this date</span>
+        </div>
+        <div class="modal-buttons check-left">
+          <button id="checkRemoveBtn" class="btn" type="button" disabled>Remove last</button>
+          <button id="checkAddBtn" class="btn primary" type="button">Add lot</button>
+        </div>
+        <div id="checkLotsList" class="check-lots"></div>
+      </div>
+      <div id="checkError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="checkCancelBtn" class="btn" type="button">Cancel check</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin report recipients modal -->
+  <div id="recipientsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recipientsTitle">
+    <div class="modal-card card recipients-card">
+      <h2 id="recipientsTitle">Report email recipients</h2>
+      <p class="hint">Running list for the daily coming-week spoilage report sent from the cloud app. One address per line or comma-separated. Only admins can edit. When the saved list is empty, the Worker uses the configured fallback recipients.</p>
+      <p id="recipientsSource" class="hint"></p>
+      <textarea id="recipientsList" rows="9" spellcheck="false" placeholder="name@example.com"></textarea>
+      <div id="recipientsError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="recipientsCancelBtn" class="btn" type="button">Cancel</button>
+        <button id="recipientsSaveBtn" class="btn primary" type="button">Save list</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Undo recent edits modal -->
+  <div id="undoModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="undoTitle">
+    <div class="modal-card card undo-card">
+      <h2 id="undoTitle">Undo recent changes</h2>
+      <p id="undoWho" class="hint"></p>
+      <div id="undoList" class="undo-list"></div>
+      <div id="undoEmpty" class="empty hidden"></div>
+      <div id="undoError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="undoCancelBtn" class="btn" type="button">Close</button>
+        <button id="undoApplyBtn" class="btn primary" type="button" disabled>Undo selected change</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Changed-elsewhere conflict modal -->
+  <div id="conflictModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="conflictTitle">
+    <div class="modal-card card conflict-card">
+      <h2 id="conflictTitle">Changed on another device</h2>
+      <p id="conflictMessage" class="conflict-message"></p>
+      <div id="conflictMeta" class="hint"></div>
+      <div id="conflictFields" class="conflict-fields"></div>
+      <div id="conflictError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="conflictKeepBtn" type="button" class="btn">Keep existing data</button>
+        <button id="conflictForceBtn" type="button" class="btn primary">Force this add/edit</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/outbox.js"></script>
+  <script src="/camera-scan.js"></script>
+  <script src="app.js"></script>
+  <script src="/workflow.js"></script>
+  <script src="/price-batches.js"></script>
+  <script src="/category-changes.js"></script>
+</body>
+</html>

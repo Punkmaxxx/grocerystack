@@ -1,0 +1,2326 @@
+"""Offline unit + GUI tests for copos-bridge.
+
+Run from copos-bridge/:  python3 -m unittest test_copos_bridge -v
+(GUI smoke test needs a display; use xvfb-run on a headless machine.)
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import backups as bk
+import copos_formats as fmt
+import normalize as nz
+import translator as tr
+from store import BridgeStore
+
+CLI = os.path.join(HERE, "copos_bridge_cli.py")
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as fh:
+        return fh.read()
+
+
+# ---------------------------------------------------------------------------
+# Fixture helpers
+# ---------------------------------------------------------------------------
+def invalid_gtin(prefix: str) -> str:
+    body = "".join(c for c in prefix if c.isdigit())[:11].ljust(11, "0")
+    good = nz.gtin_check_digit(body)
+    return body + str((int(good) + 1) % 10)
+
+
+def make_products_db(path: str, rows: list[dict]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(tr.PRODUCT_SCHEMA)
+    cols = ("upc", "title", "brand", "manufacturer", "description", "category", "size",
+            "lowest_price", "highest_price", "quantity_on_hand", "lookup_status",
+            "lookup_sources", "created_at", "updated_at")
+    for r in rows:
+        data = {"title": "", "brand": "", "manufacturer": "", "description": "",
+                "category": "", "size": "", "lowest_price": None, "highest_price": None,
+                "quantity_on_hand": 0, "lookup_status": "found", "lookup_sources": "test",
+                "created_at": "2026-12-15T10:00:00+00:00",
+                "updated_at": "2026-12-15T10:00:00+00:00"}
+        data.update(r)
+        conn.execute(
+            f"INSERT INTO products({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+            [data.get(c) for c in cols],
+        )
+    conn.commit()
+    conn.close()
+
+
+def copos_row(**over) -> dict:
+    row = {k: "" for k in fmt.ITEM_KEYS}
+    row.update({
+        "code": "", "description": "", "department": "1", "category_code": "",
+        "brand_code": "", "vendor_code": "UNFI", "unit_cost": "", "margin": "",
+        "unit_srp": "", "pack_size": "", "item_units": "EA", "food_item": "Y",
+        "random_weight": "N", "ebt_eligible": "Y", "discountable": "Y",
+        "taxable": "N", "shelf_tags": "Y", "receipt_desc": "", "qty_on_hand": "0",
+        "active": "Y", "date_added": "12/16/2026",
+    })
+    row.update(over)
+    return row
+
+
+A_CODE = nz.make_gtin("012000161")   # 012000161001 (valid UPC-A)
+B_CODE = nz.make_gtin("400123456")
+D_CODE = nz.make_gtin("012000162")
+G_CODE = nz.make_gtin("012000163")
+E_CODE = invalid_gtin("12345678901")
+
+
+def build_local_fixture(bdir: str) -> None:
+    make_products_db(os.path.join(bdir, "chips.db"), [
+        {"upc": A_CODE, "title": "Coca-Cola 12 Pack Cans 12 oz", "brand": "",
+         "category": "Beverages", "size": "12 oz", "lowest_price": 7.99,
+         "highest_price": 7.99, "quantity_on_hand": 24},
+        {"upc": B_CODE, "title": "Late July Sea Salt Tortilla Chips 8 oz", "brand": "Late July",
+         "category": "Chips & Crisps", "size": "8 oz", "lowest_price": None,
+         "highest_price": 5.29, "quantity_on_hand": 12},
+        {"upc": ".1001", "title": "Organic Rolled Oats", "brand": "",
+         "category": "Bulk Foods", "size": "1 lb", "lowest_price": None,
+         "highest_price": None, "quantity_on_hand": 30},
+        {"upc": D_CODE, "title": "Duplicate Chips", "brand": "Dup", "category": "Chips & Crisps",
+         "size": "5 oz", "lowest_price": 4.49, "highest_price": 4.49, "quantity_on_hand": 0},
+        {"upc": E_CODE, "title": "Weird Check Digit Item", "brand": "Odd",
+         "category": "General", "size": "", "lowest_price": 2.50, "highest_price": 2.50,
+         "quantity_on_hand": 1},
+        {"upc": "LOCAL-001", "title": "Store Salsa", "brand": "Store",
+         "category": "Deli", "size": "16 oz", "lowest_price": 5.99, "highest_price": 5.99,
+         "quantity_on_hand": 4},
+        {"upc": G_CODE, "title": "A Very Long Product Title That Goes Beyond Forty Characters For Sure",
+         "brand": "", "category": "General", "size": "", "lowest_price": None,
+         "highest_price": None, "quantity_on_hand": 0},
+    ])
+    make_products_db(os.path.join(bdir, "dairy.db"), [
+        {"upc": D_CODE, "title": "Duplicate Chips", "brand": "Dup", "category": "Chips & Crisps",
+         "size": "5 oz", "lowest_price": 4.49, "highest_price": 4.49, "quantity_on_hand": 5},
+    ])
+    # order.json: saved display order (Chips then Dairy)
+    with open(os.path.join(bdir, "order.json"), "w", encoding="utf-8") as fh:
+        json.dump(["Chips", "Dairy"], fh)
+
+
+def build_dirty_import_file(path: str) -> list[dict]:
+    """Dirty CoPOS item template exercising matching, conflicts and new items."""
+    N_CODE = nz.make_gtin("500000100")
+    rows = [
+        # 13-digit leading-zero variant of local A: matched via GTIN, price conflict, brand fill
+        copos_row(code="0" + A_CODE, description="Coca-Cola 12 Pack Cans 12 oz",
+                  category_code="", brand_code="KOCO", unit_srp="$8.49", unit_cost="$5.00",
+                  margin="40", pack_size="12 oz", qty_on_hand="5", active="y",
+                  taxable="n", date_added="12/16/2026"),
+        # exact B: title conflict, qty differs
+        copos_row(code=B_CODE, description="Late July Tortilla Chips (CoPOS)",
+                  category_code="", brand_code="LATEJ", unit_srp="5.29", unit_cost="2.20",
+                  margin="58", pack_size="8 oz", qty_on_hand="40", active="Y"),
+        # alt-code match for PLU .1001 (local C)
+        copos_row(code="999000111222", alt_code=".1001", description="Organic Rolled Oats",
+                  category_code="", brand_code="", unit_srp="1.49", unit_cost="0.62",
+                  pack_size="1 lb", qty_on_hand="30", active="Y"),
+        # new PLU .1002 in category GROC
+        copos_row(code=".1002", description="Local Honey 1lb Jar", category_code="GROC",
+                  brand_code="LOCALH", unit_srp="8.99", unit_cost="5.00", margin="44",
+                  pack_size="1 lb", qty_on_hand="4", active="Y"),
+        # duplicate new GTIN pair (12/13-digit variants) - one entry, one duplicate listed
+        copos_row(code=N_CODE, description="Duplicate New A", category_code="GROC",
+                  brand_code="DUP", unit_srp="3.99", unit_cost="2.00", qty_on_hand="2",
+                  active="Y", item_int="5002"),
+        copos_row(code="0" + N_CODE, description="Duplicate New B", category_code="GROC",
+                  brand_code="DUP", unit_srp="4.99", unit_cost="2.50", qty_on_hand="1",
+                  active="Y", item_int="5001"),
+        # new free-form code, negative QOH clamps to 0
+        copos_row(code="LOCAL-777", description="Deli Special", category_code="DELI",
+                  brand_code="STORE", unit_srp="6.50", unit_cost="4.00", qty_on_hand="-1",
+                  active="Y"),
+        # row with blank code is skipped by the parser
+        copos_row(code="", description="No Code Row", unit_srp="1.00"),
+    ]
+    rows = [r for r in rows if r["code"]]
+    fmt.write_table_file(path, fmt.ITEM_COLUMNS, rows, preamble=fmt.item_preamble())
+    return rows
+
+
+class NormalizeTests(unittest.TestCase):
+    def test_canonical_gtin_equivalences(self):
+        base = nz.make_gtin("012000161")
+        self.assertEqual(len(base), 12)
+        self.assertTrue(nz.gtin_valid(base))
+        self.assertEqual(nz.canonical_code(base), base.zfill(14))
+        self.assertEqual(nz.canonical_code("0" + base), base.zfill(14))
+        self.assertEqual(nz.canonical_code("00" + base), base.zfill(14))
+        self.assertEqual(nz.canonical_code(" " + base + " "), base.zfill(14))
+        self.assertEqual(nz.canonical_code(base + "-2"), nz.canonical_code(base))
+        self.assertTrue(nz.is_gtin_key(nz.canonical_code(base)))
+        # 8-digit EAN
+        ean8 = nz.make_gtin("1234567", length=8)
+        self.assertTrue(nz.gtin_valid(ean8))
+        self.assertEqual(nz.canonical_code(ean8), ean8.zfill(14))
+
+    def test_canonical_plu_and_freeform(self):
+        self.assertEqual(nz.canonical_code(".1001"), "PLU:1001")
+        self.assertEqual(nz.canonical_code("1001"), "PLU:1001")
+        self.assertEqual(nz.canonical_code("001001"), "PLU:1001")
+        self.assertEqual(nz.canonical_code("plu 1001"), "PLU:1001")
+        self.assertEqual(nz.canonical_code("local-001"), "RAW:LOCAL-001")
+        self.assertEqual(nz.canonical_code(""), "")
+        self.assertEqual(nz.display_upc("0005844977198-2"), "0005844977198")
+        self.assertEqual(nz.split_pack_suffix("0005844977198-2"), ("0005844977198", "2"))
+        self.assertEqual(nz.split_pack_suffix("012000161001"), ("012000161001", ""))
+
+    def test_gtin_validation(self):
+        good = nz.make_gtin("012000161")
+        self.assertTrue(nz.gtin_valid(good))
+        self.assertFalse(nz.gtin_valid("012000161999"))
+        self.assertFalse(nz.gtin_valid("12345"))
+        self.assertEqual(len(nz.make_gtin("123", length=13)), 13)
+        self.assertTrue(nz.gtin_valid(nz.make_gtin("123", length=13)))
+
+    def test_numbers_flags_dates(self):
+        self.assertEqual(nz.parse_number("$1,234.50"), 1234.5)
+        self.assertEqual(nz.parse_number("(2.50)"), -2.5)
+        self.assertEqual(nz.parse_number("33%"), 33.0)
+        self.assertIsNone(nz.parse_number(""))
+        self.assertIsNone(nz.parse_number("-"))
+        self.assertIsNone(nz.parse_number("N/A"))
+        self.assertEqual(nz.parse_yn("y"), True)
+        self.assertEqual(nz.parse_yn("Yes"), True)
+        self.assertEqual(nz.parse_yn("n"), False)
+        self.assertEqual(nz.parse_yn("", default=True), True)
+        self.assertEqual(nz.yn("true"), "Y")
+        self.assertEqual(nz.yn("false"), "N")
+        self.assertEqual(nz.yn("weird", "Y"), "Y")
+        self.assertEqual(nz.parse_date_iso("12/15/2026"), "2026-12-15")
+        self.assertEqual(nz.parse_date_iso("1/2/27"), "2027-01-02")
+        self.assertEqual(nz.parse_date_iso("2026-12-15T08:00:00+00:00"), "2026-12-15")
+        self.assertEqual(nz.parse_date_iso("12/15/2026 8:12 AM"), "2026-12-15")
+        self.assertEqual(nz.parse_date_iso("bad"), "")
+        self.assertEqual(nz.format_date_us("2026-12-15"), "12/15/2026")
+        self.assertEqual(nz.format_date_us(""), "")
+
+    def test_text_helpers(self):
+        self.assertEqual(nz.clean_text("  foo\t\tbar\nbaz\u00a0 "), "foo bar baz")
+        self.assertEqual(nz.brand_code("Late July"), "LATEJU")
+        self.assertEqual(nz.brand_code("Amy's"), "AMYS")
+        self.assertEqual(nz.brand_code(""), "")
+        self.assertEqual(len(nz.receipt_description("A very long product description " * 3)), 30)
+        self.assertEqual(nz.receipt_description("organic milk"), "ORGANIC MILK")
+        taken = set()
+        c1 = nz.category_code_for("Chips & Crisps", taken)
+        taken.add(c1)
+        c2 = nz.category_code_for("Chips and Crisps", taken)
+        self.assertNotEqual(c1, c2)
+        self.assertLessEqual(len(c2), 8)
+        self.assertTrue(nz.guess_random_weight("Bulk Foods"))
+        self.assertFalse(nz.guess_random_weight("Beverages"))
+        self.assertEqual(nz.clean_size("  12   oz "), "12 oz")
+        kws = nz.split_keywords("Chips & Crisps", "Late July", "Tortilla Chips", limit=4)
+        self.assertEqual(len(kws), 4)
+        self.assertNotIn("&", kws)
+
+
+class FormatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-fmt-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_item_file_roundtrip(self):
+        rows = [copos_row(code=A_CODE, description="Test", keyword1="k1", keyword2="k2",
+                          keyword7="k7", category_code="BEV")]
+        path = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(path, fmt.ITEM_COLUMNS, rows, preamble=fmt.item_preamble())
+        self.assertEqual(fmt.detect_kind(path), "items")
+        parsed = tr.parse_copos_items_file(path)
+        self.assertEqual(len(parsed), 1)
+        item = parsed[0]
+        self.assertEqual(item["item_code"], A_CODE)
+        self.assertEqual(item["canonical_key"], nz.canonical_code(A_CODE))
+        self.assertEqual(item["description"], "Test")
+        self.assertEqual(item["category_code"], "BEV")
+        self.assertEqual(item["active"], "Y")
+        raw = json.loads(item["raw_json"])
+        self.assertEqual(raw["keyword1"], "k1")
+        self.assertEqual(raw["keyword7"], "k7")
+        # keyword columns preserved in file header count
+        lines = _read(path).splitlines()
+        self.assertEqual(len(lines), 5)  # 3 preamble + header + 1 data row
+        self.assertEqual(len(lines[3].split("\t")), 74)
+        self.assertEqual(len(lines[4].split("\t")), 74)
+
+    def test_headerless_item_file_and_blank_code(self):
+        keys = [k for k, _ in fmt.ITEM_COLUMNS]
+        row = copos_row(code=B_CODE, description="Positional")
+        text = "\t".join(str(row[k]) for k in keys) + "\n" \
+               + "\t".join([""] * 74) + "\n"
+        path = os.path.join(self.tmp, "ITEMS002.TXT")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        parsed = tr.parse_copos_items_file(path)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["item_code"], B_CODE)
+
+    def test_category_pricing_sale_movement_counts(self):
+        cat = {"code": "CHIP", "description": "Chips & Snacks", "food_item": "Y",
+               "random_weight": "N", "margin": "33"}
+        text = fmt.write_table_text(fmt.CATEGORY_COLUMNS, [cat], preamble=fmt.category_preamble())
+        path = os.path.join(self.tmp, "ITMCAT.TXT")
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertEqual(fmt.detect_kind(path), "categories")
+        parsed = fmt.parse_category_text(text)
+        self.assertEqual(parsed[0]["code"], "CHIP")
+        self.assertEqual(parsed[0]["margin"], 33.0)
+
+        price = {"code": A_CODE, "description": "Cola", "unit_cost": "$4.50",
+                 "unit_srp": "$7.99", "qty_case": "12", "case_cost": "", "case_retail": ""}
+        text = fmt.write_table_text(fmt.PRICING_COLUMNS, [price], preamble=fmt.pricing_preamble())
+        path = os.path.join(self.tmp, "IPTMP001.TXT")
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertEqual(fmt.detect_kind(path), "pricing")
+        pp = fmt.parse_pricing_text(text)
+        self.assertEqual(pp[0]["unit_cost"], 4.5)
+        self.assertEqual(pp[0]["unit_srp"], 7.99)
+
+        sale = {"code": A_CODE, "vendor_sku": "SKU", "description": "Cola", "qty_case": "12",
+                "starts_on": "12/20/2026", "ends_on": "12/31/2026", "sale_cost": "4.00",
+                "sale_unit": "EA", "sale_price": "6.99"}
+        text = fmt.write_table_text(fmt.SALE_FILE_COLUMNS, [sale], preamble=fmt.sale_file_preamble())
+        path = os.path.join(self.tmp, "SAABC123.TXT")
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertEqual(fmt.detect_kind(path), "sale_file")
+        sp = fmt.parse_sale_file_text(text)
+        self.assertEqual(sp[0]["sale_price"], 6.99)
+        self.assertEqual(sp[0]["starts_on"], "12/20/2026")
+
+        mov = {"code": A_CODE, "description": "Cola", "department": "1", "category": "BEV",
+               "brand": "KO", "vendor": "UNFI", "cost": "4.50", "srp": "7.99", "cogs": "9.00",
+               "gross_profit": "6.98", "achieved_margin": "43.7", "applied_margin": "43.7",
+               "date_added": "12/15/2026", "date_last_sold": "12/19/2026",
+               "sold_6mo": "2", "sold_3mo": "2", "sold_30d": "2", "inactive": ""}
+        text = fmt.write_table_text(fmt.MOVEMENT_COLUMNS, [mov])
+        path = os.path.join(self.tmp, "MOVEMENT.TXT")
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertEqual(fmt.detect_kind(path), "movement")
+        mv = fmt.parse_movement_text(text)
+        self.assertEqual(mv[0]["sold_6mo"], 2.0)
+        self.assertEqual(mv[0]["code"], A_CODE)
+
+        counts = [{"code": A_CODE, "quantity": "20", "break_pack": "", "description": "Cola",
+                   "brand": "KO", "location": "1a.1", "department": "1", "category": "BEV"}]
+        text = fmt.write_table_text(fmt.COUNT_COLUMNS, counts)
+        path = os.path.join(self.tmp, "IN202612.TXT")
+        with open(path, "w") as fh:
+            fh.write(text)
+        self.assertEqual(fmt.detect_kind(path), "counts")
+        cp = fmt.parse_counts_text(text)
+        self.assertEqual(cp[0]["code"], A_CODE)
+        self.assertEqual(cp[0]["quantity"], 20.0)
+        # CoSAT worksheet positional fallback
+        ws = "Item Code\tQuantity\tBreak Pack\tDescription\tBrand\tLocation\n" \
+             f"{A_CODE}\t7\t\tCola\tKO\t1a.1\n"
+        cp = fmt.parse_counts_text(ws)
+        self.assertEqual(cp[0]["quantity"], 7.0)
+        self.assertEqual(cp[0]["location"], "1a.1")
+
+        loc = "Location Code\tDescription\tLinear Feet\n1a.1\tAisle 1 Top\t2\n"
+        lp = fmt.parse_locations_text(loc)
+        self.assertEqual(lp[0]["linear_feet"], 2.0)
+
+        catalog = fmt.write_table_text(fmt.CATALOG_COLUMNS, [{
+            "sku": "1275098", "brand": "NATPTH", "description": "GRANOLA", "pack": "6",
+            "size": "11.5 OZ", "upc": "0005844977198-2", "department": "", "copos_category": "28",
+            "vendor_category": "28", "unit_cost": "2.808", "msrp": "5.59"}])
+        cpath = os.path.join(self.tmp, "catalog.txt")
+        with open(cpath, "w", encoding="utf-8") as fh:
+            fh.write(catalog)
+        self.assertEqual(fmt.detect_kind(cpath), "catalog")
+        cat_rows = fmt.parse_catalog_text(catalog)
+        self.assertEqual(cat_rows[0]["upc"], "0005844977198-2")
+        self.assertEqual(nz.split_pack_suffix(cat_rows[0]["upc"])[1], "2")
+
+    def test_tlog_write_and_parse(self):
+        hdr = {"txn_type": "S", "record_type": "H", "sale_date": "12/19/2026", "sale_no": "3",
+               "gross_sale": "10.00", "total_sale": "10.00", "sales_tax_total": "0.00",
+               "net_sale": "10.00", "cash_paid_in": "10.00", "cashier": "BR",
+               "register_no": "1", "items_in_sale": "1", "sale_time": "8:12 AM"}
+        line = {"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026", "sale_no": "3",
+                "item_code": A_CODE, "price_used": "7.99", "qty_sold": "1", "extension": "7.99",
+                "department": "1", "category_code": "BEV"}
+        rh = {"txn_type": "R", "record_type": "H", "return_date": "12/19/2026", "return_no": "1",
+              "gross_return": "4.99", "total_return": "4.99", "net_return": "4.99",
+              "register_no": "1", "cashier": "BR", "returned_items": "1",
+              "return_method_code": "1"}
+        rl = {"txn_type": "R", "record_type": "L", "return_date": "12/19/2026", "return_no": "1",
+              "item_code": B_CODE, "qty_returned": "1", "price_used": "5.29", "extension": "5.29"}
+        txns = [{"txn_type": "S", "header": hdr, "lines": [line]},
+                {"txn_type": "R", "header": rh, "lines": [rl]}]
+        path = os.path.join(self.tmp, "tx121926.txt")
+        fmt.write_tlog_file(path, txns)
+        self.assertEqual(fmt.detect_kind(path), "tlog")
+        parsed = fmt.parse_tlog_file(path)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["header"]["sale_no"], "3")
+        self.assertEqual(parsed[0]["header"]["cash_paid_in"], "10.00")
+        self.assertEqual(parsed[0]["lines"][0]["item_code"], A_CODE)
+        self.assertEqual(parsed[1]["header"]["return_method_code"], "1")
+        self.assertEqual(parsed[1]["lines"][0]["qty_returned"], "1")
+        raw = [ln.split("\t") for ln in _read(path).splitlines()]
+        self.assertEqual([len(r) for r in raw], [104, 36, 40, 22])
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-store-")
+        self.store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _template_file(self, name, rows):
+        p = os.path.join(self.tmp, name)
+        fmt.write_table_file(p, fmt.ITEM_COLUMNS, rows, preamble=fmt.item_preamble())
+        return p
+
+    def test_items_upsert_preserves_fields_and_audit(self):
+        p1 = self._template_file("ITEMS001.TXT", [
+            copos_row(code=A_CODE, description="Cola", unit_srp="7.99", unit_cost="4.50",
+                      category_code="BEV", brand_code="KO", qty_on_hand="10")])
+        res = tr.import_items_file(p1, self.store)
+        self.assertEqual(res["added"], 1)
+        self.assertEqual(res["parsed"], 1)
+        row = self.store.item_by_code(A_CODE)
+        self.assertEqual(row["description"], "Cola")
+        self.assertEqual(row["unit_srp"], 7.99)
+        # partial update: only price changes, blank description stays
+        p2 = self._template_file("ITEMS002.TXT", [
+            copos_row(code=A_CODE, description="", unit_srp="8.25", qty_on_hand="")])
+        res = tr.import_items_file(p2, self.store)
+        self.assertEqual(res["updated"], 1)
+        row = self.store.item_by_code(A_CODE)
+        self.assertEqual(row["description"], "Cola")
+        self.assertEqual(row["unit_srp"], 8.25)
+        self.assertEqual(row["unit_cost"], 4.5)
+        self.assertEqual(row["category_code"], "BEV")
+        self.assertEqual(row["qty_on_hand"], 10.0)
+        self.assertEqual(len(self.store.items()), 1)
+        self.store.audit("import", "test", "target", "detail")
+        self.assertTrue(self.store.recent_audit(1))
+        self.store.upsert_link("KEY", A_CODE, "Chips", "Cola", "gtin")
+        self.assertEqual(len(self.store.links()), 1)
+
+    def test_categories_pricing_sale_movement(self):
+        p = self._template_file("ITEMS001.TXT", [
+            copos_row(code=A_CODE, description="Cola", unit_srp="7.99", unit_cost="4.50",
+                      category_code="BEV", brand_code="KO")])
+        tr.import_items_file(p, self.store)
+        cat_path = os.path.join(self.tmp, "ITMCAT.TXT")
+        fmt.write_table_file(cat_path, fmt.CATEGORY_COLUMNS, [
+            {"code": "BEV", "description": "Beverages", "food_item": "Y",
+             "random_weight": "N", "margin": "33"}], preamble=fmt.category_preamble())
+        res = tr.import_categories_file(cat_path, self.store)
+        self.assertEqual(res["added"], 1)
+        self.assertEqual(len(self.store.categories()), 1)
+
+        price_path = os.path.join(self.tmp, "IPTMP001.TXT")
+        fmt.write_table_file(price_path, fmt.PRICING_COLUMNS, [
+            {"code": A_CODE, "description": "Cola", "unit_cost": "4.75", "unit_srp": "8.49",
+             "qty_case": "12", "case_cost": "57.00", "case_retail": "101.88"}],
+            preamble=fmt.pricing_preamble())
+        res = tr.import_pricing_file(price_path, self.store)
+        self.assertEqual(res["parsed"], 1)
+        row = self.store.item_by_code(A_CODE)
+        self.assertEqual(row["unit_srp"], 8.49)
+        self.assertEqual(row["qty_case"], 12.0)
+
+        sale_path = os.path.join(self.tmp, "SAABC123.TXT")
+        fmt.write_table_file(sale_path, fmt.SALE_FILE_COLUMNS, [
+            {"code": A_CODE, "vendor_sku": "", "description": "Cola", "qty_case": "",
+             "starts_on": "12/20/2026", "ends_on": "12/31/2026", "sale_cost": "",
+             "sale_unit": "EA", "sale_price": "6.99"}], preamble=fmt.sale_file_preamble())
+        res = tr.import_sale_file(sale_path, self.store)
+        self.assertEqual(res["parsed"], 1)
+        row = self.store.item_by_code(A_CODE)
+        self.assertEqual(row["sale_price"], 6.99)
+        self.assertEqual(row["sale_starts"], "2026-12-20")
+        self.assertEqual(row["sale_ends"], "2026-12-31")
+
+        mov_path = os.path.join(self.tmp, "MOVEMENT.TXT")
+        fmt.write_table_file(mov_path, fmt.MOVEMENT_COLUMNS, [
+            {"code": A_CODE, "description": "Cola", "department": "1", "category": "BEV",
+             "brand": "KO", "vendor": "UNFI", "cost": "4.50", "srp": "7.99", "cogs": "9.00",
+             "gross_profit": "6.98", "achieved_margin": "43.7", "applied_margin": "43.7",
+             "date_added": "12/15/2026", "date_last_sold": "12/19/2026",
+             "sold_6mo": "12", "sold_3mo": "7", "sold_30d": "3", "inactive": ""}])
+        res = tr.import_movement_file(mov_path, self.store)
+        self.assertEqual(res["rows"], 1)
+        self.assertEqual(len(self.store.movement()), 1)
+        row = self.store.item_by_code(A_CODE)
+        self.assertEqual(row["sales_6mo"], 12.0)
+        self.assertEqual(row["date_last_sold"], "2026-12-19")
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-export-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.mapping_path = os.path.join(self.tmp, "mapping.json")
+        self.mapping = tr.MappingConfig(self.mapping_path)
+        self.catalog = tr.load_local_catalog(self.bdir)
+        self.mapping.ensure_categories(self.catalog["categories"])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_catalog_and_export_rows(self):
+        self.assertEqual(len(self.catalog["databases"]), 2)
+        self.assertEqual(self.catalog["databases"][0]["label"], "Chips")
+        self.assertEqual(self.catalog["databases"][1]["label"], "Dairy")
+        self.assertEqual(len(self.catalog["rows"]), 8)
+        self.assertEqual([r["source_db"] for r in self.catalog["rows"] if r["upc"] == "LOCAL-001"], ["Chips"])
+        built = tr.build_export_rows(self.mapping, self.catalog)
+        s = built["summary"]
+        self.assertEqual(s["local_rows"], 8)
+        self.assertEqual(s["items"], 7)  # duplicate D_CODE merged
+        self.assertEqual(s["duplicates_merged"], 1)
+        self.assertEqual(s["duplicates"][0]["kept_db"], "Dairy")  # qty>0 preferred
+        self.assertGreaterEqual(s["warnings"], 1)  # invalid check digit
+        warn_codes = {w["code"] for w in built["warnings"] if w["level"] == "warn"}
+        self.assertIn(E_CODE, warn_codes)
+        note_msgs = " ".join(w["message"] for w in built["warnings"] if w["level"] == "info")
+        self.assertIn("duplicate GTIN", note_msgs)
+        self.assertIn("no price", note_msgs)
+        self.assertIn("longer than 40", note_msgs)
+
+        items_by_code = {r["code"]: r for r in built["items"]}
+        self.assertEqual(len(items_by_code), 7)
+        # D_CODE kept row from Dairy with qty 5
+        self.assertEqual(items_by_code[D_CODE]["qty_on_hand"], "5")
+        # A item
+        a = items_by_code[A_CODE]
+        self.assertEqual(a["description"], "Coca-Cola 12 Pack Cans 12 oz")
+        self.assertEqual(a["unit_srp"], "7.99")
+        self.assertEqual(a["unit_cost"], "5.35")   # 7.99 * (1 - .33) = 5.35
+        self.assertEqual(a["margin"], "33")
+        self.assertEqual(a["department"], "1")
+        self.assertEqual(a["brand_code"], "")  # local brand is blank in fixture
+        self.assertEqual(a["vendor_code"], "UNFI")
+        self.assertEqual(a["qty_on_hand"], "24")
+        self.assertEqual(a["item_units"], "EA")
+        self.assertEqual(a["random_weight"], "N")
+        self.assertEqual(a["active"], "Y")
+        self.assertEqual(a["date_added"], "12/15/2026")
+        self.assertEqual(a["receipt_desc"], "COCA-COLA 12 PACK CANS 12 OZ")  # 30 chars cap
+        self.assertEqual(a["category_code"], self.mapping.category("Beverages")["code"])
+        self.assertEqual(len(a["category_code"]), 8)
+        self.assertEqual(a["keyword1"], "beverages")
+        self.assertIn("coca-cola", [a[f"keyword{i}"] for i in range(1, 8)])
+        # C PLU: LBS + random weight, blank price/margin
+        c = items_by_code[".1001"]
+        self.assertEqual(c["item_units"], "LBS")
+        self.assertEqual(c["random_weight"], "Y")
+        self.assertEqual(c["unit_srp"], "")
+        self.assertEqual(c["margin"], "")
+        self.assertEqual(c["category_code"], self.mapping.category("Bulk Foods")["code"])
+        # category rows
+        cats_by_code = {r["code"]: r for r in built["categories"]}
+        self.assertEqual(len(cats_by_code), 5)
+        bulk = cats_by_code[self.mapping.category("Bulk Foods")["code"]]
+        self.assertEqual(bulk["random_weight"], "Y")
+        self.assertEqual(bulk["description"], "Bulk Foods")
+        for r in built["categories"]:
+            self.assertLessEqual(len(r["description"]), 30)
+            self.assertLessEqual(len(r["code"]), 8)
+        # pricing only rows with price (7 items; C & long-title G have none)
+        self.assertEqual(len(built["pricing"]), 5)
+
+    def test_export_files_written_and_parseable(self):
+        out = os.path.join(self.tmp, "copos-out")
+        manifest = tr.export_files(self.bdir, self.mapping_path, out, prefix="555")
+        self.assertTrue(os.path.isfile(os.path.join(out, "ITMCAT.TXT")))
+        items_path = os.path.join(out, "ITEMS555.TXT")
+        price_path = os.path.join(out, "IPTMP555.TXT")
+        self.assertTrue(os.path.isfile(items_path))
+        self.assertTrue(os.path.isfile(price_path))
+        self.assertTrue(os.path.isfile(os.path.join(out, "manifest.json")))
+        self.assertEqual(fmt.detect_kind(items_path), "items")
+        self.assertEqual(fmt.detect_kind(os.path.join(out, "ITMCAT.TXT")), "categories")
+        self.assertEqual(fmt.detect_kind(price_path), "pricing")
+        mf = json.loads(_read(os.path.join(out, "manifest.json")))
+        self.assertEqual(mf["summary"]["items"], 7)
+        self.assertIn("warnings", mf)
+        self.assertIn("notes", mf)
+        parsed = tr.parse_copos_items_file(items_path)
+        self.assertEqual(len(parsed), 7)
+        cats = fmt.parse_category_text(_read(os.path.join(out, "ITMCAT.TXT")))
+        self.assertEqual(len(cats), 5)
+        prices = fmt.parse_pricing_text(_read(price_path))
+        self.assertEqual(len(prices), 5)
+        a = next(p for p in parsed if p["item_code"] == A_CODE)
+        self.assertEqual(a["unit_srp"], 7.99)
+        self.assertEqual(a["qty_on_hand"], 24.0)
+        self.assertEqual(a["canonical_key"], nz.canonical_code(A_CODE))
+        # mapping file created
+        self.assertTrue(os.path.isfile(self.mapping_path))
+
+    def test_mapping_edit_and_persistence(self):
+        entry = self.mapping.category("Beverages")
+        entry.update({"code": "BEV", "description": "Beverages Dept", "department": "9",
+                      "random_weight": "N", "margin": 40})
+        self.mapping.save()
+        reloaded = tr.MappingConfig(self.mapping_path)
+        self.assertEqual(reloaded.category("Beverages")["code"], "BEV")
+        self.assertEqual(reloaded.category("Beverages")["department"], "9")
+        built = tr.build_export_rows(reloaded, self.catalog)
+        a = next(r for r in built["items"] if r["code"] == A_CODE)
+        self.assertEqual(a["category_code"], "BEV")
+        self.assertEqual(a["department"], "9")
+        self.assertEqual(a["margin"], "40")
+        self.assertEqual(a["unit_cost"], "4.79")  # 7.99 * .6 = 4.794 -> 4.79
+        cats = fmt.parse_category_text(fmt.write_table_text(fmt.CATEGORY_COLUMNS, built["categories"]))
+        bev = next(c for c in cats if c["code"] == "BEV")
+        self.assertEqual(bev["description"], "Beverages Dept")
+        self.assertEqual(reloaded.reverse_categories()["BEV"], "Beverages")
+
+
+    def test_current_barcode_schema_read_export_and_import(self):
+        # Current barcode-inventory schema: vendor / srp / cost / shelf+back.
+        tmp = tempfile.mkdtemp(prefix="cb-newschema-")
+        try:
+            dbs = os.path.join(tmp, "databases")
+            os.makedirs(dbs)
+            conn = sqlite3.connect(os.path.join(dbs, "chips.db"))
+            conn.execute("""CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                vendor TEXT DEFAULT '', description TEXT DEFAULT '',
+                category TEXT DEFAULT '', gpc_category TEXT DEFAULT '',
+                size TEXT DEFAULT '', image_url TEXT DEFAULT '', srp REAL,
+                cost REAL, shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+                allergens TEXT DEFAULT '', ingredients TEXT DEFAULT '',
+                nutriments TEXT DEFAULT '', lookup_status TEXT DEFAULT 'not_found',
+                lookup_sources TEXT DEFAULT '', quantity_on_hand INTEGER DEFAULT 0,
+                last_scanned_at TEXT DEFAULT '', created_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '', rev INTEGER DEFAULT 0,
+                created_by TEXT DEFAULT '', updated_by TEXT DEFAULT '')""")
+            conn.execute(
+                "INSERT INTO products (upc,title,brand,vendor,category,size,srp,cost,"
+                "shelf_stock,back_stock,quantity_on_hand,lookup_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (A_CODE, "Cola", "Coca-Cola", "Vendor Co", "Beverages",
+                 "12 oz", 4.99, 2.25, 3, 2, 5, "found"))
+            conn.commit()
+            conn.close()
+            cat = tr.load_local_catalog(dbs)
+            row = next(r for r in cat["rows"] if r["upc"] == A_CODE)
+            self.assertEqual(row["vendor"], "Vendor Co")
+            self.assertEqual(row["manufacturer"], "Vendor Co")
+            self.assertEqual(row["price"], 4.99)
+            self.assertEqual(row["cost"], 2.25)
+            self.assertEqual(row["qty"], 5)
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            mapping.ensure_categories(cat["categories"])
+            built = tr.build_export_rows(mapping, cat)
+            item = next(i for i in built["items"] if i["code"] == A_CODE)
+            self.assertEqual(item["unit_srp"], "4.99")
+            self.assertEqual(item["unit_cost"], "2.25")
+            plan = tr.build_import_plan([{
+                "item_code": A_CODE, "description": "Cola", "pack_size": "12 oz",
+                "unit_srp": 5.49, "qty_on_hand": 5,
+                "canonical_key": row["canonical_key"],
+            }], cat, mapping, fields=["price"])
+            res = tr.apply_import_plan(plan, dbs, target_label="default",
+                                       mapping=mapping, overwrite=True)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(dbs, "chips.db"))
+            srp = c.execute("SELECT srp FROM products WHERE upc=?", (A_CODE,)).fetchone()[0]
+            cols = {r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()}
+            c.close()
+            self.assertEqual(srp, 5.49)
+            self.assertNotIn("lowest_price", cols)
+            self.assertNotIn("highest_price", cols)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+class ImportPlanTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-import-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.mapping_path = os.path.join(self.tmp, "mapping.json")
+        self.mapping = tr.MappingConfig(self.mapping_path)
+        self.catalog = tr.load_local_catalog(self.bdir)
+        # Edit mapping: make explicit stable codes and add a Grocery category
+        self.mapping.ensure_categories(self.catalog["categories"])
+        for cat, code in (("Beverages", "BEV"), ("Chips & Crisps", "CHIP"), ("Bulk Foods", "BULK"),
+                          ("General", "GEN"), ("Deli", "DELI")):
+            self.mapping.category(cat)["code"] = code
+        self.mapping.data["categories"]["Grocery"] = {
+            "code": "GROC", "description": "Grocery", "department": "1",
+            "food": "Y", "random_weight": "N", "margin": 33}
+        self.mapping.save()
+        self.dirty_path = os.path.join(self.tmp, "ITEMS001.TXT")
+        build_dirty_import_file(self.dirty_path)
+        self.store_path = os.path.join(self.tmp, "bridge.db")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_parse_dirty_file(self):
+        rows = tr.parse_copos_items_file(self.dirty_path)
+        self.assertEqual(len(rows), 7)
+        r = next(x for x in rows if x["item_code"] == "0" + A_CODE)
+        self.assertEqual(r["unit_srp"], 8.49)
+        self.assertEqual(r["taxable"], "N")
+        self.assertEqual(r["active"], "Y")
+        self.assertEqual(r["date_added"], "2026-12-16")
+        n_pair = [x for x in rows if x["canonical_key"] == nz.canonical_code(nz.make_gtin("500000100"))]
+        self.assertEqual(len(n_pair), 2)
+        self.assertEqual(len({x["canonical_key"] for x in n_pair}), 1)
+        neg = next(x for x in rows if x["item_code"] == "LOCAL-777")
+        self.assertEqual(neg["qty_on_hand"], -1.0)
+
+    def test_plan_and_preview_apply(self):
+        store = BridgeStore(self.store_path)
+        try:
+            res = tr.import_items_file(self.dirty_path, store)
+            self.assertEqual(res["added"], 7)
+            cats_by_code = {c["code"]: dict(c) for c in store.categories()}
+            rows = tr.parse_copos_items_file(self.dirty_path)
+            plan = tr.build_import_plan(rows, self.catalog, self.mapping, cats_by_code)
+            c = plan["counts"]
+            self.assertEqual(c["matched"], 3)
+            self.assertEqual(c["new"], 3)
+            self.assertEqual(c["conflicts"], 2)  # price on A, title on B
+            self.assertEqual(c["duplicate_copos"], 1)
+            entries = {e["item_code"]: e for e in plan["entries"]}
+            self.assertEqual(len(entries), 6)
+
+            a = entries["0" + A_CODE]
+            self.assertEqual(a["status"], "matched")
+            self.assertEqual(a["match_method"], "gtin")
+            self.assertEqual(a["local"]["upc"], A_CODE)
+            self.assertEqual(a["local"]["db"], "Chips")
+            self.assertEqual(a["fill"], {"brand": "KOCO"})
+            self.assertEqual(len(a["conflicts"]), 1)
+            self.assertEqual(a["conflicts"][0]["field"], "price")
+            self.assertEqual(a["conflicts"][0]["ours"], 7.99)
+            self.assertEqual(a["conflicts"][0]["copos"], 8.49)
+
+            b = entries[B_CODE]
+            self.assertEqual(b["status"], "matched")
+            self.assertEqual(b["conflicts"][0]["field"], "title")
+            self.assertEqual(b["fill"], {})
+            self.assertEqual(b["local"]["qty"], 12)
+
+            alt = entries["999000111222"]
+            self.assertEqual(alt["status"], "matched")
+            self.assertEqual(alt["match_method"], "alt_code")
+            self.assertEqual(alt["local"]["upc"], ".1001")
+            self.assertEqual(alt["fill"], {"price": 1.49})
+
+            new_plu = entries[".1002"]
+            self.assertEqual(new_plu["status"], "new")
+            p = new_plu["fill"]
+            self.assertEqual(p["upc"], ".1002")
+            self.assertEqual(p["title"], "Local Honey 1lb Jar")
+            self.assertEqual(p["brand"], "LOCALH")
+            self.assertEqual(p["category"], "Grocery")   # reverse mapped from GROC
+            self.assertEqual(p["size"], "1 lb")
+            self.assertEqual(p["lowest_price"], 8.99)
+            self.assertEqual(p["highest_price"], 8.99)
+            self.assertEqual(p["quantity_on_hand"], 4)
+            self.assertEqual(p["lookup_status"], "found")
+            self.assertEqual(p["lookup_sources"], "copos")
+
+            n_code = nz.make_gtin("500000100")
+            n_entry = entries[n_code]
+            self.assertEqual(n_entry["status"], "new")
+            self.assertEqual(n_entry["copos"]["description"], "Duplicate New A")
+            self.assertEqual(len(n_entry["duplicates_copos"]), 1)
+            self.assertEqual(n_entry["duplicates_copos"][0]["item_code"], "0" + n_code)
+
+            free = entries["LOCAL-777"]
+            self.assertEqual(free["status"], "new")
+            self.assertEqual(free["fill"]["category"], "Deli")
+            self.assertEqual(free["fill"]["quantity_on_hand"], 0)
+            self.assertEqual(free["fill"]["upc"], "LOCAL-777")
+
+            # --- apply (fill-empty only; conflicts preserved) ------------------
+            res_apply = tr.apply_import_plan(plan, self.bdir, target_label="copos-import",
+                                             mapping=self.mapping, store=store)
+            self.assertEqual(res_apply["added"], 3)
+            self.assertEqual(res_apply["updated"], 2)  # A brand fill + C price fill
+            self.assertEqual(res_apply["skipped"], 1)  # B has conflicts only
+            self.assertEqual(res_apply["conflicts"], 2)
+            self.assertEqual(res_apply["duplicates_copos"], 1)
+            self.assertTrue(os.path.isdir(res_apply["backup_dir"]))
+            self.assertTrue(os.listdir(res_apply["backup_dir"]))
+            target_db = os.path.join(self.bdir, "copos-import.db")
+            self.assertEqual(os.path.abspath(res_apply["target_db"]), os.path.abspath(target_db))
+            self.assertTrue(os.path.isfile(target_db))
+            # backup contains pre-change copy of chips.db with price still 7.99
+            c = sqlite3.connect(os.path.join(res_apply["backup_dir"], "chips.db"))
+            self.assertEqual(c.execute("SELECT lowest_price FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], 7.99)
+            c.close()
+
+            # local A: brand filled, price conflict untouched, qty untouched
+            c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(row["brand"], "KOCO")
+            self.assertEqual(row["title"], "Coca-Cola 12 Pack Cans 12 oz")
+            self.assertEqual(row["lowest_price"], 7.99)
+            self.assertEqual(row["quantity_on_hand"], 24)
+            self.assertEqual(row["updated_by"], "copos-bridge")
+            row_b = c.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+            self.assertEqual(row_b["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(row_b["quantity_on_hand"], 12)
+            row_c = c.execute("SELECT * FROM products WHERE upc=?", (".1001",)).fetchone()
+            self.assertEqual(row_c["lowest_price"], 1.49)
+            self.assertEqual(row_c["highest_price"], 1.49)
+            c.close()
+
+            # target db: 3 rows + correct schema
+            c = sqlite3.connect(target_db)
+            c.row_factory = sqlite3.Row
+            tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertIn("products", tables)
+            self.assertIn("pending_lookups", tables)
+            rows_t = {r["upc"]: r for r in c.execute("SELECT * FROM products")}
+            self.assertEqual(set(rows_t), {".1002", n_code, "LOCAL-777"})
+            self.assertEqual(rows_t[".1002"]["title"], "Local Honey 1lb Jar")
+            self.assertEqual(rows_t[".1002"]["category"], "Grocery")
+            self.assertEqual(rows_t[".1002"]["lowest_price"], 8.99)
+            self.assertEqual(rows_t[".1002"]["quantity_on_hand"], 4)
+            self.assertEqual(rows_t[".1002"]["lookup_sources"], "copos")
+            self.assertEqual(rows_t[n_code]["title"], "Duplicate New A")
+            self.assertEqual(rows_t["LOCAL-777"]["quantity_on_hand"], 0)
+            c.close()
+            self.assertEqual(len(store.links()), 6)  # 3 matched + 3 new
+            self.assertTrue(store.recent_audit(5))
+
+            # --- re-apply same plan: no duplicate rows anywhere ----------------
+            tr.apply_import_plan(plan, self.bdir, target_label="copos-import",
+                                 mapping=self.mapping, store=store)
+            c = sqlite3.connect(target_db)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0], 3)
+            c.close()
+            self.assertEqual(len(store.links()), 6)
+
+            # --- overwrite=True, overwrite_qty=True on a fresh copy ------------
+            bdir2 = os.path.join(self.tmp, "databases_overwrite")
+            build_local_fixture(bdir2)
+            cat2 = tr.load_local_catalog(bdir2)
+            plan2 = tr.build_import_plan(rows, cat2, self.mapping, cats_by_code)
+            res2 = tr.apply_import_plan(plan2, bdir2, target_label="copos-import",
+                                        mapping=self.mapping, overwrite=True,
+                                        overwrite_qty=True, store=store)
+            c = sqlite3.connect(os.path.join(bdir2, "chips.db"))
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(row["lowest_price"], 8.49)   # price conflict overwritten
+            self.assertEqual(row["highest_price"], 8.49)
+            self.assertEqual(row["quantity_on_hand"], 5)  # CoPOS QOH applied
+            self.assertEqual(row["brand"], "KOCO")
+            row_b = c.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+            self.assertEqual(row_b["title"], "Late July Tortilla Chips (CoPOS)")
+            self.assertEqual(row_b["quantity_on_hand"], 40)
+            c.close()
+            self.assertGreaterEqual(res2["updated"], 3)
+        finally:
+            store.close()
+
+    def test_field_selection_resolution(self):
+        self.assertIsNone(tr.resolve_field_selection(None))
+        self.assertIsNone(tr.resolve_field_selection("all"))
+        self.assertIsNone(tr.resolve_field_selection(["all fields"]))
+        self.assertEqual(tr.resolve_field_selection("price"), ["price"])
+        self.assertEqual(tr.resolve_field_selection("Unit SRP"), ["price"])
+        self.assertEqual(tr.resolve_field_selection(["Unit SRP"]), ["price"])
+        self.assertEqual(tr.resolve_field_selection("Unit SRP, Description"), ["price", "title"])
+        self.assertEqual(tr.resolve_field_selection(["price", "qty_on_hand", "Unit SRP"]),
+                         ["price", "qty_on_hand"])
+        self.assertEqual(tr.resolve_field_selection(["Inventory QOH"]), ["qty_on_hand"])
+        self.assertEqual(tr.resolve_field_selection(["Category"]), ["category"])
+        self.assertEqual(tr.resolve_field_selection(["Brand Code", "Pack Size"]), ["brand", "size"])
+        self.assertEqual(tr.resolve_field_selection(["item category code", "Unit SRP"]),
+                         ["category", "price"])
+        with self.assertRaises(ValueError):
+            tr.resolve_field_selection([])
+        with self.assertRaises(ValueError):
+            tr.resolve_field_selection(["Not A Field"])
+        with self.assertRaises(ValueError) as ctx:
+            tr.resolve_field_selection(["Unit SRP", "Bogus"])
+        self.assertIn("Unit SRP", str(ctx.exception))
+        self.assertEqual(tr.field_selection_label(None), "all fields")
+        self.assertEqual(tr.field_selection_label(["price"]), "Price (SRP)")
+        self.assertEqual(tr.field_selection_label(["price", "title"]),
+                         "Price (SRP), Title (Description)")
+        help_text = "\n".join(tr.import_field_help_lines())
+        for token in ("Unit SRP", "Inventory QOH", "lowest_price", "highest_price",
+                      "quantity_on_hand", "Brand Code"):
+            self.assertIn(token, help_text)
+
+    def test_price_only_plan_and_apply(self):
+        rows = tr.parse_copos_items_file(self.dirty_path)
+        plan = tr.build_import_plan(rows, self.catalog, self.mapping, fields=["Unit SRP"])
+        self.assertEqual(plan["selected_fields"], ["price"])
+        c = plan["counts"]
+        self.assertEqual(c["matched"], 3)
+        self.assertEqual(c["new"], 3)
+        self.assertEqual(c["conflicts"], 1)  # only the price conflict on A
+        self.assertEqual(c["duplicate_copos"], 1)
+        entries = {e["item_code"]: e for e in plan["entries"]}
+        a = entries["0" + A_CODE]
+        self.assertEqual(a["fill"], {})  # brand would be filled with all fields, not here
+        self.assertEqual([x["field"] for x in a["conflicts"]], ["price"])
+        b = entries[B_CODE]
+        self.assertEqual(b["fill"], {})
+        self.assertEqual(b["conflicts"], [])  # title conflict ignored (title not selected)
+        alt = entries["999000111222"]
+        self.assertEqual(alt["fill"], {"price": 1.49})
+        new = entries[".1002"]
+        self.assertEqual(new["fill"]["upc"], ".1002")
+        self.assertEqual(new["fill"]["lowest_price"], 8.99)
+        self.assertEqual(new["fill"]["highest_price"], 8.99)
+        self.assertEqual(new["fill"]["lookup_status"], "not_found")
+        self.assertEqual(new["fill"]["lookup_sources"], "copos")
+        for forbidden in ("title", "brand", "category", "size", "quantity_on_hand"):
+            self.assertNotIn(forbidden, new["fill"])
+
+        # snapshot helper for the local fixture after price-only apply
+        def snapshot(bdir):
+            c2 = sqlite3.connect(os.path.join(bdir, "chips.db"))
+            c2.row_factory = sqlite3.Row
+            out = {r["upc"]: dict(r) for r in c2.execute("SELECT * FROM products")}
+            c2.close()
+            return out
+
+        store = BridgeStore(self.store_path)
+        try:
+            bdir_p = os.path.join(self.tmp, "databases_price")
+            build_local_fixture(bdir_p)
+            mapping_p = tr.MappingConfig(self.mapping_path)
+            cat_p = tr.load_local_catalog(bdir_p)
+            plan_p = tr.build_import_plan(rows, cat_p, mapping_p, fields=["Unit SRP"])
+            res = tr.apply_import_plan(plan_p, bdir_p, target_label="copos-price",
+                                       mapping=mapping_p, store=store)
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 1)  # only .1001 price fill
+            self.assertEqual(res["conflicts"], 1)
+            self.assertEqual(res["fields"], ["price"])
+            snap = snapshot(bdir_p)
+            self.assertEqual(snap[A_CODE]["brand"], "")           # brand not selected
+            self.assertEqual(snap[A_CODE]["lowest_price"], 7.99)   # price conflict not overwritten
+            self.assertEqual(snap[A_CODE]["quantity_on_hand"], 24)
+            self.assertEqual(snap[B_CODE]["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(snap[B_CODE]["brand"], "Late July")
+            self.assertEqual(snap[".1001"]["lowest_price"], 1.49)
+            self.assertEqual(snap[".1001"]["highest_price"], 1.49)
+            self.assertEqual(snap[".1001"]["category"], "Bulk Foods")
+            # new rows only contain the selected fields (+upc lookup status/source)
+            target_db = os.path.join(bdir_p, "copos-price.db")
+            tc = sqlite3.connect(target_db)
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertIsNotNone(trow)
+            self.assertEqual(trow["lowest_price"], 8.99)
+            self.assertEqual(trow["highest_price"], 8.99)
+            self.assertEqual(trow["title"], "")
+            self.assertEqual(trow["brand"], "")
+            self.assertEqual(trow["category"], "")
+            self.assertEqual(trow["size"], "")
+            self.assertEqual(trow["quantity_on_hand"], 0)
+            self.assertEqual(trow["lookup_status"], "not_found")
+            self.assertEqual(trow["lookup_sources"], "copos")
+            tc.close()
+            self.assertEqual(len(store.links()), 6)
+
+            # overwrite price only: price conflicts replaced, qty untouched despite
+            # overwrite_qty because qty_on_hand is not a selected field.
+            bdir_p2 = os.path.join(self.tmp, "databases_price_overwrite")
+            build_local_fixture(bdir_p2)
+            cat_p2 = tr.load_local_catalog(bdir_p2)
+            plan_p2 = tr.build_import_plan(rows, cat_p2, mapping_p, fields=["price"])
+            res2 = tr.apply_import_plan(plan_p2, bdir_p2, target_label="copos-price",
+                                        mapping=mapping_p, overwrite=True,
+                                        overwrite_qty=True, store=store)
+            snap2 = snapshot(bdir_p2)
+            self.assertEqual(snap2[A_CODE]["lowest_price"], 8.49)
+            self.assertEqual(snap2[A_CODE]["highest_price"], 8.49)
+            self.assertEqual(snap2[A_CODE]["brand"], "")
+            self.assertEqual(snap2[A_CODE]["quantity_on_hand"], 24)  # qty not selected
+            self.assertEqual(snap2[B_CODE]["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(snap2[B_CODE]["quantity_on_hand"], 12)
+            self.assertEqual(snap2[".1001"]["lowest_price"], 1.49)
+            self.assertEqual(snap2[".1001"]["quantity_on_hand"], 30)
+            self.assertEqual(res2["fields"], ["price"])
+        finally:
+            store.close()
+
+    def test_qty_only_selection(self):
+        rows = tr.parse_copos_items_file(self.dirty_path)
+        store = BridgeStore(self.store_path)
+        try:
+            plan = tr.build_import_plan(rows, self.catalog, self.mapping,
+                                        fields=["Inventory QOH"])
+            self.assertEqual(plan["selected_fields"], ["qty_on_hand"])
+            c = plan["counts"]
+            self.assertEqual(c["conflicts"], 0)  # no other field is compared
+            entries = {e["item_code"]: e for e in plan["entries"]}
+            for code in ("0" + A_CODE, B_CODE, "999000111222"):
+                self.assertEqual(entries[code]["fill"], {})
+                self.assertEqual(entries[code]["conflicts"], [])
+            new = entries[".1002"]
+            self.assertEqual(set(new["fill"]), {"upc", "quantity_on_hand",
+                                                "lookup_status", "lookup_sources"})
+            self.assertEqual(new["fill"]["quantity_on_hand"], 4)
+            self.assertEqual(entries["LOCAL-777"]["fill"]["quantity_on_hand"], 0)
+
+            # without overwrite_qty: no existing rows change, new rows created
+            bdir_q = os.path.join(self.tmp, "databases_qty_noflag")
+            build_local_fixture(bdir_q)
+            cat_q = tr.load_local_catalog(bdir_q)
+            plan_q = tr.build_import_plan(rows, cat_q, self.mapping, fields=["qty"])
+            res = tr.apply_import_plan(plan_q, bdir_q, target_label="copos-qty",
+                                       mapping=self.mapping, store=store)
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 0)
+            self.assertEqual(res["skipped"], 3)
+            c2 = sqlite3.connect(os.path.join(bdir_q, "chips.db"))
+            c2.row_factory = sqlite3.Row
+            self.assertEqual(c2.execute("SELECT quantity_on_hand FROM products WHERE upc=?",
+                                        (A_CODE,)).fetchone()[0], 24)
+            self.assertEqual(c2.execute("SELECT brand FROM products WHERE upc=?",
+                                        (A_CODE,)).fetchone()[0], "")
+            c2.close()
+            tc = sqlite3.connect(os.path.join(bdir_q, "copos-qty.db"))
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertEqual(trow["quantity_on_hand"], 4)
+            self.assertEqual(trow["title"], "")
+            self.assertEqual(trow["lowest_price"], None)
+            tc.close()
+
+            # with overwrite_qty: quantities applied, everything else still untouched
+            bdir_q2 = os.path.join(self.tmp, "databases_qty_flag")
+            build_local_fixture(bdir_q2)
+            cat_q2 = tr.load_local_catalog(bdir_q2)
+            plan_q2 = tr.build_import_plan(rows, cat_q2, self.mapping,
+                                           fields=["Inventory QOH"])
+            res2 = tr.apply_import_plan(plan_q2, bdir_q2, target_label="copos-qty",
+                                        mapping=self.mapping, overwrite_qty=True,
+                                        store=store)
+            self.assertEqual(res2["updated"], 3)
+            c3 = sqlite3.connect(os.path.join(bdir_q2, "chips.db"))
+            c3.row_factory = sqlite3.Row
+            a = c3.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(a["quantity_on_hand"], 5)
+            self.assertEqual(a["brand"], "")
+            self.assertEqual(a["title"], "Coca-Cola 12 Pack Cans 12 oz")
+            self.assertEqual(a["lowest_price"], 7.99)
+            b = c3.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+            self.assertEqual(b["quantity_on_hand"], 40)
+            self.assertEqual(b["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(b["highest_price"], 5.29)
+            self.assertIsNone(b["lowest_price"])  # price field not selected
+            c3.close()
+            self.assertEqual(res2["fields"], ["qty_on_hand"])
+        finally:
+            store.close()
+
+    def test_apply_without_new_and_plan_skips_clean(self):
+        store = BridgeStore(self.store_path)
+        try:
+            rows = tr.parse_copos_items_file(self.dirty_path)
+            plan = tr.build_import_plan(rows, self.catalog, self.mapping)
+            res = tr.apply_import_plan(plan, self.bdir, mapping=self.mapping,
+                                       apply_new=False, store=store)
+            self.assertEqual(res["added"], 0)
+            self.assertFalse(os.path.exists(os.path.join(self.bdir, "copos-import.db")))
+            self.assertTrue(os.path.isdir(res["backup_dir"]))
+        finally:
+            store.close()
+
+
+class CountsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-counts-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+        self.mapping = tr.MappingConfig(os.path.join(self.tmp, "mapping.json"))
+        self.mapping.ensure_categories(tr.load_local_catalog(self.bdir)["categories"])
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_counts_compare_and_apply(self):
+        path = os.path.join(self.tmp, "IN202612.TXT")
+        fmt.write_table_file(path, fmt.COUNT_COLUMNS, [
+            {"code": A_CODE, "quantity": "20", "break_pack": "", "description": "Cola",
+             "brand": "KO", "location": "1a.1", "department": "1", "category": "BEV"},
+            {"code": B_CODE, "quantity": "12", "break_pack": "", "description": "Chips",
+             "brand": "Late July", "location": "2b.1", "department": "1", "category": "CHIP"},
+            {"code": "999000999999", "quantity": "3", "break_pack": "", "description": "Ghost"},
+        ])
+        self.assertEqual(fmt.detect_kind(path), "counts")
+        res = tr.import_counts_file(path, self.store)
+        self.assertEqual(res["parsed"], 3)
+        self.assertEqual(res["count_month"], "2026-12")
+        self.assertEqual(res["rows"], 3)
+        cat = tr.load_local_catalog(self.bdir)
+        comp = tr.compare_counts(self.store, cat, self.mapping)
+        self.assertEqual(comp["count_month"], "2026-12")
+        t = comp["totals"]
+        self.assertEqual(t["matched"], 2)
+        self.assertEqual(t["unknown"], 1)
+        self.assertEqual(t["variance_rows"], 1)
+        self.assertEqual(t["local_qty"], 36)
+        self.assertEqual(t["copos_qty"], 32)
+        entries = {e["item_code"]: e for e in comp["entries"]}
+        self.assertEqual(entries[A_CODE]["status"], "variance")
+        self.assertEqual(entries[A_CODE]["delta"], -4.0)
+        self.assertEqual(entries[B_CODE]["status"], "match")
+        self.assertEqual(entries["999000999999"]["status"], "unknown")
+        self.assertIsNone(entries["999000999999"]["local"])
+        # apply counts: A -> 20, B -> 12, unknown skipped; backup created
+        res = tr.apply_counts(comp, self.bdir, self.store)
+        self.assertEqual(res["updated"], 2)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], 20)
+        self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (B_CODE,)).fetchone()[0], 12)
+        self.assertEqual(c.execute("SELECT updated_by FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], "copos-bridge")
+        c.close()
+        self.assertTrue(os.listdir(res["backup_dir"]))
+
+
+class TlogImportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-tlog-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+        # stage A item so canonical matching works
+        p = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(p, fmt.ITEM_COLUMNS, [
+            copos_row(code=A_CODE, description="Cola", unit_srp="7.99", unit_cost="4.50"),
+            copos_row(code=".1001", description="Oats", unit_srp="1.49", unit_cost="0.62"),
+            copos_row(code=B_CODE, description="Chips", unit_srp="5.29", unit_cost="2.20")],
+            preamble=fmt.item_preamble())
+        tr.import_items_file(p, self.store)
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_tlog_import_summary_idempotent(self):
+        hdr = {"txn_type": "S", "record_type": "H", "sale_date": "12/19/2026", "sale_no": "1",
+               "gross_sale": "19.59", "total_discount": "1.91", "total_sale": "17.68",
+               "sales_tax_total": "0.50", "net_sale": "17.18", "cash_paid_in": "17.68",
+               "sale_time": "8:12 AM", "items_in_sale": "3", "cashier": "BR",
+               "register_no": "1", "member_no": "1001", "cogs": "11.26",
+               "gross_profit": "5.92"}
+        lines = [
+            {"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026", "sale_no": "1",
+             "item_code": A_CODE, "item_internal": "1001", "units_of_sale": "EA",
+             "department": "1", "category_code": "BEV", "category_internal": "5",
+             "food_item": "Y", "random_weight": "N", "base_price": "7.99",
+             "price_used": "7.99", "qty_sold": "1", "extension": "7.99",
+             "sales_tax": "0.50", "cogs": "4.50", "gross_profit": "2.69"},
+            {"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026", "sale_no": "1",
+             "item_code": ".1001", "item_internal": "1002", "units_of_sale": "LBS",
+             "department": "1", "category_code": "BULK", "category_internal": "6",
+             "food_item": "Y", "random_weight": "Y", "base_price": "1.49",
+             "price_used": "1.49", "qty_sold": "0.75", "extension": "1.12", "cogs": "0.47"},
+            {"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026", "sale_no": "1",
+             "item_code": "999000555", "item_internal": "9999", "units_of_sale": "EA",
+             "department": "1", "category_code": "BEV", "category_internal": "5",
+             "food_item": "Y", "random_weight": "N", "base_price": "2.00",
+             "price_used": "2.00", "qty_sold": "2", "extension": "4.00"},
+        ]
+        rh = {"txn_type": "R", "record_type": "H", "return_date": "12/19/2026",
+              "return_no": "1", "gross_return": "5.29", "total_return": "5.29",
+              "sales_tax_total": "0.00", "net_return": "5.29", "register_no": "1",
+              "return_time": "9:00 AM", "cashier": "BR", "returned_items": "1",
+              "return_method_code": "1"}
+        rl = {"txn_type": "R", "record_type": "L", "return_date": "12/19/2026",
+              "return_no": "1", "item_code": B_CODE, "item_internal": "1003",
+              "item_units": "EA", "department": "1", "category_code": "CHIP",
+              "category_internal": "4", "food_item": "Y", "random_weight": "N",
+              "price_used": "5.29", "qty_returned": "1", "extension": "5.29",
+              "cogs": "2.20"}
+        path = os.path.join(self.tmp, "tx121926.txt")
+        fmt.write_tlog_file(path, [{"txn_type": "S", "header": hdr, "lines": lines},
+                                   {"txn_type": "R", "header": rh, "lines": [rl]}])
+        self.assertEqual(fmt.detect_kind(path), "tlog")
+        res = tr.import_tlog_file(path, self.store)
+        self.assertEqual(res["parsed_transactions"], 2)
+        self.assertEqual(res["headers"], 2)
+        self.assertEqual(res["lines"], 4)
+        s = res["summary"]
+        self.assertEqual(s["sales_count"], 1)
+        self.assertEqual(s["return_count"], 1)
+        self.assertAlmostEqual(s["sales_total"], 17.68, places=2)
+        self.assertAlmostEqual(s["returns_total"], 5.29, places=2)
+        self.assertAlmostEqual(s["sales_tax"], 0.50, places=2)
+        self.assertAlmostEqual(s["gross_profit"], 5.92, places=2)
+        top = {t["item_code"]: t for t in s["top_items"]}
+        self.assertEqual(top[A_CODE]["net_qty"], 1.0)
+        self.assertEqual(top[A_CODE]["net_sales"], 7.99)
+        self.assertEqual(top[".1001"]["net_qty"], 0.75)
+        self.assertEqual(top[B_CODE]["net_qty"], -1.0)
+        # unknown TLOG code is surfaced
+        self.assertEqual(s["unmatched_codes"], [nz.canonical_code("999000555")])
+        # stored line canonical keys link to local items
+        lines_rows = self.store.conn.execute(
+            "SELECT item_code, canonical_key, qty FROM sale_lines ORDER BY id").fetchall()
+        self.assertEqual(len(lines_rows), 4)
+        self.assertEqual(lines_rows[0]["canonical_key"], nz.canonical_code(A_CODE))
+        self.assertEqual(lines_rows[1]["qty"], 0.75)
+        # re-import same file is idempotent
+        res2 = tr.import_tlog_file(path, self.store)
+        self.assertEqual(res2["headers"], 2)
+        self.assertEqual(res2["lines"], 4)
+        s2 = res2["summary"]
+        self.assertEqual(s2["sales_count"], 1)
+        self.assertEqual(s2["return_count"], 1)
+        self.assertAlmostEqual(s2["sales_total"], 17.68, places=2)
+        n = self.store.conn.execute("SELECT COUNT(*) FROM sale_lines").fetchone()[0]
+        self.assertEqual(n, 4)
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-cli-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.store = os.path.join(self.tmp, "bridge.db")
+        self.mapping = os.path.join(self.tmp, "mapping.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, *args):
+        return subprocess.run(
+            [sys.executable, CLI, "--store", self.store, *args],
+            capture_output=True, text=True, timeout=90)
+
+    def test_cli_status_export_classify(self):
+        p = self._run("status", "--barcode-dir", self.bdir)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("8 products in 2 databases", p.stdout)
+        self.assertIn("Staging store", p.stdout)
+        out = os.path.join(self.tmp, "out")
+        p = self._run("export", "--barcode-dir", self.bdir, "--mapping", self.mapping,
+                      "--out", out, "--verbose")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Items: 7", p.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(out, "ITEMS001.TXT")))
+        p = self._run("classify", os.path.join(out, "ITEMS001.TXT"),
+                      os.path.join(out, "ITMCAT.TXT"), os.path.join(out, "IPTMP001.TXT"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("items", p.stdout)
+        self.assertIn("categories", p.stdout)
+        self.assertIn("pricing", p.stdout)
+        p = self._run("mapping", "--barcode-dir", self.bdir, "--mapping", self.mapping)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Categories mapped", p.stdout)
+
+    def test_cli_field_selected_import_and_fields_list(self):
+        # `fields` subcommand documents supported keys/headings
+        p = self._run("fields")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        pout = p.stdout + (p.stderr or "")
+        self.assertIn("Unit SRP", pout)
+        self.assertIn("lowest_price", pout)
+        self.assertIn("Inventory QOH", pout)
+        self.assertIn("quantity_on_hand", pout)
+
+        dirty = os.path.join(self.tmp, "ITEMS001.TXT")
+        build_dirty_import_file(dirty)
+        # prices only, heading "Unit SRP", apply to a fresh target label
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir,
+                      "--mapping", self.mapping, "--fields", "Unit SRP",
+                      "--apply", "--target-label", "copos-price-cli")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Fields: Price (SRP)", p.stdout)
+        self.assertIn("3 matched", p.stdout)
+        self.assertIn("1 field conflicts", p.stdout)
+        self.assertIn("Fields applied: Price (SRP)", p.stdout)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        self.assertEqual(a["brand"], "")                # brand not selected
+        self.assertEqual(a["lowest_price"], 7.99)       # price conflict not overwritten
+        self.assertEqual(a["quantity_on_hand"], 24)
+        self.assertEqual(a["title"], "Coca-Cola 12 Pack Cans 12 oz")
+        c2 = c.execute("SELECT * FROM products WHERE upc=?", (".1001",)).fetchone()
+        self.assertEqual(c2["lowest_price"], 1.49)
+        c.close()
+        tc = sqlite3.connect(os.path.join(self.bdir, "copos-price-cli.db"))
+        tc.row_factory = sqlite3.Row
+        trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+        self.assertIsNotNone(trow)
+        self.assertEqual(trow["title"], "")
+        self.assertEqual(trow["category"], "")
+        self.assertEqual(trow["lowest_price"], 8.99)
+        self.assertEqual(trow["lookup_status"], "not_found")
+        tc.close()
+
+        # second fresh catalog: --headings alias, overwrite prices only, no new items;
+        # --overwrite-qty must NOT change quantities because qty_on_hand isn't selected.
+        bdir2 = os.path.join(self.tmp, "databases_cli2")
+        build_local_fixture(bdir2)
+        p = self._run("import-items", dirty, "--barcode-dir", bdir2,
+                      "--mapping", self.mapping, "--headings", "Unit SRP",
+                      "--overwrite", "--overwrite-qty", "--no-new", "--apply")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Fields applied: Price (SRP)", p.stdout)
+        c = sqlite3.connect(os.path.join(bdir2, "chips.db"))
+        c.row_factory = sqlite3.Row
+        a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        self.assertEqual(a["lowest_price"], 8.49)
+        self.assertEqual(a["highest_price"], 8.49)
+        self.assertEqual(a["brand"], "")
+        self.assertEqual(a["quantity_on_hand"], 24)
+        b = c.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+        self.assertEqual(b["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+        self.assertEqual(b["quantity_on_hand"], 12)
+        c.close()
+        self.assertFalse(os.path.exists(os.path.join(bdir2, "copos-import.db")))
+
+        # unknown heading is rejected before any plan/apply
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir,
+                      "--fields", "Bogus Heading")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("Unknown import field", p.stdout + p.stderr)
+
+    def test_cli_import_items_preview_apply_and_counts(self):
+        dirty = os.path.join(self.tmp, "ITEMS001.TXT")
+        build_dirty_import_file(dirty)
+        # preview only (no writes)
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir, "--mapping", self.mapping)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Plan:", p.stdout)
+        self.assertIn("3 matched", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.bdir, "copos-import.db")))
+        # apply
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir, "--mapping", self.mapping,
+                      "--apply", "--target-label", "copos-cli-new")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Applied:", p.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.bdir, "copos-cli-new.db")))
+        # counts import + apply
+        cpath = os.path.join(self.tmp, "IN202612.TXT")
+        fmt.write_table_file(cpath, fmt.COUNT_COLUMNS, [
+            {"code": A_CODE, "quantity": "20", "description": "Cola"},
+            {"code": B_CODE, "quantity": "12", "description": "Chips"}])
+        p = self._run("import-counts", cpath, "--barcode-dir", self.bdir, "--mapping", self.mapping)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Count month: 2026-12", p.stdout)
+        self.assertIn("variances=1", p.stdout)
+        p = self._run("counts", "--barcode-dir", self.bdir, "--mapping", self.mapping, "--apply")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Applied quantities: 2 rows updated", p.stdout)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], 20)
+        c.close()
+        # report runs on an empty store
+        p = self._run("report")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Sales:", p.stdout)
+        # tlog import via CLI
+        tpath = os.path.join(self.tmp, "tx121926.txt")
+        hdr = {"txn_type": "S", "record_type": "H", "sale_date": "12/19/2026", "sale_no": "1",
+               "gross_sale": "7.99", "total_sale": "7.99", "sales_tax_total": "0.00",
+               "net_sale": "7.99", "cashier": "BR", "register_no": "1", "items_in_sale": "1"}
+        ln = {"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026", "sale_no": "1",
+              "item_code": A_CODE, "qty_sold": "1", "extension": "7.99", "price_used": "7.99"}
+        fmt.write_tlog_file(tpath, [{"txn_type": "S", "header": hdr, "lines": [ln]}])
+        p = self._run("import-tlog", tpath)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("transactions=1", p.stdout)
+        p = self._run("report")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Sales: 1", p.stdout)
+
+
+class GuiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-gui-")
+        try:
+            import tkinter as tk
+            r = tk.Tk()
+            r.withdraw()
+            r.destroy()
+        except Exception as exc:  # noqa: BLE001 - headless skip
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.skipTest(f"no display available for Tk: {exc}")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.mapping = os.path.join(self.tmp, "mapping.json")
+        self.store = os.path.join(self.tmp, "bridge.db")
+        self.import_file = os.path.join(self.tmp, "ITEMS001.TXT")
+        build_dirty_import_file(self.import_file)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _pump(self, app, seconds=0.15):
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            app.update()
+            time.sleep(0.01)
+
+    def test_gui_export_preview_edit_import_apply(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            self.assertIsNotNone(app.catalog)
+            self.assertIsNotNone(app.built)
+            self.assertGreater(len(app.prev_tree.get_children()), 0)
+            self.assertEqual(len(app.prev_tree.get_children()), 7)
+            self.assertEqual(len(app.map_tree.get_children()), len(app.catalog["categories"]))
+            self.assertIn("8 local products", app.export_summary.cget("text"))
+            # edit mapping entry programmatically and via dialog close
+            app.set_mapping_entry("Beverages", code="BEV", description="Beverages Dept",
+                                  department="9", random_weight="N", margin="40")
+            self.assertEqual(app.mapping.category("Beverages")["code"], "BEV")
+            self.assertEqual(app.mapping.category("Beverages")["department"], "9")
+            app.reload_export_preview()
+            built = app.built
+            a_row = next(r for r in built["items"] if r["code"] == A_CODE)
+            self.assertEqual(a_row["category_code"], "BEV")
+            self.assertEqual(a_row["department"], "9")
+            # mapping dialog opens a Toplevel with fields
+            dlg = app.open_mapping_dialog("Beverages")
+            app.update()
+            self.assertTrue(dlg.winfo_exists())
+            dlg.destroy()
+            app.update()
+            out = os.path.join(self.tmp, "gui-out")
+            manifest = app.generate_export(out)
+            self.assertNotIn("error", manifest)
+            self.assertTrue(os.path.isfile(os.path.join(out, "ITEMS001.TXT")))
+            self.assertIn("Generated CoPOS files", app.log_text.get("1.0", "end"))
+            # --- import preview ---
+            app.add_import_files([self.import_file])
+            self.assertEqual(len(app.import_files), 1)
+            plan = app.preview_import()
+            self._pump(app)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan["counts"]["matched"], 3)
+            self.assertEqual(plan["counts"]["new"], 3)
+            self.assertEqual(len(app.import_tree.get_children()), 6)
+            self.assertIn("matched", app.import_status.cget("text"))
+            # apply with target label (creation is opt-in; default is update-only)
+            self.assertFalse(app.apply_new_var.get())
+            app.apply_new_var.set(True)
+            app.target_var.set("copos-gui-target")
+            res = app.apply_import()
+            self._pump(app)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["added"], 3)
+            self.assertTrue(os.path.isfile(os.path.join(self.bdir, "copos-gui-target.db")))
+            self.assertIn("Applied import", app.log_text.get("1.0", "end"))
+            c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(row["brand"], "KOCO")
+            c.close()
+            # after apply, export preview refreshed & import plan cleared
+            self.assertIsNone(app.plan)
+            # clear import files
+            app.clear_import_files()
+            self.assertEqual(app.import_files, [])
+            self.assertEqual(app.import_tree.get_children(), ())
+        finally:
+            app._on_close()
+
+    def test_gui_field_selection_prices_only(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            # defaults: all field checkboxes ticked => None (all fields)
+            self.assertIsNone(app.selected_import_fields())
+            app.add_import_files([self.import_file])
+            # choose Price only (accepts heading too)
+            app.set_import_fields(["Unit SRP"])
+            self.assertEqual(app.selected_import_fields(), ["price"])
+            self.assertTrue(app.field_vars["price"].get())
+            self.assertFalse(app.field_vars["title"].get())
+            plan = app.preview_import()
+            self._pump(app)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan["selected_fields"], ["price"])
+            self.assertEqual(plan["counts"]["conflicts"], 1)  # price conflict only
+            self.assertIn("Price (SRP)", app.import_log_status.cget("text"))
+            self.assertEqual(len(app.import_tree.get_children()), 6)
+            self.assertFalse(app.apply_new_var.get())
+            app.apply_new_var.set(True)
+            app.target_var.set("copos-gui-price")
+            res = app.apply_import()
+            self._pump(app)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["fields"], ["price"])
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            c.row_factory = sqlite3.Row
+            a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(a["brand"], "")              # brand not selected
+            self.assertEqual(a["lowest_price"], 7.99)
+            self.assertEqual(a["quantity_on_hand"], 24)
+            c2 = c.execute("SELECT * FROM products WHERE upc=?", (".1001",)).fetchone()
+            self.assertEqual(c2["lowest_price"], 1.49)
+            c.close()
+            tc = sqlite3.connect(os.path.join(self.bdir, "copos-gui-price.db"))
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertIsNotNone(trow)
+            self.assertEqual(trow["lowest_price"], 8.99)
+            self.assertEqual(trow["title"], "")
+            tc.close()
+            self.assertIn("Fields applied: Price (SRP)",
+                          app.log_text.get("1.0", "end"))
+
+            # preset buttons: Vendors / Costs / Prices only / All fields
+            app._select_vendors_only()
+            self.assertEqual(app.selected_import_fields(), ["vendor"])
+            app._select_costs_only()
+            self.assertEqual(app.selected_import_fields(), ["cost"])
+            app._select_prices_only()
+            self.assertEqual(app.selected_import_fields(), ["price"])
+            app._select_all_fields()
+            self.assertIsNone(app.selected_import_fields())
+            # previewing again with all fields shows both conflicts
+            plan_all = app.preview_import()
+            self._pump(app)
+            self.assertIsNone(plan_all["selected_fields"])
+            self.assertEqual(plan_all["counts"]["conflicts"], 2)
+
+            # no field ticked: preview/apply refuse cleanly
+            for var in app.field_vars.values():
+                var.set(False)
+            with self.assertRaises(ValueError):
+                app.selected_import_fields()
+            self.assertIsNone(app.preview_import())
+            self.assertIn("Select at least one field", app.log_text.get("1.0", "end"))
+            err = app.apply_import()
+            self.assertIn("error", err)
+        finally:
+            app._on_close()
+
+
+    def test_gui_create_new_items_off_by_default_and_confirm_dialog(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            self.assertFalse(app.apply_new_var.get())
+            app.add_import_files([self.import_file])
+            plan = app.preview_import()
+            self._pump(app)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan["counts"]["new"], 3)
+            app.apply_new_var.set(True)
+            target = "copos-gui-confirm"
+            app.target_var.set(target)
+            seen = {}
+            orig = bridge_app.messagebox.askyesno
+            bridge_app.messagebox.askyesno = lambda title, msg, **kw: (seen.update(title=title, msg=msg) or False)
+            try:
+                res = app._apply_clicked()
+            finally:
+                bridge_app.messagebox.askyesno = orig
+            self.assertIsNone(res)
+            self.assertIn("Are you sure you want to write 3 new items?", seen["msg"])
+            self.assertFalse(os.path.exists(os.path.join(self.bdir, target + ".db")))
+            self.assertIsNotNone(app.plan)
+        finally:
+            app._on_close()
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
+
+class ExistingTargetModernSchemaTests(unittest.TestCase):
+    def test_new_item_fills_empty_srp_on_modern_existing_target_row(self):
+        tmp = tempfile.mkdtemp(prefix="cb-target-srp-")
+        try:
+            bdir = os.path.join(tmp, "databases")
+            os.makedirs(bdir)
+            target = os.path.join(bdir, "target.db")
+            c = sqlite3.connect(target)
+            c.execute("""CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                vendor TEXT DEFAULT '', description TEXT DEFAULT '', category TEXT DEFAULT '',
+                size TEXT DEFAULT '', srp REAL, cost REAL, shelf_stock INTEGER DEFAULT 0,
+                back_stock INTEGER DEFAULT 0, quantity_on_hand INTEGER DEFAULT 0,
+                lookup_status TEXT DEFAULT '', lookup_sources TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '', updated_by TEXT DEFAULT '',
+                created_at TEXT DEFAULT '', rev INTEGER DEFAULT 0)""")
+            c.execute(
+                "INSERT INTO products(upc, title, brand, category, size, srp, quantity_on_hand) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("031200001234", "Existing Name", "", "", "", None, 0),
+            )
+            c.commit()
+            c.close()
+            plan = {
+                "selected_fields": ["title", "price"],
+                "entries": [{
+                    "status": "new", "canonical_key": "031200001234",
+                    "item_code": "031200001234", "local": None, "conflicts": [],
+                    "fill": {
+                        "upc": "031200001234", "title": "Existing Name",
+                        "lowest_price": 8.99, "highest_price": 8.99,
+                    },
+                }],
+            }
+            res = tr.apply_import_plan(plan, bdir, target_label="target", apply_new=True)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(target)
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT srp, title FROM products WHERE upc=?", ("031200001234",)).fetchone()
+            c.close()
+            self.assertEqual(row["srp"], 8.99)
+            self.assertEqual(row["title"], "Existing Name")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TlogInterleaveAndCategoryTests(unittest.TestCase):
+    def test_interleaved_tlog_records_group_by_type_date_and_doc_no(self):
+        hdr_s = {k: "" for k in fmt.TLOG_SALE_HEADER}
+        hdr_s.update({"txn_type": "S", "record_type": "H", "sale_date": "12/19/2026",
+                      "sale_no": "3", "register_no": "1", "items_in_sale": "1",
+                      "total_sale": "7.99", "net_sale": "7.99", "sale_time": "8:12 AM"})
+        line_s = {k: "" for k in fmt.TLOG_SALE_LINE}
+        line_s.update({"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026",
+                       "sale_no": "3", "item_code": A_CODE, "qty_sold": "1",
+                       "extension": "7.99"})
+        hdr_r = {k: "" for k in fmt.TLOG_RETURN_HEADER}
+        hdr_r.update({"txn_type": "R", "record_type": "H", "return_date": "12/19/2026",
+                      "return_no": "1", "register_no": "1", "returned_items": "1",
+                      "return_time": "9:30 AM", "total_return": "5.29", "net_return": "5.29"})
+        line_r = {k: "" for k in fmt.TLOG_RETURN_LINE}
+        line_r.update({"txn_type": "R", "record_type": "L", "return_date": "12/19/2026",
+                       "return_no": "1", "item_code": B_CODE, "qty_returned": "1",
+                       "extension": "5.29"})
+        raw = fmt.tlog_text([
+            {"txn_type": "S", "header": hdr_s, "lines": [line_s]},
+            {"txn_type": "R", "header": hdr_r, "lines": [line_r]},
+        ]).splitlines()
+        # S header, then R header, R line, then the S line delayed to the end
+        reordered = "\n".join([raw[0], raw[2], raw[3], raw[1]]) + "\n"
+        parsed = fmt.parse_tlog_text(reordered)
+        self.assertEqual(len(parsed), 2)
+        by_type = {t["txn_type"]: t for t in parsed}
+        self.assertEqual(by_type["S"]["header"]["sale_no"], "3")
+        self.assertEqual(by_type["S"]["lines"][0]["item_code"], A_CODE)
+        self.assertEqual(by_type["R"]["header"]["return_no"], "1")
+        self.assertEqual(by_type["R"]["lines"][0]["item_code"], B_CODE)
+
+    def test_orphan_tlog_line_staged_and_return_time_preserved(self):
+        tmp = tempfile.mkdtemp(prefix="cb-tlog-orphan-")
+        store = BridgeStore(os.path.join(tmp, "bridge.db"))
+        try:
+            hdr_r = {k: "" for k in fmt.TLOG_RETURN_HEADER}
+            hdr_r.update({"txn_type": "R", "record_type": "H", "return_date": "12/19/2026",
+                          "return_no": "2", "register_no": "1", "returned_items": "bad",
+                          "return_time": "9:45 AM", "total_return": "5.29", "net_return": "5.29"})
+            line_r = {k: "" for k in fmt.TLOG_RETURN_LINE}
+            line_r.update({"txn_type": "R", "record_type": "L", "return_date": "12/19/2026",
+                           "return_no": "2", "item_code": B_CODE, "qty_returned": "1",
+                           "extension": "5.29"})
+            orphan_line = {k: "" for k in fmt.TLOG_SALE_LINE}
+            orphan_line.update({"txn_type": "S", "record_type": "L",
+                                "sale_date": "12/18/2026", "sale_no": "7",
+                                "item_code": A_CODE, "qty_sold": "2", "extension": "15.98"})
+            txns = [
+                {"txn_type": "R", "header": hdr_r, "lines": [line_r]},
+                {"txn_type": "S", "header": None, "lines": [orphan_line], "_orphan": True},
+            ]
+            res = store.upsert_sales(txns, source_file="tx.txt")
+            self.assertEqual(res["headers"], 2)
+            self.assertEqual(res["lines"], 2)
+            rrow = store.conn.execute(
+                "SELECT time, items_count FROM sales WHERE txn_type='R'").fetchone()
+            self.assertEqual(rrow["time"], "9:45 AM")
+            self.assertEqual(rrow["items_count"], 0)
+            orphan = store.conn.execute(
+                "SELECT COUNT(*) FROM sale_lines WHERE txn_date='12/18/2026'").fetchone()[0]
+            self.assertEqual(orphan, 1)
+        finally:
+            store.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_matched_plan_category_resolves_from_staged_category_file(self):
+        tmp = tempfile.mkdtemp(prefix="cb-cat-match-")
+        try:
+            code = "031200001234"
+            catalog = {
+                "rows": [{
+                    "upc": code, "canonical_key": nz.canonical_code(code),
+                    "source_db": "Default", "source_slug": "default",
+                    "source_file": os.path.join(tmp, "default.db"),
+                    "title": "Test Product", "brand": "", "category": "", "size": "",
+                    "price": 5.99, "qty": 10,
+                }],
+                "categories": [],
+                "databases": [{"slug": "default", "label": "Default"}],
+            }
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            plan = tr.build_import_plan([{
+                "item_code": code, "canonical_key": nz.canonical_code(code),
+                "description": "Test Product", "category_code": "BEVX",
+                "brand_code": "", "pack_size": "", "unit_srp": 6.49,
+            }], catalog, mapping, categories_by_code={
+                "BEVX": {"code": "BEVX", "description": "Beverages"},
+            }, fields=["category"])
+            entry = plan["entries"][0]
+            self.assertEqual(entry["status"], "matched")
+            self.assertEqual(entry["fill"].get("category"), "Beverages")
+            self.assertEqual(entry["copos_category_display"], "Beverages")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class VendorCostFieldSelectionTests(unittest.TestCase):
+    MODERN_SCHEMA = """
+        CREATE TABLE products (
+            upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+            vendor TEXT DEFAULT '', description TEXT DEFAULT '', category TEXT DEFAULT '',
+            gpc_category TEXT DEFAULT '', size TEXT DEFAULT '', image_url TEXT DEFAULT '',
+            srp REAL, cost REAL, shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+            quantity_on_hand INTEGER DEFAULT 0, allergens TEXT DEFAULT '', ingredients TEXT DEFAULT '',
+            nutriments TEXT DEFAULT '', lookup_status TEXT DEFAULT '', lookup_sources TEXT DEFAULT '',
+            last_scanned_at TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+            rev INTEGER DEFAULT 0, created_by TEXT DEFAULT '', updated_by TEXT DEFAULT '')
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-vendor-cost-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir)
+        db = os.path.join(self.bdir, "chips.db")
+        c = sqlite3.connect(db)
+        c.executescript(self.MODERN_SCHEMA)
+        c.execute(
+            "INSERT INTO products(upc,title,brand,vendor,category,size,srp,cost,quantity_on_hand) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (A_CODE, "Coca-Cola 12 Pack", "", "UNFI", "Beverages", "12 oz", 7.99, 4.00, 24))
+        c.commit(); c.close()
+        self.mapping_path = os.path.join(self.tmp, "mapping.json")
+        self.mapping = tr.MappingConfig(self.mapping_path)
+        self.catalog = tr.load_local_catalog(self.bdir)
+        self.items_path = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(self.items_path, fmt.ITEM_COLUMNS, [
+            copos_row(code="0" + A_CODE, description="Coca-Cola 12 Pack",
+                      brand_code="KOCO", unit_srp="$8.49", unit_cost="$5.25",
+                      vendor_code="ACME", pack_size="12 oz", qty_on_hand="9"),
+            copos_row(code=".1002", description="Local Honey", vendor_code="ACME",
+                      unit_cost="5.25", unit_srp="8.99", pack_size="1 lb",
+                      qty_on_hand="4", category_code=""),
+        ])
+        self.rows = tr.parse_copos_items_file(self.items_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_vendor_and_cost_heading_resolution(self):
+        self.assertEqual(tr.resolve_field_selection("Vendor Code"), ["vendor"])
+        self.assertEqual(tr.resolve_field_selection(["Vendor"]), ["vendor"])
+        self.assertEqual(tr.resolve_field_selection("Unit Cost"), ["cost"])
+        self.assertEqual(tr.resolve_field_selection("cost,vendor"), ["cost", "vendor"])
+        help_text = "\n".join(tr.import_field_help_lines())
+        self.assertIn("Vendor Code", help_text)
+        self.assertIn("Unit Cost", help_text)
+        self.assertEqual(tr.field_selection_label(["vendor"]), "Vendor (Vendor Code)")
+        self.assertEqual(tr.field_selection_label(["cost"]), "Cost (Unit Cost)")
+
+    def test_vendor_only_amends_vendor_without_touching_cost_or_price(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Vendor Code"])
+        self.assertEqual(plan["selected_fields"], ["vendor"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        self.assertEqual(matched["fill"], {})
+        self.assertEqual(matched["conflicts"],
+                         [{"field": "vendor", "ours": "UNFI", "copos": "ACME"}])
+        new = next(e for e in plan["entries"] if e["status"] == "new")
+        self.assertEqual(new["fill"].get("vendor"), "ACME")
+        self.assertNotIn("cost", new["fill"])
+        self.assertNotIn("title", new["fill"])
+        res = tr.apply_import_plan(plan, self.bdir, target_label="copos-vendor",
+                                   apply_new=False, overwrite=True)
+        self.assertEqual(res["updated"], 1)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        row = c.execute("SELECT vendor, cost, srp FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        c.close()
+        self.assertEqual(row["vendor"], "ACME")
+        self.assertEqual(row["cost"], 4.00)
+        self.assertEqual(row["srp"], 7.99)
+
+    def test_cost_only_amends_cost_without_touching_vendor_or_price(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Unit Cost"])
+        self.assertEqual(plan["selected_fields"], ["cost"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        self.assertEqual(matched["fill"], {})
+        self.assertEqual(matched["conflicts"],
+                         [{"field": "cost", "ours": 4.0, "copos": 5.25}])
+        new = next(e for e in plan["entries"] if e["status"] == "new")
+        self.assertEqual(new["fill"].get("cost"), 5.25)
+        self.assertNotIn("vendor", new["fill"])
+        res = tr.apply_import_plan(plan, self.bdir, target_label="copos-cost",
+                                   apply_new=False, overwrite=True)
+        self.assertEqual(res["updated"], 1)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        row = c.execute("SELECT vendor, cost, srp FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        c.close()
+        self.assertEqual(row["vendor"], "UNFI")
+        self.assertEqual(row["cost"], 5.25)
+        self.assertEqual(row["srp"], 7.99)
+
+
+class CoPosSimDatabaseBackendTests(unittest.TestCase):
+    """Bridge can run directly on the built copos-sim CoPOS items database."""
+    SCHEMA = """
+        CREATE TABLE categories (code TEXT PRIMARY KEY, description TEXT DEFAULT '');
+        CREATE TABLE items (
+            code TEXT PRIMARY KEY, description TEXT DEFAULT '', department TEXT DEFAULT '',
+            category_code TEXT DEFAULT '', brand_code TEXT DEFAULT '', vendor_code TEXT DEFAULT '',
+            vendor_sku TEXT DEFAULT '', unit_cost REAL, margin REAL, unit_srp REAL,
+            case_cost REAL, case_retail REAL, qty_case REAL, break_pack TEXT DEFAULT '',
+            single_item_price REAL, member_price REAL, pack_size TEXT DEFAULT '',
+            item_units TEXT DEFAULT '', food_item TEXT DEFAULT '', random_weight TEXT DEFAULT '',
+            ebt_eligible TEXT DEFAULT '', discountable TEXT DEFAULT '', taxable TEXT DEFAULT '',
+            shelf_tags TEXT DEFAULT '', receipt_desc TEXT DEFAULT '', location TEXT DEFAULT '',
+            hotlist TEXT DEFAULT '', bottle_deposit REAL, tare_weight REAL, expiry_days REAL,
+            keyword1 TEXT DEFAULT '', keyword2 TEXT DEFAULT '', keyword3 TEXT DEFAULT '',
+            keyword4 TEXT DEFAULT '', keyword5 TEXT DEFAULT '', keyword6 TEXT DEFAULT '',
+            keyword7 TEXT DEFAULT '', shelf_tag_status TEXT DEFAULT '',
+            green_local TEXT DEFAULT '', green_regional TEXT DEFAULT '', green_organic TEXT DEFAULT '',
+            green_free_range TEXT DEFAULT '', green_fair_trade TEXT DEFAULT '', green_p6 TEXT DEFAULT '',
+            green_independent TEXT DEFAULT '', green_non_gmo TEXT DEFAULT '', basics TEXT DEFAULT '',
+            custom TEXT DEFAULT '', qty_received REAL, sale_price REAL, sale_cost REAL,
+            sale_starts TEXT DEFAULT '', sale_ends TEXT DEFAULT '',
+            sale_with_member_disc TEXT DEFAULT '', sale_members_only TEXT DEFAULT '',
+            flyer_type TEXT DEFAULT '', member_sale_price REAL, member_sale_starts TEXT DEFAULT '',
+            member_sale_ends TEXT DEFAULT '', member_sale_with_disc TEXT DEFAULT '',
+            qty_on_hand REAL, reorder_level REAL, ideal_level REAL, out_of_stock TEXT DEFAULT '',
+            age_minimum TEXT DEFAULT '', active TEXT DEFAULT '', date_added TEXT DEFAULT '',
+            date_last_sold TEXT DEFAULT '', sales_6mo REAL, alt_code TEXT DEFAULT '',
+            signage_text TEXT DEFAULT '', item_int INTEGER, allergen_string TEXT DEFAULT '',
+            created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-sim-backend-")
+        self.db = os.path.join(self.tmp, "copos-sim.db")
+        c = sqlite3.connect(self.db)
+        c.executescript(self.SCHEMA)
+        c.execute("INSERT INTO categories(code,description) VALUES('BEV','Beverages')")
+        c.execute(
+            "INSERT INTO items(code,description,category_code,brand_code,vendor_code,unit_cost,"
+            "unit_srp,pack_size,item_units,active,qty_on_hand,item_int,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (A_CODE, "Coca-Cola 12 Pack", "BEV", "KOCO", "UNFI", 4.00, 7.99,
+             "12 oz", "EA", "Y", 24.0, 101, "2026-12-18", "2026-12-18"))
+        c.commit(); c.close()
+        self.catalog = tr.load_local_catalog(self.db)
+        self.mapping = tr.MappingConfig(os.path.join(self.tmp, "mapping.json"))
+        self.items_path = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(self.items_path, fmt.ITEM_COLUMNS, [
+            copos_row(code="0" + A_CODE, description="Coca-Cola 12 Pack",
+                      category_code="BEV", brand_code="KOCO", vendor_code="ACME",
+                      unit_cost="$5.25", unit_srp="$8.49", pack_size="12 oz",
+                      qty_on_hand="9", item_units="EA"),
+            copos_row(code="049000042566", description="New Sim Item",
+                      vendor_code="ACME", unit_cost="2.50", unit_srp="4.99",
+                      pack_size="1 CT", qty_on_hand="4", item_units="EA"),
+        ])
+        self.rows = tr.parse_copos_items_file(self.items_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _item(self, code):
+        c = sqlite3.connect(self.db); c.row_factory = sqlite3.Row
+        try:
+            r = c.execute("SELECT * FROM items WHERE code=?", (code,)).fetchone()
+            return dict(r) if r else None
+        finally:
+            c.close()
+
+    def test_catalog_reads_copos_db_by_default_and_export_previews(self):
+        self.assertEqual(self.catalog["backend"], "copos_db")
+        self.assertEqual(len(self.catalog["rows"]), 1)
+        row = self.catalog["rows"][0]
+        self.assertEqual(row["upc"], A_CODE)
+        self.assertEqual(row["vendor"], "UNFI")
+        self.assertEqual(row["cost"], 4.0)
+        self.assertEqual(row["category"], "Beverages")
+        self.assertTrue(row["has_vendor"])
+        self.assertTrue(row["has_cost"])
+        self.assertTrue(tr.default_sim_db_path().endswith(os.path.join("copos-sim", "copos-sim.db")))
+        built = tr.build_export_rows(self.mapping, self.catalog)
+        self.assertEqual(built["summary"]["items"], 1)
+        self.assertEqual(built["items"][0]["vendor_code"], "UNFI")
+
+    def test_vendor_cost_and_price_amend_items_row_with_backup(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Vendor Code", "Unit Cost", "Unit SRP"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        conflicts = {c["field"]: c for c in matched["conflicts"]}
+        self.assertEqual(conflicts["vendor"]["copos"], "ACME")
+        self.assertEqual(conflicts["cost"]["copos"], 5.25)
+        self.assertEqual(conflicts["price"]["copos"], 8.49)
+        res = tr.apply_import_plan(plan, self.db, overwrite=True, apply_new=False)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["added"], 0)
+        self.assertEqual(os.path.abspath(res["target_db"]), os.path.abspath(self.db))
+        row = self._item(A_CODE)
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["unit_cost"], 5.25)
+        self.assertEqual(row["unit_srp"], 8.49)
+        self.assertEqual(row["description"], "Coca-Cola 12 Pack")
+        self.assertEqual(row["qty_on_hand"], 24.0)
+        # backup placed next to the sim database, not inside the file path
+        self.assertTrue(os.path.isdir(res["backup_dir"]))
+        self.assertTrue(os.path.isfile(os.path.join(res["backup_dir"], "copos-sim.db")))
+
+    def test_new_item_inserts_into_copos_items_and_existing_target_fills_empty(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["title", "vendor", "cost", "price"])
+        res = tr.apply_import_plan(plan, self.db, apply_new=True)
+        self.assertEqual(res["added"], 1)
+        row = self._item("049000042566")
+        self.assertEqual(row["description"], "New Sim Item")
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["unit_cost"], 2.50)
+        self.assertEqual(row["unit_srp"], 4.99)
+        self.assertEqual(row["active"], "Y")
+        self.assertGreater(row["item_int"], 101)
+        # new target row existing: fill-empty only, never silently overwrite
+        p2 = os.path.join(self.tmp, "ITEMS002.TXT")
+        fmt.write_table_file(p2, fmt.ITEM_COLUMNS, [
+            copos_row(code="049000042566", description="Different Desc",
+                      vendor_code="OTHER", unit_cost="9.99", unit_srp="12.99")
+        ], preamble=fmt.item_preamble())
+        plan2 = tr.build_import_plan(tr.parse_copos_items_file(p2),
+                                     tr.load_local_catalog(self.db), self.mapping,
+                                     fields=["title", "vendor", "cost", "price"])
+        res2 = tr.apply_import_plan(plan2, self.db, apply_new=True)
+        self.assertEqual(res2["updated"], 0)
+        row2 = self._item("049000042566")
+        self.assertEqual(row2["description"], "New Sim Item")
+        self.assertEqual(row2["vendor_code"], "ACME")
+        self.assertEqual(row2["unit_cost"], 2.50)
+
+    def test_counts_apply_updates_items_qty_on_hand(self):
+        store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+        try:
+            counts_text = "Item Code\tQuantity\n" + A_CODE + "\t42\n"
+            path = os.path.join(self.tmp, "IN202612.TXT")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(counts_text)
+            rows, month = tr.parse_copos_counts_file(path)
+            store.upsert_counts(rows, count_month=month or "2026-12", source_file="IN202612.TXT")
+            comp = tr.compare_counts(store, self.catalog, count_month="2026-12")
+            self.assertEqual(comp["totals"]["matched"], 1)
+            res = tr.apply_counts(comp, self.db)
+            self.assertEqual(res["updated"], 1)
+            self.assertEqual(self._item(A_CODE)["qty_on_hand"], 42.0)
+        finally:
+            store.close()
+
+
+class DatabaseScopeAndSequentialFieldTests(unittest.TestCase):
+    def test_database_scope_and_sequential_price_vendor_cost_preserve_all_fields(self):
+        tmp = tempfile.mkdtemp(prefix="cb-scope-seq-")
+        try:
+            bdir = os.path.join(tmp, "databases")
+            build_local_fixture(bdir)
+            cat = tr.load_local_catalog(bdir)
+            self.assertEqual(len(cat["databases"]), 2)
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            scope_path = os.path.join(tmp, "ITEMS001.TXT")
+            fmt.write_table_file(scope_path, fmt.ITEM_COLUMNS, [
+                copos_row(code=D_CODE, description="Duplicate Chips", unit_srp="9.99",
+                          unit_cost="5.00", vendor_code="ACME"),
+            ], preamble=fmt.item_preamble())
+            rows = tr.parse_copos_items_file(scope_path)
+            # Scope: dairy only -> duplicate D_CODE matches the dairy row only.
+            d_key = nz.canonical_code(D_CODE)
+            dairy_plan = tr.build_import_plan(rows, cat, mapping, fields=["price"], db_slugs=["dairy"])
+            d_entry = next(e for e in dairy_plan["entries"] if e["canonical_key"] == d_key)
+            self.assertEqual(d_entry["local"]["db"], "Dairy")
+            chips_plan = tr.build_import_plan(rows, cat, mapping, fields=["price"], db_slugs=["chips"])
+            d_entry2 = next(e for e in chips_plan["entries"] if e["canonical_key"] == d_key)
+            self.assertEqual(d_entry2["local"]["db"], "Chips")
+            self.assertLess(dairy_plan["local_rows"], len(cat["rows"]))
+            # Scope apply touches only the selected database.
+            bdir2 = os.path.join(tmp, "databases2")
+            build_local_fixture(bdir2)
+            cat2 = tr.load_local_catalog(bdir2)
+            plan2 = tr.build_import_plan(rows, cat2, mapping, fields=["price"], db_slugs=["dairy"])
+            res = tr.apply_import_plan(plan2, bdir2, apply_new=False, overwrite=True)
+            self.assertGreaterEqual(res["updated"], 1)
+            self.assertTrue(os.path.isdir(res["backup_dir"]))
+            # only copied files touched are dairy.db
+            backed = sorted(f for f in os.listdir(res["backup_dir"]) if f != "manifest.json")
+            self.assertEqual(backed, ["dairy.db"])
+            self.assertTrue(os.path.isfile(os.path.join(res["backup_dir"], "manifest.json")))
+
+            # Sequential price -> vendor/cost imports must preserve every field.
+            db = os.path.join(tmp, "copos-sim.db")
+            c = sqlite3.connect(db)
+            c.executescript(CoPosSimDatabaseBackendTests.SCHEMA)
+            c.execute("INSERT INTO categories(code,description) VALUES('BEV','Beverages')")
+            c.execute(
+                "INSERT INTO items(code,description,vendor_code,unit_cost,unit_srp,qty_on_hand,item_int,active) "
+                "VALUES(?,?,?,?,?,?,?,?)", (A_CODE, "Cola", "", None, None, 24.0, 10, "Y"))
+            c.commit(); c.close()
+            self.assertEqual(tr.resolve_database_scope(cat, ["Dairy"]), ["dairy"])
+            with self.assertRaises(ValueError):
+                tr.resolve_database_scope(cat, ["NoSuchDb"])
+
+            def items_file(name, **fields):
+                p = os.path.join(tmp, name)
+                fmt.write_table_file(p, fmt.ITEM_COLUMNS, [copos_row(code=A_CODE, description="Cola", **fields)],
+                                     preamble=fmt.item_preamble())
+                return tr.parse_copos_items_file(p)
+
+            price_rows = items_file("ITEMS-P.TXT", unit_srp="8.99")
+            cat_db = tr.load_local_catalog(db)
+            p_plan = tr.build_import_plan(price_rows, cat_db, mapping, fields=["Unit SRP"])
+            r1 = tr.apply_import_plan(p_plan, db, apply_new=False, overwrite=True)
+            self.assertEqual(r1["updated"], 1)
+            cat_db = tr.load_local_catalog(db)
+            vc_rows = items_file("ITEMS-VC.TXT", vendor_code="ACME", unit_cost="5.25")
+            vc_plan = tr.build_import_plan(vc_rows, cat_db, mapping, fields=["Vendor Code", "Unit Cost"])
+            r2 = tr.apply_import_plan(vc_plan, db, apply_new=False, overwrite=True)
+            self.assertEqual(r2["updated"], 1)
+            c = sqlite3.connect(db); c.row_factory = sqlite3.Row
+            row = dict(c.execute("SELECT vendor_code, unit_cost, unit_srp FROM items WHERE code=?", (A_CODE,)).fetchone())
+            c.close()
+            self.assertEqual(row, {"vendor_code": "ACME", "unit_cost": 5.25, "unit_srp": 8.99})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class GuiScopeCountsAndXlsxTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-gui-scope-")
+        try:
+            import tkinter as tk
+            r = tk.Tk(); r.withdraw(); r.destroy()
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.skipTest(f"no display available for Tk: {exc}")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.mapping = os.path.join(self.tmp, "mapping.json")
+        self.store = os.path.join(self.tmp, "bridge.db")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _pump(self, app, seconds=0.15):
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            app.update(); time.sleep(0.01)
+
+    def test_gui_scope_restricts_preview_and_counts_apply(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            self.assertIsNone(app.selected_database_slugs())  # all checked by default
+            self.assertEqual(set(app.db_scope_vars), {"chips", "dairy"})
+            app.db_scope_vars["chips"].set(False)
+            app._on_db_scope_changed()
+            self._pump(app)
+            self.assertEqual(app.selected_database_slugs(), ["dairy"])
+            self.assertEqual(len(app._export_catalog["databases"]), 1)
+            self.assertEqual(app._export_catalog["databases"][0]["label"], "Dairy")
+            # Import preview match for duplicate D_CODE is limited to Dairy.
+            scope_file = os.path.join(self.tmp, "ITEMS001.TXT")
+            fmt.write_table_file(scope_file, fmt.ITEM_COLUMNS, [
+                copos_row(code=D_CODE, description="Duplicate Chips", unit_srp="9.99"),
+            ], preamble=fmt.item_preamble())
+            app.add_import_files([scope_file])
+            app.set_import_fields(["price"])
+            app.apply_new_var.set(False)
+            app.target_var.set("Dairy")
+            plan = app.preview_import()
+            self._pump(app)
+            entry = next(e for e in plan["entries"] if e["canonical_key"] == nz.canonical_code(D_CODE))
+            self.assertEqual(entry["status"], "matched")
+            self.assertEqual(entry["local"]["db"], "Dairy")
+            # Counts compare/apply from GUI with the same database scope.
+            counts_file = os.path.join(self.tmp, "IN202612.TXT")
+            fmt.write_table_file(counts_file, fmt.COUNT_COLUMNS, [
+                {"code": D_CODE, "quantity": "9", "break_pack": "", "description": "Duplicate Chips"},
+                {"code": A_CODE, "quantity": "5", "break_pack": "", "description": "Chips only"},
+            ])
+            app.clear_import_files()
+            app.add_import_files([counts_file])
+            app.preview_import()
+            self._pump(app)
+            comp = app.compare_counts_preview()
+            self._pump(app)
+            self.assertEqual(comp["totals"]["matched"], 1)  # A_CODE ignored (outside Dairy)
+            d_entry = next(e for e in comp["entries"] if e["item_code"] == D_CODE)
+            self.assertEqual(d_entry["status"], "variance")
+            self.assertEqual(d_entry["local"]["db"], "Dairy")
+            res = app.apply_counts_import()
+            self._pump(app)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(self.bdir, "dairy.db"))
+            self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (D_CODE,)).fetchone()[0], 9)
+            c.close()
+            c2 = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            self.assertEqual(c2.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], 24)
+            c2.close()
+        finally:
+            try: app.destroy()
+            except Exception: pass
+
+    def test_parse_copos_items_xlsx_roundtrip(self):
+        import zipfile
+        path = os.path.join(self.tmp, "items.xlsx")
+        cols = ["UPC/PLU", "Description", "Vendor Code", "Unit Cost", "Unit SRP", "Inventory QOH", "Active"]
+        row_vals = [A_CODE, "Cola 12pk", "ACME", "5.25", "8.99", "24", "Y"]
+        def cell(c, r, v):
+            return f'<c r="{c}{r}" t="inlineStr"><is><t>{v}</t></is></c>'
+        row1 = "".join(cell(chr(65+i), 1, h) for i, h in enumerate(cols))
+        row2 = "".join(cell(chr(65+i), 2, v) for i, v in enumerate(row_vals))
+        sheet = f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{row1}</row><row r="2">{row2}</row></sheetData></worksheet>'
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Items" sheetId="1"/></sheets></workbook>')
+            z.writestr("xl/worksheets/sheet1.xml", sheet)
+        items, meta = tr.parse_copos_items_xlsx_file(path)
+        self.assertEqual(len(items), 1)
+        row = items[0]
+        self.assertEqual(row["canonical_key"], nz.canonical_code(A_CODE))
+        self.assertEqual(row["unit_srp"], 8.99)
+        self.assertEqual(row["unit_cost"], 5.25)
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["qty_on_hand"], 24.0)
+
+
+# ---------------------------------------------------------------------------
+# Reversible import backups + synthetic fixture contract
+# ---------------------------------------------------------------------------
+class TestBackupLedger(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir, exist_ok=True)
+        self.db = os.path.join(self.bdir, "chips.db")
+        c = sqlite3.connect(self.db)
+        c.execute("CREATE TABLE products (upc TEXT PRIMARY KEY, title TEXT, srp REAL)")
+        c.execute("INSERT INTO products VALUES ('012000161001', 'Old', 1.99)")
+        c.commit(); c.close()
+        self.ledger = bk.BackupLedger(self.bdir)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_snapshot_manifest_ledger_and_restore(self):
+        new_db = os.path.join(self.bdir, "new-aisle.db")
+        rec = self.ledger.create(
+            "import-items", self.db, [self.db, new_db],
+            source_files=["ITEMS001.TXT"], metadata={"fields": ["title"]},
+            summary={"added": 1})
+        self.assertTrue(os.path.isdir(rec["backup_dir"]))
+        self.assertTrue(os.path.isfile(rec["manifest_path"]))
+        self.assertEqual(rec["id"], json.loads(_read(rec["manifest_path"]))["id"])
+        self.assertEqual([f["existed"] for f in rec["files"]], [True, False])
+        self.assertTrue(os.path.isfile(os.path.join(rec["backup_dir"], "chips.db")))
+        # simulate the import writes
+        c = sqlite3.connect(self.db)
+        c.execute("UPDATE products SET title = 'New', srp = 5.55")
+        c.commit(); c.close()
+        c = sqlite3.connect(new_db)
+        c.execute("CREATE TABLE products (upc TEXT)"); c.commit(); c.close()
+        self.ledger.finalize(rec["id"], summary={"added": 1, "updated": 1})
+        man = json.loads(_read(rec["manifest_path"]))
+        self.assertEqual(man["status"], "applied")
+        self.assertEqual(man["summary"]["updated"], 1)
+        res = self.ledger.restore(rec["id"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["restored"], [self.db])
+        self.assertEqual(res["removed"], [new_db])
+        self.assertFalse(os.path.exists(new_db))
+        c = sqlite3.connect(self.db)
+        row = c.execute("SELECT title, srp FROM products").fetchone()
+        c.close()
+        self.assertEqual(row, ("Old", 1.99))
+        # pre-restore safety row + restore event exist in the ledger
+        events = {r.get("event") for r in self.ledger.records(include_pruned=True)}
+        self.assertIn("pre-restore", events)
+        self.assertIn("restore", events)
+
+    def test_retention_keeps_20_and_manual_cleanup(self):
+        ids = []
+        for i in range(22):
+            rec = self.ledger.create(
+                "import-counts", self.db, [self.db],
+                metadata={"i": i}, summary={"updated": i})
+            ids.append(rec["id"])
+        active = [r for r in self.ledger.records() if r.get("event") == "import"]
+        self.assertEqual(len(active), bk.KEEP_DEFAULT)
+        all_recs = [r for r in self.ledger.records(include_pruned=True)
+                    if r.get("event") == "import"]
+        self.assertEqual(len(all_recs), 22)
+        pruned = [r for r in all_recs if r.get("pruned_at")]
+        self.assertEqual(len(pruned), 2)
+        for rec in pruned:
+            self.assertFalse(os.path.exists(rec["backup_dir"]))
+        with self.assertRaises(FileNotFoundError):
+            self.ledger.restore(ids[0])
+        keep = [r["id"] for r in active[:3]]
+        self.assertEqual(self.ledger.prune(keep=3), [r["id"] for r in active[3:]])
+        self.assertEqual(len(self.ledger.records()), 3)
+        res = self.ledger.delete(keep[0])
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(self.ledger.records()), 2)
+
+    def test_cli_backups_list_and_restore(self):
+        import copos_bridge_cli as cli
+        rec = self.ledger.create("import-items", self.db, [self.db], summary={"added": 1})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--store", os.path.join(self.tmp, "s.db"), "backups", "list",
+                           "--barcode-dir", self.bdir])
+        self.assertEqual(rc, 0)
+        self.assertIn(rec["id"], out.getvalue())
+        c = sqlite3.connect(self.db); c.execute("DELETE FROM products"); c.commit(); c.close()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--store", os.path.join(self.tmp, "s.db"), "backups", "restore",
+                           rec["id"], "--barcode-dir", self.bdir])
+        self.assertEqual(rc, 0)
+        c = sqlite3.connect(self.db)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
+        c.close()
+
+
+class TestFixturePacks(unittest.TestCase):
+    def test_manifest_hashes_and_kinds(self):
+        import hashlib
+        base = os.path.join(HERE, "fixtures")
+        for pack in ("pack-basic", "pack-edge"):
+            manifest = json.loads(_read(os.path.join(base, pack, "manifest.json")))
+            self.assertTrue(manifest.get("synthetic"))
+            for entry in manifest["files"]:
+                path = os.path.join(base, pack, entry["file"])
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                self.assertEqual(len(data), entry["bytes"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+            for fname, kind in manifest["expected"].items():
+                path = os.path.join(base, pack, fname)
+                self.assertEqual(fmt.detect_kind(path), kind, (pack, fname))
+
+    def test_fixture_pack_parses_and_edge_cases(self):
+        base = os.path.join(HERE, "fixtures")
+        items = tr.parse_copos_items_file(os.path.join(base, "pack-basic", "ITEMS001.TXT"))
+        self.assertEqual(len(items), 3)
+        self.assertEqual({i["item_code"] for i in items}, {"012000161001", "400123456003", "036000291452"})
+        cats = fmt.parse_category_text(fmt._read_text(os.path.join(base, "pack-basic", "ITMCAT.TXT")))
+        self.assertEqual(len(cats), 2)
+        txns = fmt.parse_tlog_file(os.path.join(base, "pack-basic", "tx121926.txt"))
+        self.assertEqual(len(txns), 1)
+        edge = tr.parse_copos_items_file(os.path.join(base, "pack-edge", "ITEMS001.TXT"))
+        self.assertEqual(len(edge), 3)
+        by_code = {i["item_code"]: i for i in edge}
+        self.assertIn(".1001", by_code)
+        self.assertIn("036000291452-2", by_code)
+        self.assertIn("012000161002", by_code)
+        self.assertEqual(json.loads(by_code["012000161002"]["raw_json"])["taxable"], "Y3")
+        self.assertEqual(json.loads(by_code["036000291452-2"]["raw_json"])["taxable"], "Y2")
+        self.assertEqual(by_code["036000291452-2"]["description"], "'NDUJA SPICY CALABRIAN")
+        counts = fmt.parse_counts_text(fmt._read_text(os.path.join(base, "pack-edge", "IN202701.TXT")))
+        self.assertEqual(len(counts), 3)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+class TestBackupsGui(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir, exist_ok=True)
+        self.db = os.path.join(self.bdir, "chips.db")
+        make_products_db(self.db, [{"upc": "012000161001", "title": "Chips", "srp": 3.0}])
+        self.ledger = bk.BackupLedger(self.bdir)
+        self.rec = self.ledger.create("import-items", self.db, [self.db], summary={"updated": 1})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_backups_dialog_lists_and_restores(self):
+        from bridge_app import BridgeApp
+        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "s.db"))
+        try:
+            app.update()
+            dlg = app.show_backups_dialog()
+            app.update()
+            self.assertEqual(len(dlg.tree.get_children()), 1)
+            self.assertIn(self.rec["id"], str(dlg.tree.item(dlg.tree.get_children()[0], "values")))
+            c = sqlite3.connect(self.db); c.execute("UPDATE products SET title='Changed'"); c.commit(); c.close()
+            res = dlg.restore_id(self.rec["id"], confirm=False)
+            self.assertTrue(res and res["restored"])
+            c = sqlite3.connect(self.db)
+            self.assertEqual(c.execute("SELECT title FROM products").fetchone()[0], "Chips")
+            c.close()
+            dlg.destroy()
+        finally:
+            app.destroy()

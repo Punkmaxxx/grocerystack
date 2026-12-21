@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>Spoilage Tracker &amp; Barcode Inventory</title>
+  <link rel="stylesheet" href="landing.css">
+</head>
+<body>
+  <main class="home">
+    <header class="home-header">
+      <div class="eyebrow">store.example.invalid</div>
+      <h1>Spoilage Tracker</h1>
+      <p class="lead">Two local-first apps, one shared cloud database — reachable from any browser, backed up on your devices.</p>
+    </header>
+
+    <section class="app-grid" aria-label="Apps">
+      <a class="app-card" href="/spoilage/">
+        <div class="icon" aria-hidden="true">🕒</div>
+        <h2>Spoilage Tracker</h2>
+        <p>Expiration-date &amp; incoming-stock log. Scan a product, enter the date and stock, and see what expires today, tomorrow and in the next two days.</p>
+        <ul>
+          <li>Scanner bursts &amp; 2-field expiry popup</li>
+          <li>Color-coded status table, report, CSV/JSON</li>
+          <li>Use the shared reference catalogue</li>
+        </ul>
+        <span class="open">Open Spoilage Tracker →</span>
+      </a>
+
+      <a class="app-card" href="/inventory/">
+        <div class="icon" aria-hidden="true">▥</div>
+        <h2>Barcode Inventory</h2>
+        <p>Scan products into labeled aisle databases (Produce, Chips, Dairy…), enrich them from online product sources, and track stock / quantities.</p>
+        <ul>
+          <li>Labeled databases: create, copy, clear, rename</li>
+          <li>Online lookup with categories &amp; product details</li>
+          <li>Sort, search, edit, export CSV/JSON</li>
+        </ul>
+        <span class="open">Open Barcode Inventory →</span>
+      </a>
+
+      <a class="app-card" href="/co-pos/">
+        <div class="icon" aria-hidden="true">▤</div>
+        <h2>CoPOS Area</h2>
+        <p>Clean-room CoPOS simulator and cloud inventory ↔ CoPOS file bridge, in their own corner of the domain.</p>
+        <ul>
+          <li>Blue-screen CoPOS simulator (items, register, counts, reports)</li>
+          <li>Bridge: export ITMCAT/ITEMS/IPTMP, import fields or counts</li>
+          <li>Same shared login; read-only App database view</li>
+        </ul>
+        <span class="open">Open CoPOS Area →</span>
+      </a>
+    </section>
+
+    <section class="shared card">
+      <h3>One catalog, three apps</h3>
+      <p>The inventory databases are the product reference for Spoilage Tracker and the CoPOS simulator's read-only App database view. Add a product in Barcode Inventory and it is immediately available to both — no copying files between devices.</p>
+      <p class="small">Sign in once; the browser session works for all apps, including the <a href="/co-pos/">CoPOS area</a>. Local device backups &amp; offline sync endpoints are being wired into the desktop apps and web clients.</p>
+    </section>
+  </main>
+</body>
+</html>
