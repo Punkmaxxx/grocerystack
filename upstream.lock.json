@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-22T22:01:49+00:00",
+  "generated_at": "2026-12-22T22:13:59+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
@@ -7,8 +7,8 @@
     "barcode-inventory": {
       "commit": "2cb35512e5c407fe496677f36969fe85f7f15539",
       "branch": "main",
-      "dirty": false,
-      "dirty_files": 0,
+      "dirty": true,
+      "dirty_files": 3,
       "tracked_files": 18,
       "synced_files": 17,
       "excluded_files": 1,
@@ -33,8 +33,8 @@
     "spoilage-tracker": {
       "commit": "cab27ac3741b01ffd4fb3d760c145900a0b10487",
       "branch": "main",
-      "dirty": false,
-      "dirty_files": 0,
+      "dirty": true,
+      "dirty_files": 11,
       "tracked_files": 122,
       "synced_files": 120,
       "excluded_files": 2,
