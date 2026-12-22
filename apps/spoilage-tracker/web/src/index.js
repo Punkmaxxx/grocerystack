@@ -6,6 +6,7 @@ import {
 } from "./util.js";
 import * as spoilage from "./spoilage.js";
 import * as stockParity from "./stock_parity.js";
+import * as coposAmend from "./copos_amend.js";
 import * as inv from "./inventory.js";
 import * as invprod from "./inventory_products.js";
 import * as sync from "./sync.js";
@@ -431,6 +432,24 @@ async function handleApi(request, env, url, ctx) {
     }
     if (path === "/api/copos/bridge/import/counts" && method === "POST") {
       return coposBridge.handleBridgeImportCounts(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/amend/preview" && method === "POST") {
+      return coposAmend.handleBridgeAmendPreview(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/amend/backup" && method === "POST") {
+      return coposAmend.handleBridgeAmendBackup(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/amend/apply" && method === "POST") {
+      return coposAmend.handleBridgeAmendApply(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/amend/finalize" && method === "POST") {
+      return coposAmend.handleBridgeAmendFinalize(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/amend/backups" && method === "GET") {
+      return coposAmend.handleBridgeAmendBackups(env);
+    }
+    if (path === "/api/copos/bridge/amend/restore" && method === "POST") {
+      return coposAmend.handleBridgeAmendRestore(request, env, auth);
     }
     if (path === "/api/copos/bridge/lookup") {
       if (method !== "GET" && method !== "POST") {

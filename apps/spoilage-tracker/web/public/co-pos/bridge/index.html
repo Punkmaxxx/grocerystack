@@ -53,6 +53,7 @@
     <div class="tabs" role="tablist">
       <button id="tabExport" class="tab-btn active" type="button" role="tab">Export → CoPOS</button>
       <button id="tabImport" class="tab-btn" type="button" role="tab">Import ← CoPOS</button>
+      <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
     <div id="notice" class="notice" aria-live="polite"></div>
@@ -177,6 +178,59 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Import log</h2></div>
         <pre id="importLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Amend CoPOS DB (cloud COPOS_DB: copos-tracker-db) -->
+    <section id="amendPanel" class="tab-panel hidden">
+      <div class="card panel-card amend-warning-card">
+        <div class="panel-title"><h2>⚠ Permanent CoPOS database update</h2></div>
+        <p class="amend-warning">Applying an amendment writes <strong>directly and permanently</strong> to the cloud CoPOS database (<code>copos-tracker-db</code> / <code>copos_items</code>) — pricing, product details, movement figures or stock quantities. Nothing is written until you preview, tick the acknowledgement, and confirm. <strong>An automatic cloud backup snapshot of every affected row is saved before the first write</strong>; restore it from the Backups list below if needed (admin only).</p>
+        <p class="hint">Use this for the daily CoPOS export files that keep the CoPOS database as the running source of truth: CoPOS 4.1 Item Database <code>.xlsx</code> / <code>ITEMS###.TXT</code> (items &amp; pricing snapshot), <code>IPTMP###.TXT</code> (price/cost changes), the 18-column movement report (sales_6mo / last sold / date added), and <code>SA######.TXT</code> sale files (sale price / cost / dates). Blanks in a file never wipe existing CoPOS values.</p>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>1. Choose a CoPOS export file</h2></div>
+        <div class="file-row">
+          <input id="amendFile" type="file" accept=".TXT,.txt,.TSV,.tsv,.xlsx,.xlsm">
+          <span id="amendFileInfo" class="hint">No file selected.</span>
+        </div>
+        <div id="amendFileSummary" class="summary-grid"></div>
+        <p id="amendFileNote" class="hint"></p>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>2. Field groups &amp; safety options</h2></div>
+        <div id="amendGroups" class="field-checks">
+          <label class="check-label"><input type="checkbox" data-amend-group="product" checked> Product details</label>
+          <label class="check-label"><input type="checkbox" data-amend-group="pricing" checked> Pricing &amp; sale prices</label>
+          <label class="check-label"><input type="checkbox" data-amend-group="movement" checked> Movement figures</label>
+          <label class="check-label"><input type="checkbox" data-amend-group="stock"> Stock quantities (QOH/reorder)</label>
+        </div>
+        <div class="options-row">
+          <label class="check-label"><input id="amendAllowNew" type="checkbox"> Allow creating new items (off by default)</label>
+          <span class="hint">Only non-empty values present in the file are applied. Pricing files touch pitch/cost/case fields; movement reports touch sales_6mo, last sold and date added; stock quantities stay off unless you opt in.</span>
+        </div>
+        <div class="options-row">
+          <label class="check-label"><input id="amendAck" type="checkbox"> <strong>I understand this permanently updates the CoPOS database and an automatic backup is saved first</strong></label>
+          <button id="previewAmendBtn" class="btn primary" type="button">Preview amendment</button>
+          <button id="applyAmendBtn" class="btn primary" type="button" disabled>Apply amendment to CoPOS DB</button>
+          <span id="amendStatus" class="hint"></span>
+        </div>
+        <div id="amendSummary" class="summary-grid"></div>
+        <div id="amendWarnings" class="warnings"></div>
+        <div class="table-scroll" id="amendTableWrap"></div>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Automatic CoPOS backups</h2><button id="amendBackupsRefreshBtn" class="btn" type="button">↻ Refresh backups</button></div>
+        <p class="hint">Every apply saves the affected CoPOS rows before writing. Restoring a backup overwrites the current values for those rows and first creates its own pre-restore safety backup; admin permission required.</p>
+        <div class="table-scroll" id="amendBackupsWrap"><div class="wrap-more">Loading backups…</div></div>
+      </div>
+
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Amendment log</h2></div>
+        <pre id="amendLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
   </div>

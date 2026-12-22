@@ -67,3 +67,18 @@
   .stats { white-space: normal; }
   .header h1 { font-size: 22px; }
 }
+
+.amend-warning-card { border-color: #e0a13a; background: #fff9ef; }
+.amend-warning { margin: 0 0 8px; padding: 10px 12px; border-left: 4px solid #d97a00; border-radius: 0 8px 8px 0; background: #fff4e5; color: #6b3d00; font-size: 13px; line-height: 1.5; }
+.amend-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.amend-table th { position: sticky; top: 0; background: #f1f4fa; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; z-index: 1; }
+.amend-table td { padding: 5px 8px; border-bottom: 1px solid var(--separator); vertical-align: top; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amend-table tr.row-update { background: #f7fbff; }
+.amend-table tr.row-new { background: #f4fff7; }
+.status-update { background: #e8f2ff; color: #0753a8; }
+.status-unchanged { background: #f1f3f7; color: #596273; }
+.status-unknown { background: #fff2df; color: #8c5300; }
+.status-restored { background: #f1f3f7; color: #596273; }
+.status-pending { background: #fff2df; color: #8c5300; }
+.status-applied { background: #e7f6ec; color: #1e6b36; }
+.backup-actions .btn { padding: 3px 7px; font-size: 11px; }

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """CoPOS Bridge desktop app - data-table conversion GUI.
 
-Two tabs:
+Three tabs:
   * Export -> CoPOS: preview products/categories converted from the local
     barcode-inventory SQLite databases, edit the category mapping, and write
     ITMCAT.TXT / ITEMS###.TXT / IPTMP###.TXT files.
   * Import <- CoPOS: add CoPOS files (items, categories, pricing, sale file,
     movement, counts, TLOG), preview matched/new/conflicts, and apply the merge
     to local databases (backed up first).
+  * Amend CoPOS DB: permanently update a local CoPOS SQLite database's items
+    from a CoPOS export file (items/XLSX, IPTMP pricing, movement, sale file)
+    with a preview, explicit confirmation, and automatic BackupLedger snapshot.
 
 CLI counterpart: copos_bridge_cli.py
 """
@@ -23,6 +26,7 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import backups as bk
+import copos_amend as amend
 import copos_formats as fmt
 import translator as tr
 from store import BridgeStore
@@ -62,6 +66,8 @@ class BridgeApp(tk.Tk):
         self.built = None
         self.plan = None
         self.import_files: list[str] = []
+        self.amend_plan: dict | None = None
+        self._amend_sig = None
         self.db_scope_vars: dict[str, tk.BooleanVar] = {}
         self._scope_updating = False
         self.last_export_manifest: dict | None = None
@@ -123,10 +129,13 @@ class BridgeApp(tk.Tk):
         self.notebook.pack(fill="both", expand=True)
         self.export_tab = ttk.Frame(self.notebook)
         self.import_tab = ttk.Frame(self.notebook)
+        self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
         self.notebook.add(self.import_tab, text="  Import ← CoPOS  ")
+        self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
         self._build_import_tab()
+        self._build_amend_tab()
 
         log_frame = tk.Frame(self, bg=BG)
         log_frame.pack(fill="x", padx=14, pady=(6, 12))
@@ -141,7 +150,7 @@ class BridgeApp(tk.Tk):
         log_scroll.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
 
-    def show_backups_dialog(self):
+    def show_backups_dialog(self, base_dir=None):
         existing = getattr(self, "backups_dialog", None)
         if existing is not None:
             try:
@@ -149,7 +158,8 @@ class BridgeApp(tk.Tk):
                     existing.destroy()
             except tk.TclError:
                 pass
-        base = self.barcode_var.get().strip() if hasattr(self, "barcode_var") else self.barcode_dir
+        base = (base_dir if base_dir is not None else
+                (self.barcode_var.get().strip() if hasattr(self, "barcode_var") else self.barcode_dir))
         dialog = BackupsDialog(self, base or self.barcode_dir)
         self.backups_dialog = dialog
         return dialog
@@ -406,6 +416,308 @@ class BridgeApp(tk.Tk):
         self.import_log_status = tk.Label(root, text="", bg=BG, fg=MUTED,
                                           font=(self.ui_font, 10), anchor="w")
         self.import_log_status.pack(fill="x", padx=2)
+
+    # ------------------------------------------------------------------ amend tab
+    def _build_amend_tab(self):
+        root = self.amend_tab
+        warn = tk.Frame(root, bg="#fff4e5", highlightthickness=1, highlightbackground="#e0a13a")
+        warn.pack(fill="x", pady=(8, 6))
+        self.amend_warning_label = tk.Label(
+            warn,
+            text=("⚠  PERMANENT CoPOS DATABASE UPDATE — this tab writes directly to the "
+                  "selected CoPOS database (items / prices / movement figures). "
+                  "Nothing is written until you Preview and Confirm Apply. "
+                  "An automatic backup snapshot is saved before every apply; restore it "
+                  "from 'Amend backups…' (or Backups…) if needed."),
+            bg="#fff4e5", fg="#7a4500", font=(self.ui_font, 10, "bold"),
+            anchor="w", justify="left", wraplength=1120)
+        self.amend_warning_label.pack(fill="x", padx=10, pady=8)
+
+        target_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        target_panel.pack(fill="x", pady=(0, 6))
+        tk.Label(target_panel, text="1. Target CoPOS database (local SQLite items DB — backup is saved beside this file):",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 10)).grid(row=0, column=0, sticky="w", padx=10, pady=(6, 2))
+        self.amend_db_var = tk.StringVar(value=tr.default_sim_db_path())
+        ttk.Entry(target_panel, textvariable=self.amend_db_var, width=56,
+                  font=(self.ui_font, 10)).grid(row=1, column=0, sticky="we", padx=10, pady=(0, 6))
+        ttk.Button(target_panel, text="DB file…", command=self._choose_amend_target).grid(row=1, column=1, padx=2, pady=(0, 6))
+        ttk.Button(target_panel, text="Sim DB", command=self._use_sim_db_amend).grid(row=1, column=2, padx=2, pady=(0, 6))
+        ttk.Button(target_panel, text="Backups…", command=self.show_amend_backups).grid(row=1, column=3, padx=(2, 10), pady=(0, 6))
+        target_panel.columnconfigure(0, weight=1)
+
+        file_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        file_panel.pack(fill="x", pady=(0, 6))
+        tk.Label(file_panel,
+                 text=("2. CoPOS export file to apply — supports CoPOS 4.1 item .xlsx, ITEMS###.TXT item template, "
+                       "IPTMP###.TXT pricing, movement report, SA######.TXT sale file (one file per preview/apply):"),
+                 bg=PANEL, fg=INK, font=(self.ui_font, 10)).pack(anchor="w", padx=10, pady=(6, 2))
+        frow = tk.Frame(file_panel, bg=PANEL)
+        frow.pack(fill="x", padx=10, pady=(0, 6))
+        self.amend_file_var = tk.StringVar(value="")
+        ttk.Entry(frow, textvariable=self.amend_file_var, width=64,
+                  font=(self.mono_font, 9)).pack(side="left", fill="x", expand=True)
+        ttk.Button(frow, text="Choose file…", command=self._choose_amend_file).pack(side="left", padx=(6, 0))
+        self.amend_file_info = tk.Label(file_panel, text="No file selected",
+                                        bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w")
+        self.amend_file_info.pack(fill="x", padx=10, pady=(0, 6))
+
+        opts = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        opts.pack(fill="x", pady=(0, 6))
+        g_row = tk.Frame(opts, bg=PANEL)
+        g_row.pack(fill="x", padx=8, pady=(8, 4))
+        tk.Label(g_row, text="3. Amend only selected field groups:", bg=PANEL, fg=INK,
+                 font=(self.ui_font, 10)).pack(side="left")
+        self.amend_group_vars: dict[str, tk.BooleanVar] = {}
+        for key, label in [("product", "Product details"), ("pricing", "Pricing & sale prices"),
+                           ("movement", "Movement figures"), ("stock", "Stock quantities (QOH/reorder)")]:
+            var = tk.BooleanVar(value=(key != "stock"))
+            ttk.Checkbutton(g_row, text=label, variable=var,
+                            command=self._clear_amend_plan).pack(side="left", padx=(12, 4))
+            self.amend_group_vars[key] = var
+        self.amend_allow_new_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(g_row, text="Allow creating new items (off by default)",
+                        variable=self.amend_allow_new_var,
+                        command=self._clear_amend_plan).pack(side="left", padx=(16, 4))
+        tk.Label(opts,
+                 text=("Only non-empty values present in the file are applied — blanks never wipe existing CoPOS values. "
+                       "Pricing files update costs/SRP/case pricing; movement reports update sales_6mo / last-sold / date-added; "
+                       "stock quantities are off by default to protect counts. "
+                       "A backup snapshot is created before any write; Restore is available from Backups…"),
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left",
+                 wraplength=1120).pack(fill="x", padx=10, pady=(0, 4))
+        ack_row = tk.Frame(opts, bg=PANEL)
+        ack_row.pack(fill="x", padx=8, pady=(0, 8))
+        self.amend_ack_var = tk.BooleanVar(value=False)
+        self.amend_ack_cb = ttk.Checkbutton(
+            ack_row,
+            text=("I understand this permanently updates the CoPOS database and an automatic backup is saved first "
+                  "(tick after reviewing the preview to enable Apply)"),
+            variable=self.amend_ack_var, command=self._update_amend_apply_state)
+        self.amend_ack_cb.pack(side="left")
+        ttk.Button(ack_row, text="Preview amendment", command=self.preview_amend).pack(side="right")
+        self.amend_apply_btn = ttk.Button(ack_row, text="Apply amendment to CoPOS DB",
+                                          style="Accent.TButton", command=self.apply_amend_clicked,
+                                          state="disabled")
+        self.amend_apply_btn.pack(side="right", padx=6)
+
+        prev_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        prev_panel.pack(fill="both", expand=True, pady=(0, 6))
+        head = tk.Frame(prev_panel, bg=PANEL)
+        head.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(head, text="CoPOS amendment preview  (permanent update plan)",
+                 bg=PANEL, fg=INK, font=(self.ui_font, 11, "bold")).pack(side="left")
+        self.amend_status = tk.Label(head, text="Choose a CoPOS export file, then Preview amendment.",
+                                     bg=PANEL, fg=MUTED, font=(self.ui_font, 10))
+        self.amend_status.pack(side="right")
+        table_wrap = tk.Frame(prev_panel, bg=PANEL)
+        table_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        cols = ("status", "code", "target", "description", "changes")
+        self.amend_tree = ttk.Treeview(table_wrap, columns=cols, show="headings", height=10)
+        for col, label, width in [("status", "Status", 95), ("code", "Source code", 125),
+                                  ("target", "CoPOS code", 125), ("description", "CoPOS description", 300),
+                                  ("changes", "Changes (old → new)", 520)]:
+            self.amend_tree.heading(col, text=label)
+            self.amend_tree.column(col, width=width, stretch=(col in ("description", "changes")), anchor="w")
+        ay = ttk.Scrollbar(table_wrap, orient="vertical", command=self.amend_tree.yview)
+        ax = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.amend_tree.xview)
+        self.amend_tree.configure(yscrollcommand=ay.set, xscrollcommand=ax.set)
+        ay.pack(side="right", fill="y")
+        ax.pack(side="bottom", fill="x")
+        self.amend_tree.pack(side="left", fill="both", expand=True)
+        for status, color in (("update", "#1f4fa3"), ("new", "#1b7f3b"),
+                              ("unknown", WARN), ("unchanged", MUTED)):
+            self.amend_tree.tag_configure(status, foreground=color)
+
+    def _choose_amend_target(self):
+        cur = self.amend_db_var.get().strip()
+        init = os.path.dirname(cur) if cur else os.getcwd()
+        f = filedialog.askopenfilename(
+            initialdir=init or os.getcwd(), title="Choose a CoPOS SQLite database to amend",
+            filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if f:
+            self.amend_db_var.set(f)
+            self._clear_amend_plan()
+
+    def _use_sim_db_amend(self):
+        sim = tr.default_sim_db_path()
+        if not os.path.isfile(sim):
+            self.log(f"Simulator database not found: {sim}")
+            return
+        self.amend_db_var.set(sim)
+        self._clear_amend_plan()
+
+    def show_amend_backups(self):
+        self.show_backups_dialog(base_dir=self.amend_db_var.get().strip() or self.barcode_dir)
+
+    def _choose_amend_file(self):
+        cur = self.amend_file_var.get().strip()
+        init = os.path.dirname(cur) if cur else os.getcwd()
+        f = filedialog.askopenfilename(
+            initialdir=init or os.getcwd(), title="Choose a CoPOS export file to apply",
+            filetypes=[("CoPOS files", "*.TXT *.txt *.TSV *.tsv *.xlsx *.xlsm"),
+                       ("All files", "*")])
+        if not f:
+            return
+        self.amend_file_var.set(f)
+        self._clear_amend_plan()
+        try:
+            parsed = amend.parse_amend_file(f)
+            self.amend_file_info.configure(
+                text=f"{os.path.basename(f)} · detected: {parsed['label']} · {len(parsed['rows'])} row(s)")
+            self.log(f"Amend source: {os.path.basename(f)} ({parsed['label']}, {len(parsed['rows'])} rows)")
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.amend_file_info.configure(text=f"{os.path.basename(f)} · {exc}")
+            self.log(f"ERROR reading amend file: {exc}")
+
+    def _amend_selected_groups(self) -> list[str]:
+        return [g for g in amend.AMEND_GROUPS if self.amend_group_vars[g].get()]
+
+    def _amend_signature(self):
+        return (self.amend_file_var.get().strip(), self.amend_db_var.get().strip(),
+                tuple(self._amend_selected_groups()), bool(self.amend_allow_new_var.get()))
+
+    def _clear_amend_plan(self, *_):
+        self.amend_plan = None
+        self._amend_sig = None
+        if hasattr(self, "amend_tree"):
+            self.amend_tree.delete(*self.amend_tree.get_children())
+        if hasattr(self, "amend_ack_var"):
+            self.amend_ack_var.set(False)
+        if hasattr(self, "amend_status"):
+            self.amend_status.configure(text="Preview reset — click Preview amendment.")
+        self._update_amend_apply_state()
+
+    def _update_amend_apply_state(self, *_):
+        if not hasattr(self, "amend_apply_btn"):
+            return
+        enabled = bool(self.amend_plan) and bool(self.amend_ack_var.get())
+        try:
+            self.amend_apply_btn.configure(state="normal" if enabled else "disabled")
+        except tk.TclError:
+            pass
+
+    def _render_amend_plan(self, plan: dict):
+        tree = self.amend_tree
+        tree.delete(*tree.get_children())
+        entries = plan.get("entries") or []
+        shown = entries[:600]
+        for e in shown:
+            changes = "; ".join(
+                f"{c['field']}: {c['old'] if c['old'] not in (None, '') else '∅'} → {c['new']}"
+                for c in e.get("changes") or [])
+            if e.get("warning") and not changes:
+                changes = e["warning"]
+            tree.insert("", "end", tags=(e["status"],), values=(
+                e["status"], e["source_code"], e.get("target_code") or "", e.get("description") or "", changes))
+        c = plan["counts"]
+        self.amend_status.configure(
+            text=f"{plan.get('kind', '')} · {c['source_rows']} rows · {c['update']} update · "
+                 f"{c['unchanged']} unchanged · {c['new']} new · {c['unknown']} unknown")
+        meta = (f"{plan.get('label', '')}: {c['source_rows']} row(s), {c['update']} update(s), "
+                f"{c['unchanged']} unchanged, {c['new']} new, {c['unknown']} unknown, "
+                f"{c['errors']} error(s).")
+        if len(entries) > len(shown):
+            meta += f" Showing first {len(shown)} of {len(entries)} entries; Apply processes all."
+        self.log(meta)
+        for w in plan.get("warnings") or []:
+            self.log(f"  WARN: {w}")
+
+    def preview_amend(self):
+        path = self.amend_file_var.get().strip()
+        db_path = self.amend_db_var.get().strip()
+        if not path:
+            self.amend_status.configure(text="Choose a CoPOS export file first.")
+            return None
+        if not db_path:
+            self.amend_status.configure(text="Choose a target CoPOS database first.")
+            return None
+        try:
+            parsed = amend.parse_amend_file(path)
+            groups = self._amend_selected_groups()
+            if not groups:
+                raise ValueError("Select at least one amend field group.")
+            target_rows = amend.load_copos_target_items(db_path)
+            plan = amend.build_amend_plan(parsed, target_rows, groups=groups,
+                                          allow_new=bool(self.amend_allow_new_var.get()))
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.amend_status.configure(text=str(exc))
+            self.log(f"ERROR previewing CoPOS amendment: {exc}")
+            messagebox.showerror("Amend preview failed", str(exc))
+            return None
+        self.amend_plan = plan
+        self._amend_sig = self._amend_signature()
+        self.amend_ack_var.set(False)
+        self.amend_file_info.configure(
+            text=f"{os.path.basename(path)} · detected: {parsed['label']} · {len(parsed['rows'])} row(s)")
+        self._render_amend_plan(plan)
+        self._update_amend_apply_state()
+        return plan
+
+    def apply_amend_clicked(self):
+        if not self.amend_ack_var.get():
+            messagebox.showwarning(
+                "Confirm acknowledgement",
+                "Tick the acknowledgement checkbox after reviewing the preview before applying.")
+            return {"error": "acknowledgement required"}
+        if not self.amend_plan or self._amend_sig != self._amend_signature():
+            plan = self.preview_amend()
+            if not plan:
+                return {"error": "no amendment plan"}
+        plan = self.amend_plan
+        target = self.amend_db_var.get().strip()
+        c = plan.get("counts") or {}
+        updates = int(c.get("update", 0) or 0)
+        new_count = int(c.get("new", 0) or 0) if plan.get("allow_new") else 0
+        if not updates and not new_count:
+            messagebox.showinfo("Amend CoPOS DB", "There are no changes to apply (nothing would be written).")
+            self.log("Amend: no changes to apply — CoPOS database untouched.")
+            return {"updated": 0, "added": 0, "unchanged": c.get("unchanged", 0)}
+        msg = (f"PERMANENTLY amend CoPOS database?\n\n"
+               f"Target: {target}\n"
+               f"Source file: {os.path.basename(plan.get('source_file') or '')}\n"
+               f"Updates: {updates} existing item(s) ({c.get('changed_fields', 0)} field change(s))\n"
+               f"New items: {new_count}\n"
+               f"Skipped/unknown: {c.get('unknown', 0)}\n\n"
+               "This writes directly to the CoPOS database. An automatic backup snapshot will be "
+               "saved before any row is written; you can restore it from Amend backups… / Backups….\n\n"
+               "Continue?")
+        if not messagebox.askyesno("Confirm CoPOS database amendment", msg):
+            self.log("Amend cancelled — no changes written.")
+            return {"error": "cancelled"}
+        try:
+            store = BridgeStore(self.store_path)
+            try:
+                res = amend.apply_copos_amend(plan, target, store=store)
+            finally:
+                store.close()
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.log(f"ERROR applying CoPOS amendment: {exc}")
+            messagebox.showerror("Amend failed", str(exc))
+            return {"error": str(exc)}
+        self.log(f"Amended CoPOS database {os.path.basename(target)}: {res['updated']} updated, "
+                 f"{res['added']} added, {res['unchanged']} unchanged.")
+        if res.get("backup_dir"):
+            self.log(f"  Backup saved to {res['backup_dir']}")
+            self.log("  Restore via Amend backups… / Backups… if needed.")
+        self.amend_status.configure(
+            text=f"Applied: {res['updated']} updated · {res['added']} added · {res['unchanged']} unchanged "
+                 f"· backup {os.path.basename(res.get('backup_dir') or '')}")
+        self._clear_amend_plan()
+        self.amend_status.configure(
+            text=f"Applied: {res['updated']} updated · {res['added']} added — backup saved "
+                 f"{os.path.basename(res.get('backup_dir') or '')} (restore from Backups…)")
+        self.log(f"  Selected fields: {', '.join(plan.get('selected_fields') or [])}")
+        messagebox.showinfo(
+            "CoPOS database amended",
+            f"Updated {res['updated']} item(s), added {res['added']} new item(s), "
+            f"{res['unchanged']} unchanged.\n\n"
+            f"Automatic backup saved to:\n{res.get('backup_dir') or '(none)'}\n\n"
+            "Use Amend backups… / Backups… to restore if needed.")
+        try:
+            self.reload_export_preview()
+        except Exception:
+            pass
+        return res
 
     # ------------------------------------------------------------------ utils
     def log(self, message: str) -> None:

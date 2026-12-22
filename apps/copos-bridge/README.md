@@ -18,6 +18,14 @@ Two directions, one app:
   pack suffixes, spreadsheet money/dates/Y-N flags), match it against your
   local products, preview a change plan, and apply it to your SQLite databases
   with automatic backups.
+- **Amend CoPOS DB**: permanently update the CoPOS database itself (local
+  `copos-sim.db` or cloud `copos-tracker-db`) from CoPOS export files — items
+  / XLSX snapshots, `IPTMP###.TXT` pricing, movement reports and sale files —
+  so it remains the running source of truth for new pricing and product
+  movement. Preview shows old → new values, blanks never wipe existing values,
+  applying requires acknowledgement + confirmation, and an automatic backup
+  snapshot is always saved before the first write (local BackupLedger / cloud
+  `copos_amend_backups` tables with restore).
 
 Built with the same stdlib-only, local-first, macOS-ish Tkinter style as its
 sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
@@ -30,10 +38,10 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
-## Current status (2026-12-21)
+## Current status (2026-12-22)
 
-- Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, and the clean adapter contract/fixtures.
-- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v46`; tests: `test_copos_bridge.py` **50/50**, web `spoilage-tracker/web` **89/89**, `copos-sim` **42/42**, inventory desktop **165/165**, spoilage desktop **39/39**.
+- Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, the clean adapter contract/fixtures, and the new **Amend CoPOS DB** tab (permanent previewed CoPOS database updates with automatic local/cloud backups and cloud restore).
+- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v49`; tests: `test_copos_bridge.py` **55/55** (+ integration 1), web `spoilage-tracker/web` **100/100**, `copos-sim` **42/42**, inventory desktop **171/171**, spoilage desktop **47/47**.
 - **New-item safety:** web `Do not create new items` is checked by default; when unchecked, Apply import confirms **"Are you sure you want to write X new items?"** (X = new CoPOS codes × target databases; Cancel applies nothing). Desktop **Create new items** defaults off and asks a yes/no confirmation with the new-item count when enabled.
 - **Web multi-write:** **Write selected databases** writes matched updates to every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); single-target mode writes only the chosen DB. **Deselect all databases** clears the scope.
 - **Desktop import source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist; the Import tab has a **Database / source** bar with Folder… / DB file… / Barcode DBs / Reload; Xvfb smoke showed 18 scopes and all target choices.
@@ -68,16 +76,12 @@ A cloud sibling lives in `spoilage-tracker/web` at
   ITMCAT categories are staged as a category-code → description reference for
   item previews/apply; TLOG/sale/movement files show parsed summaries without
   inventory writes.
-- **Limits** — TLOG/sale/movement files are parsed for reporting summaries only
-  (no staging/sales DB writes in the browser); category writes back to
-  inventory, live CoPOS terminal sync and creating a new target DB as
-  non-admin are not supported in the web bridge; the local SQLite/CoPOS-file
-  path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`,
-  `POST /api/copos/bridge/import`, `POST /api/copos/bridge/import/counts`.
-  See `spoilage-tracker/web/README.md` → "CoPOS area".
+- **Amend CoPOS DB** — new third web tab that writes directly to the cloud CoPOS database (`copos-tracker-db` / `COPOS_DB`, `copos_items`) from CoPOS export files: CoPOS 4.1 `.xlsx` / `ITEMS###.TXT` item snapshots, `IPTMP###.TXT` pricing, movement reports and `SA######.TXT` sale files. It auto-detects the kind in the browser, lets you select field groups (product details / pricing & sale prices / movement figures / stock quantities default off), never treats blank cells as wipe values, previews old → new changes per source row, requires an explicit acknowledgement and confirmation, and saves an automatic cloud backup (`copos_amend_backups` + `copos_amend_backup_rows` in `copos-tracker-db`, migration `0018`) before the first write. Backups list + admin-only Restore (with pre-restore safety backup) live under the tab; matching/amdending uses canonical GTIN/PLU candidates and `copos_items.rev` optimistic checks. New item creation is off by default and path-based on `Allow creating new items` with confirmation. The desktop app has the equivalent **Amend CoPOS DB** tab targeting a local CoPOS SQLite DB with automatic BackupLedger snapshots/restore.
+- **Limits** — TLOG/sale/movement files in the Import tab are still parsed for reporting summaries only (use Amend CoPOS DB for applying movement/sale files to the CoPOS database; TLOG remains summary-only in the web bridge); category writes back to inventory, live CoPOS terminal sync and creating a new target DB as non-admin are not supported in the web bridge; the local SQLite/CoPOS-file path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`, `POST /api/copos/bridge/import`, `POST /api/copos/bridge/import/counts`, `POST /api/copos/bridge/amend/preview|backup|apply|finalize|restore`, `GET /api/copos/bridge/amend/backups`. See `spoilage-tracker/web/README.md` → "CoPOS area".
 
 ## Features
 
+- **Amend CoPOS DB (desktop + web)** — permanently update the local/cloud CoPOS database from CoPOS export files (`ITEMS`/XLSX, `IPTMP` pricing, movement report, sale file) with a preview (old → new), field-group selection, blank-value protection, explicit acknowledgement/confirm, automatic pre-write backups, local BackupLedger/Backups restore, and cloud backup list + admin Restore.
 - **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
 - **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
 - **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, pre-write SQLite snapshots + `manifest.json` + import ledger, and audit trail.

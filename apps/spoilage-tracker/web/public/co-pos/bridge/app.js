@@ -4,7 +4,7 @@ import {
   DEFAULT_MAPPING, autoCategoryMap, effectiveCategoryMapping, buildCoposExport, detectTextKind,
   parseCategoryText, parsePricingText, parseCountsText, parseLocationText,
   parseSaleFileText, parseMovementText, parseTlogText,
-  cleanText, parseNumber,
+  cleanText, parseNumber, ITEM_COLUMNS, parseTableText,
 } from "../lib/format.js";
 import {
   parseCoposItemsText, parseCoposItemsFromRows, buildImportPlan,
@@ -12,6 +12,10 @@ import {
   ALL_IMPORT_FIELDS,
 } from "../lib/plan.js";
 import { parseCoposItemXlsx } from "../lib/xlsx.js";
+import {
+  AMEND_GROUPS_INFO, AMEND_KIND_LABELS, SUPPORTED_AMEND_KINDS,
+  amendSourceRows, AMEND_GROUPS,
+} from "../lib/amend.js";
 import { makeZip } from "../lib/zip.js";
 
 const $ = (id) => document.getElementById(id);
@@ -25,6 +29,7 @@ const state = {
   tab: "export",
   importData: null, importPlan: null, countsPreview: null,
   categoryReference: {}, countsDbSlugs: null,
+  amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
 };
 let auth;
@@ -243,8 +248,11 @@ function setTab(tab) {
   state.tab = tab;
   $("tabExport").classList.toggle("active", tab === "export");
   $("tabImport").classList.toggle("active", tab === "import");
+  $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
+  $("amendPanel").classList.toggle("hidden", tab !== "amend");
+  if (tab === "amend") loadAmendBackups().catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -670,6 +678,389 @@ async function applyCounts() {
 }
 
 // ---------------------------------------------------------------------------
+// Amend CoPOS DB (cloud COPOS_DB: copos-tracker-db)
+// ---------------------------------------------------------------------------
+function amendLog(line) {
+  const el = $("amendLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function selectedAmendGroups() {
+  return [...document.querySelectorAll("#amendGroups input[data-amend-group]")]
+    .filter((b) => b.checked).map((b) => b.dataset.amendGroup);
+}
+function amendSignature() {
+  const f = state.amendFile;
+  return JSON.stringify({
+    name: f?.name || "", size: f?.size || 0, lastModified: f?.lastModified || 0,
+    groups: selectedAmendGroups(), allow_new: Boolean($("amendAllowNew")?.checked),
+  });
+}
+function clearAmendPlan(message = "Preview reset — click Preview amendment after changing options.") {
+  state.amendPlan = null;
+  state.amendSig = null;
+  if ($("amendSummary")) $("amendSummary").innerHTML = "";
+  if ($("amendWarnings")) $("amendWarnings").innerHTML = "";
+  if ($("amendTableWrap")) $("amendTableWrap").innerHTML = "";
+  if ($("amendAck")) $("amendAck").checked = false;
+  if ($("amendStatus")) $("amendStatus").textContent = message;
+  updateAmendApplyBtn();
+}
+function updateAmendApplyBtn() {
+  const btn = $("applyAmendBtn");
+  if (!btn) return;
+  const plan = state.amendPlan;
+  const writable = plan && (plan.counts.update > 0 || (plan.counts.new > 0 && plan.allow_new));
+  btn.disabled = !(writable && $("amendAck")?.checked && canWrite() && !state.busy);
+}
+function renderAmendFileSummary() {
+  const kind = state.amendKind;
+  const rows = state.amendRows;
+  $("amendFileInfo").textContent = state.amendFile
+    ? `${state.amendFile.name} · ${AMEND_KIND_LABELS[kind] || kind} · ${rows.length} source row(s)`
+    : "No file selected.";
+  $("amendFileSummary").innerHTML = state.amendFile ? [
+    ["File", state.amendFile.name],
+    ["Detected kind", AMEND_KIND_LABELS[kind] || kind],
+    ["Source rows", rows.length],
+    ["Selected fields", selectedAmendGroups().length ? selectedAmendGroups().join(", ") : "(none)"],
+  ].map(([k, v]) => `<div class="summary-card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("") : "";
+  const note = rows.length
+    ? "Only non-empty values present in this file are proposed as changes; nothing has been written yet. Click Preview amendment."
+    : "No usable amend rows were found in this file.";
+  $("amendFileNote").textContent = note;
+}
+async function loadAmendFile(file) {
+  state.amendFile = null;
+  state.amendKind = "";
+  state.amendRows = [];
+  state.amendPlan = null;
+  state.amendSig = null;
+  $("amendSummary").innerHTML = "";
+  $("amendWarnings").innerHTML = "";
+  $("amendTableWrap").innerHTML = "";
+  $("amendAck").checked = false;
+  $("amendFileInfo").textContent = `Reading ${file.name}…`;
+  $("amendFileSummary").innerHTML = "";
+  $("amendFileNote").textContent = "";
+  amendLog(`Reading ${file.name}…`);
+  try {
+    const low = file.name.toLowerCase();
+    let kind = "";
+    let rawRows = [];
+    if (low.endsWith(".xlsx") || low.endsWith(".xlsm")) {
+      const parsed = await parseCoposItemXlsx(await file.arrayBuffer());
+      kind = "items";
+      rawRows = parsed.rows;
+      amendLog(`XLSX parsed: ${parsed.rows.length} item row(s), sheet ${parsed.meta.sheet}; partial details will be shown in the preview.`);
+    } else {
+      const text = await file.text();
+      kind = detectTextKind(file.name, text);
+      if (!SUPPORTED_AMEND_KINDS.includes(kind)) {
+        throw new Error(`Unsupported CoPOS amend file kind '${kind}'. Supported: CoPOS 4.1 .xlsx or ITEMS###.TXT, IPTMP###.TXT pricing, movement report, SA######.TXT sale file.`);
+      }
+      if (kind === "items") rawRows = parseTableText(text, ITEM_COLUMNS);
+      else if (kind === "pricing") rawRows = parsePricingText(text);
+      else if (kind === "movement") rawRows = parseMovementText(text);
+      else if (kind === "sale_file") rawRows = parseSaleFileText(text);
+      amendLog(`Detected file kind: ${kind} (${rawRows.length} raw row(s)).`);
+    }
+    let rows = amendSourceRows(kind, rawRows);
+    const byCode = new Map();
+    let merged = 0;
+    for (const r of rows) {
+      if (byCode.has(r.code)) {
+        merged += 1;
+        Object.assign(byCode.get(r.code).fields, r.fields);
+      } else {
+        byCode.set(r.code, { code: r.code, fields: { ...r.fields } });
+      }
+    }
+    rows = [...byCode.values()];
+    if (!rows.length) throw new Error("No usable amend rows found in file.");
+    if (merged) amendLog(`Merged ${merged} duplicate source code row(s) (later values win).`);
+    state.amendFile = file;
+    state.amendKind = kind;
+    state.amendRows = rows;
+    state.amendSig = null;
+    state.amendPlan = null;
+    renderAmendFileSummary();
+    amendLog(`Ready: ${rows.length} source item row(s) — Preview amendment to see permanent CoPOS changes.`);
+    notice(`File parsed: ${rows.length} amend row(s). Nothing written yet — preview first.`);
+  } catch (err) {
+    amendLog(`ERROR: ${err.message || err}`);
+    $("amendFileInfo").textContent = `${file.name} · ${err.message || err}`;
+    notice(err.message || "Could not read amend file.", true);
+  }
+  updateAmendApplyBtn();
+}
+function renderAmendPlan(plan) {
+  const c = plan.counts;
+  $("amendSummary").innerHTML = [
+    ["Source rows", c.source_rows], ["Will update", c.update],
+    ["Unchanged", c.unchanged], ["New items", c.new],
+    ["Not found", c.unknown], ["Field changes", c.changed_fields],
+  ].map(([k, v]) => `<div class="summary-card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
+  const warnings = [];
+  if (c.update) warnings.push(`<div class="warn-item">WARN: ${c.update} existing CoPOS item(s) will be permanently amended (${c.changed_fields} field change(s)). An automatic cloud backup is saved before the first write.</div>`);
+  if (c.new) warnings.push(`<div class="warn-item">WARN: ${c.new} new item code(s) are not in the CoPOS database — ${plan.allow_new ? "they will be inserted after confirmation" : "skipped unless 'Allow creating new items' is checked"}.</div>`);
+  if (c.unknown) warnings.push(`<div class="warn-item">WARN: ${c.unknown} source code(s) did not match a CoPOS item and will be skipped.</div>`);
+  if (c.unchanged) warnings.push(`<div class="note-item">NOTE: ${c.unchanged} matched item(s) already match the selected file values (no changes).</div>`);
+  if (!c.update && !(c.new && plan.allow_new)) warnings.push(`<div class="note-item">NOTE: no CoPOS writes are needed for the selected options.</div>`);
+  $("amendWarnings").innerHTML = warnings.join("");
+  const entries = plan.entries || [];
+  const shown = entries.slice(0, 300);
+  const changesText = (e) => {
+    if ((e.changes || []).length) {
+      return e.changes.map((ch) => `${ch.field}: ${ch.old === null || ch.old === undefined || ch.old === "" ? "∅" : String(ch.old)} → ${String(ch.new)}`).join("; ");
+    }
+    return e.warning || "";
+  };
+  $("amendTableWrap").innerHTML = shown.length ? `<table class="amend-table">
+    <thead><tr><th>Status</th><th>Source code</th><th>CoPOS code</th><th>Description</th><th>Permanent changes (old → new)</th></tr></thead>
+    <tbody>${shown.map((e) => `<tr class="row-${e.status}">
+      <td><span class="status-pill status-${e.status}">${e.status}</span></td>
+      <td class="mono">${esc(e.source_code || "")}</td>
+      <td class="mono">${esc(e.target_code || "—")}</td>
+      <td title="${esc(e.description || "")}">${esc(e.description || "")}</td>
+      <td title="${esc(changesText(e))}">${esc(changesText(e)) || "—"}</td>
+    </tr>`).join("")}</tbody></table>${entries.length > shown.length ? `<div class="wrap-more">Preview shows first ${shown.length} of ${entries.length} entries; Apply processes all rows in batches.</div>` : ""}`
+    : `<div class="wrap-more">No entries — no usable item codes matched.</div>`;
+  $("amendStatus").textContent = `${AMEND_KIND_LABELS[plan.kind] || plan.kind} · ${c.source_rows} row(s) · ${c.update} update · ${c.unchanged} unchanged · ${c.new} new · ${c.unknown} not found`;
+  updateAmendApplyBtn();
+}
+async function previewAmend() {
+  if (!state.amendFile || !state.amendRows.length || state.busy) {
+    notice("Choose a supported CoPOS export file first.", true);
+    return;
+  }
+  const groups = selectedAmendGroups();
+  if (!groups.length) { notice("Select at least one amend field group.", true); return; }
+  const allowNew = Boolean($("amendAllowNew")?.checked);
+  state.busy = true;
+  $("previewAmendBtn").disabled = true;
+  $("applyAmendBtn").disabled = true;
+  $("amendAck").checked = false;
+  $("amendSummary").innerHTML = "";
+  $("amendWarnings").innerHTML = "";
+  $("amendTableWrap").innerHTML = "";
+  const allEntries = [];
+  const totals = { source_rows: 0, update: 0, unchanged: 0, new: 0, unknown: 0, errors: 0, changed_fields: 0 };
+  try {
+    const rows = state.amendRows;
+    amendLog(`Previewing ${rows.length} row(s) against the cloud CoPOS database in batches of 500…`);
+    const seenSources = new Set();
+    for (let i = 0; i < rows.length; i += 500) {
+      const chunk = rows.slice(i, i + 500);
+      const res = await auth.api("/api/copos/bridge/amend/preview", {
+        method: "POST",
+        body: { kind: state.amendKind, rows: chunk, groups, allow_new: allowNew },
+      });
+      for (const e of res.entries || []) {
+        if (seenSources.has(e.source_code) && ["update", "new"].includes(e.status)) {
+          amendLog(`NOTE: duplicate source code ${e.source_code} across batches — later entry applies last.`);
+        }
+        seenSources.add(e.source_code);
+        allEntries.push(e);
+      }
+      for (const k of Object.keys(totals)) {
+        if (k === "source_rows") totals.source_rows += Number(res.counts?.[k] || 0);
+        else totals[k] += Number(res.counts?.[k] || 0);
+      }
+      amendLog(`  previewed ${Math.min(i + 500, rows.length)}/${rows.length} — ${totals.update} update(s), ${totals.unchanged} unchanged, ${totals.new} new, ${totals.unknown} not found`);
+    }
+    const plan = {
+      kind: state.amendKind, groups, allow_new: allowNew,
+      source_file: state.amendFile.name, entries: allEntries, counts: totals,
+    };
+    state.amendPlan = plan;
+    state.amendSig = amendSignature();
+    renderAmendPlan(plan);
+    amendLog(`Preview ready: ${totals.update} item(s) to update, ${totals.new} new, ${totals.unchanged} unchanged, ${totals.unknown} not found. Nothing has been written.`);
+    if (!totals.update && !(totals.new && allowNew)) notice("Preview ready — no CoPOS writes are needed for these options.");
+    else notice("Preview ready — review the permanent changes, tick the acknowledgement, then Apply.");
+  } catch (err) {
+    amendLog(`ERROR: ${err.message || err}`);
+    notice(err.message || "Amend preview failed.", true);
+  } finally {
+    state.busy = false;
+    $("previewAmendBtn").disabled = false;
+    updateAmendApplyBtn();
+  }
+}
+async function applyAmend() {
+  if (!state.amendPlan || state.busy || !canWrite()) return;
+  if (!$("amendAck")?.checked) {
+    notice("Tick the acknowledgement checkbox after reviewing the preview before applying.", true);
+    return;
+  }
+  if (state.amendSig !== amendSignature()) {
+    notice("Options or file changed since preview — run Preview amendment again.", true);
+    clearAmendPlan();
+    return;
+  }
+  const plan = state.amendPlan;
+  const updateEntries = plan.entries.filter((e) => e.status === "update");
+  const newEntries = plan.allow_new ? plan.entries.filter((e) => e.status === "new") : [];
+  if (!updateEntries.length && !newEntries.length) {
+    notice("Nothing to apply — no CoPOS changes needed.", true);
+    return;
+  }
+  const msg = `PERMANENTLY amend the cloud CoPOS database?\n\n` +
+    `Updates: ${updateEntries.length} existing item(s) (${plan.counts.changed_fields} field change(s))\n` +
+    `New items: ${newEntries.length}\n` +
+    `Skipped/not found: ${plan.counts.unknown}\n\n` +
+    `This writes directly to ${state.amendFile?.name || "the CoPOS export"} figures in copos-tracker-db.\n` +
+    `An automatic cloud backup of every affected row is saved before the first write; ` +
+    `admins can restore it from the Backups list.\n\nContinue?`;
+  if (!window.confirm(msg)) {
+    amendLog("Amendment cancelled — no changes written.");
+    notice("Amendment cancelled — CoPOS database untouched.");
+    return;
+  }
+  state.busy = true;
+  $("applyAmendBtn").disabled = true;
+  $("previewAmendBtn").disabled = true;
+  let backupId = "";
+  let updated = 0, added = 0, unchanged = 0, skipped = 0;
+  try {
+    const backup = await auth.api("/api/copos/bridge/amend/backup", {
+      method: "POST",
+      body: {
+        kind: plan.kind, source_file: state.amendFile?.name || "", groups: plan.groups,
+        update_codes: updateEntries.map((e) => e.target_code),
+        create_codes: newEntries.map((e) => e.target_code),
+      },
+    });
+    backupId = backup.backup_id;
+    amendLog(`Automatic cloud backup saved: ${backupId} (${backup.row_count} row(s): ${backup.update_count} update, ${backup.create_count} new).`);
+    const bySource = new Map();
+    for (const e of plan.entries) {
+      if (e.status === "update" || (e.status === "new" && plan.allow_new)) bySource.set(e.source_code, e);
+    }
+    const writableRows = state.amendRows.filter((r) => bySource.has(r.code));
+    amendLog(`Applying ${writableRows.length} row(s) in batches of 500…`);
+    for (let i = 0; i < writableRows.length; i += 500) {
+      const chunk = writableRows.slice(i, i + 500);
+      const expected = chunk.map((r) => {
+        const e = bySource.get(r.code);
+        return {
+          source_code: r.code, status: e.status, target_code: e.target_code,
+          base_rev: e.base_rev ?? null,
+        };
+      });
+      const res = await auth.api("/api/copos/bridge/amend/apply", {
+        method: "POST",
+        body: {
+          backup_id: backupId, kind: plan.kind, rows: chunk, groups: plan.groups,
+          allow_new: plan.allow_new, expected,
+        },
+      });
+      updated += Number(res.updated || 0);
+      added += Number(res.added || 0);
+      unchanged += Number(res.unchanged || 0);
+      skipped += Number(res.skipped || 0);
+      amendLog(`  applied ${Math.min(i + 500, writableRows.length)}/${writableRows.length} — updated ${updated}, added ${added}`);
+    }
+    await auth.api("/api/copos/bridge/amend/finalize", {
+      method: "POST",
+      body: {
+        backup_id: backupId,
+        summary: {
+          updated, added, unchanged, skipped,
+          source_file: state.amendFile?.name || "", kind: plan.kind,
+          groups: plan.groups, updated_at: new Date().toISOString(),
+        },
+      },
+    });
+    amendLog(`DONE — CoPOS database amended: updated ${updated}, added ${added}, unchanged ${unchanged}, skipped ${skipped}. Backup ${backupId}.`);
+    notice(`CoPOS database amended: updated ${updated}, added ${added}. Backup saved: ${backupId}`);
+    state.amendPlan = null;
+    state.amendSig = null;
+    $("amendSummary").innerHTML = "";
+    $("amendWarnings").innerHTML = "";
+    $("amendTableWrap").innerHTML = "";
+    $("amendAck").checked = false;
+    $("amendStatus").textContent = `Applied: ${updated} updated · ${added} added · backup ${backupId}`;
+    await loadAmendBackups();
+  } catch (err) {
+    amendLog(`ERROR: ${err.message || err}`);
+    if (backupId) {
+      amendLog(`Backup ${backupId} was kept — you can restore it from the Backups list if needed.`);
+      notice(`${err.message || "Amend failed"} — backup ${backupId} kept.`, true);
+      await loadAmendBackups().catch(() => {});
+    } else {
+      notice(err.message || "Amend failed before any backup was created; CoPOS database untouched.", true);
+    }
+  } finally {
+    state.busy = false;
+    $("previewAmendBtn").disabled = false;
+    updateAmendApplyBtn();
+  }
+}
+async function loadAmendBackups() {
+  const wrap = $("amendBackupsWrap");
+  if (!wrap || !auth) return;
+  const res = await auth.api("/api/copos/bridge/amend/backups");
+  const backups = res.backups || [];
+  if (!backups.length) {
+    wrap.innerHTML = `<div class="wrap-more">No CoPOS amendment backups yet. The first Apply will create one automatically.</div>`;
+    return;
+  }
+  const card = (s) => {
+    const v = s?.summary || {};
+    const bits = [];
+    if (v.updated !== undefined) bits.push(`updated ${v.updated}`);
+    if (v.added !== undefined) bits.push(`added ${v.added}`);
+    if (v.restore_of) bits.push(`restore of ${v.restore_of}`);
+    return bits.join(", ");
+  };
+  wrap.innerHTML = `<table class="amend-table">
+    <thead><tr><th>Created</th><th>Backup ID</th><th>Kind</th><th>Source file</th><th>Status</th><th>Rows / update / new</th><th>Summary</th><th>Action</th></tr></thead>
+    <tbody>${backups.map((b) => {
+      const canRestore = isAdmin() && b.event === "amend" && b.status !== "restored";
+      const statusCls = b.status === "restored" ? "status-restored" : (b.status === "applied" ? "status-applied" : "status-pending");
+      return `<tr>
+        <td>${esc(b.created_at || "")}</td>
+        <td class="mono">${esc(b.id || "")}</td>
+        <td>${esc(b.kind || "")}${b.event === "pre-restore" ? " (safety)" : ""}</td>
+        <td title="${esc(b.source_file || "")}">${esc(b.source_file || "—")}</td>
+        <td><span class="status-pill ${statusCls}">${esc(b.status || "")}</span></td>
+        <td>${esc(b.row_count || 0)} / ${esc(b.update_count || 0)} / ${esc(b.create_count || 0)}</td>
+        <td title="${esc(card(b))}">${esc(card(b) || "—")}</td>
+        <td class="backup-actions">${canRestore
+          ? `<button class="btn small" type="button" data-restore-backup="${esc(b.id)}">Restore…</button>`
+          : (b.event === "amend" && b.status !== "restored" && !isAdmin() ? "admin only" : "—")}</td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+}
+async function restoreAmendBackup(backupId) {
+  if (!backupId || state.busy) return;
+  if (!isAdmin()) { notice("Admin permission is required to restore a CoPOS backup.", true); return; }
+  const msg = `Restore CoPOS backup ${backupId}?\n\n` +
+    "This overwrites the affected current CoPOS item rows with the values saved before that amendment " +
+    "(and removes items created by it). A fresh pre-restore safety backup is created first.\n\nContinue?";
+  if (!window.confirm(msg)) return;
+  state.busy = true;
+  try {
+    amendLog(`Restoring CoPOS backup ${backupId}…`);
+    const res = await auth.api("/api/copos/bridge/amend/restore", {
+      method: "POST", body: { backup_id: backupId },
+    });
+    amendLog(`Restored backup ${backupId}: ${res.restored_rows} row(s) restored, ${res.removed_rows} created row(s) removed; safety backup ${res.safety_backup_id}.`);
+    notice(`CoPOS backup restored: ${res.restored_rows} row(s); safety backup ${res.safety_backup_id}.`);
+    clearAmendPlan("Backup restored — click Preview amendment to plan again.");
+    await loadAmendBackups();
+  } catch (err) {
+    amendLog(`ERROR restoring backup: ${err.message || err}`);
+    notice(err.message || "Restore failed.", true);
+  } finally {
+    state.busy = false;
+    updateAmendApplyBtn();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Boot / events
 // ---------------------------------------------------------------------------
 let eventsBound = false;
@@ -680,6 +1071,7 @@ function bindEventsOnce() {
   eventsBound = true;
   $("tabExport").addEventListener("click", () => setTab("export"));
   $("tabImport").addEventListener("click", () => setTab("import"));
+  $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
   });
@@ -720,6 +1112,26 @@ function bindEventsOnce() {
   $("applyPlanBtn").addEventListener("click", applyPlan);
   $("previewCountsBtn").addEventListener("click", previewCounts);
   $("applyCountsBtn").addEventListener("click", applyCounts);
+  $("amendFile").addEventListener("change", (ev) => {
+    const f = ev.target.files?.[0];
+    if (f) {
+      loadAmendFile(f).finally(() => { ev.target.value = ""; });
+    }
+  });
+  for (const el of document.querySelectorAll("#amendGroups input[data-amend-group], #amendAllowNew")) {
+    el.addEventListener("change", () => {
+      if (state.amendFile) renderAmendFileSummary();
+      clearAmendPlan();
+    });
+  }
+  $("amendAck").addEventListener("change", updateAmendApplyBtn);
+  $("previewAmendBtn").addEventListener("click", previewAmend);
+  $("applyAmendBtn").addEventListener("click", applyAmend);
+  $("amendBackupsRefreshBtn").addEventListener("click", () => loadAmendBackups().catch((err) => notice(err.message || "Could not load backups.", true)));
+  $("amendBackupsWrap").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-restore-backup]");
+    if (btn) restoreAmendBackup(btn.dataset.restoreBackup);
+  });
 }
 
 async function boot(session) {
@@ -732,6 +1144,7 @@ async function boot(session) {
   } catch (err) {
     notice(err.message || "Could not load the inventory catalog.", true);
   }
+  loadAmendBackups().catch(() => {});
   if (refreshStarted) return;
   refreshStarted = true;
   setInterval(async () => {

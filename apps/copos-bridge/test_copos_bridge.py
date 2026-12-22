@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import backups as bk
+import copos_amend as amend
 import copos_formats as fmt
 import normalize as nz
 import translator as tr
@@ -2339,6 +2340,128 @@ class TestFixturePacks(unittest.TestCase):
         self.assertEqual(len(counts), 3)
 
 
+
+def make_copos_items_db(path: str, rows: list[dict]) -> None:
+    numeric = {"unit_cost", "margin", "unit_srp", "case_cost", "case_retail", "qty_case",
+               "single_item_price", "member_price", "sale_price", "sale_cost",
+               "member_sale_price", "qty_on_hand", "reorder_level", "ideal_level", "sales_6mo"}
+    cols, seen = [], set()
+    def add(name, ddl):
+        if name not in seen:
+            seen.add(name); cols.append(ddl)
+    add("code", "code TEXT PRIMARY KEY")
+    for f in amend.ALL_AMEND_FIELDS:
+        add(f, f"{f} REAL" if f in numeric else f"{f} TEXT DEFAULT ''")
+    for name, ddl in [("item_int", "item_int INTEGER"), ("created_at", "created_at TEXT DEFAULT ''"),
+                      ("updated_at", "updated_at TEXT DEFAULT ''"), ("rev", "rev INTEGER DEFAULT 0")]:
+        add(name, ddl)
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    conn = sqlite3.connect(path); conn.execute("CREATE TABLE items (" + ", ".join(cols) + ")")
+    for r in rows:
+        keys = [k for k in r if k in seen]
+        conn.execute(f"INSERT INTO items({', '.join(keys)}) VALUES({','.join('?' * len(keys))})", [r[k] for k in keys])
+    conn.commit(); conn.close()
+
+
+class TestCoposAmend(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(); self.db = os.path.join(self.tmp, "copos.db")
+        make_copos_items_db(self.db, [
+            {"code": "012000161001", "description": "Cheerios", "vendor_code": "OLD",
+             "unit_cost": 3.25, "unit_srp": 5.99, "qty_on_hand": 10, "active": "Y",
+             "taxable": "Y2", "item_int": 101, "rev": 3, "sales_6mo": 42, "date_last_sold": "2026-12-01"},
+            {"code": "036000291452", "description": "Milk", "unit_cost": 2.5, "unit_srp": 4.99,
+             "qty_on_hand": 5, "active": "Y", "item_int": 102, "rev": 2}])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, name, spec, rows):
+        path = os.path.join(self.tmp, name); fmt.write_table_file(path, spec, rows); return path
+
+    def _row(self, code):
+        conn = sqlite3.connect(self.db); conn.row_factory = sqlite3.Row
+        out = dict(conn.execute("select * from items where code=?", (code,)).fetchone()); conn.close(); return out
+
+    def test_pricing_apply_backup_restore(self):
+        path = self._write("IPTMP001.TXT", fmt.PRICING_COLUMNS, [{
+            "code": "012000161001", "description": "Cheerios", "unit_cost": "3.50", "unit_srp": "6.49",
+            "qty_case": "12", "case_cost": "", "case_retail": ""}])
+        parsed = amend.parse_amend_file(path)
+        plan = amend.build_amend_plan(parsed, amend.load_copos_target_items(self.db), groups=["pricing"])
+        self.assertEqual(plan["counts"]["update"], 1); self.assertEqual(plan["counts"]["changed_fields"], 3)
+        res = amend.apply_copos_amend(plan, self.db)
+        self.assertEqual((res["updated"], res["added"]), (1, 0)); self.assertTrue(os.path.isdir(res["backup_dir"]))
+        data = self._row("012000161001")
+        self.assertAlmostEqual(data["unit_cost"], 3.5); self.assertAlmostEqual(data["unit_srp"], 6.49)
+        self.assertAlmostEqual(data["qty_case"], 12.0); self.assertEqual(data["vendor_code"], "OLD")
+        self.assertEqual(data["rev"], 4)
+        rec = bk.BackupLedger(self.db).get(res["backup_id"])
+        self.assertEqual((rec["kind"], rec["status"]), ("amend-copos", "applied"))
+        self.assertTrue(bk.BackupLedger(self.db).restore(res["backup_id"])["ok"])
+        data = self._row("012000161001")
+        self.assertAlmostEqual(data["unit_cost"], 3.25); self.assertAlmostEqual(data["unit_srp"], 5.99)
+        self.assertIsNone(data["qty_case"])
+
+    def test_movement_and_sale_files(self):
+        mov = self._write("MOV.TXT", fmt.MOVEMENT_COLUMNS, [{
+            "code": "012000161001", "description": "Cheerios", "department": "1", "category": "",
+            "brand": "", "vendor": "", "cost": "9.99", "srp": "99.99", "cogs": "", "gross_profit": "",
+            "achieved_margin": "", "applied_margin": "", "date_added": "12/16/2026",
+            "date_last_sold": "12/20/2026", "sold_6mo": "99", "sold_3mo": "", "sold_30d": "", "inactive": ""}])
+        parsed = amend.parse_amend_file(mov); self.assertEqual(parsed["kind"], "movement")
+        plan = amend.build_amend_plan(parsed, amend.load_copos_target_items(self.db), groups=["movement"])
+        res = amend.apply_copos_amend(plan, self.db); self.assertEqual(res["updated"], 1)
+        data = self._row("012000161001")
+        self.assertAlmostEqual(data["sales_6mo"], 99.0); self.assertEqual(data["date_last_sold"], "2026-12-20")
+        self.assertEqual(data["date_added"], "2026-12-16")
+        self.assertAlmostEqual(data["unit_srp"], 5.99)
+        sale = self._write("SA121926.TXT", fmt.SALE_FILE_COLUMNS, [{
+            "code": "012000161001", "vendor_sku": "", "description": "Cheerios", "qty_case": "12",
+            "starts_on": "12/19/2026", "ends_on": "12/25/2026", "sale_cost": "2.00",
+            "sale_unit": "EA", "sale_price": "4.49"}])
+        parsed = amend.parse_amend_file(sale); self.assertEqual(parsed["kind"], "sale_file")
+        plan = amend.build_amend_plan(parsed, amend.load_copos_target_items(self.db))
+        res = amend.apply_copos_amend(plan, self.db); self.assertEqual(res["updated"], 1)
+        data = self._row("012000161001")
+        self.assertAlmostEqual(data["sale_price"], 4.49); self.assertAlmostEqual(data["sale_cost"], 2.0)
+        self.assertEqual((data["sale_starts"], data["sale_ends"]), ("2026-12-19", "2026-12-25"))
+
+    def test_items_blank_flags_preserved_new_guard_and_code_variant(self):
+        base = {k: "" for k in amend.ALL_AMEND_FIELDS}
+        base.update({"code": "012000161001", "description": "Cheerios New", "unit_srp": "6.99",
+                     "active": "", "taxable": "", "vendor_code": ""})
+        new = dict(base, code="099999999999", description="Brand New Item", unit_srp="7.99",
+                   unit_cost="3.00", active="Y", food_item="Y")
+        path = self._write("ITEMS001.TXT", fmt.ITEM_COLUMNS, [base, new])
+        parsed = amend.parse_amend_file(path); target = amend.load_copos_target_items(self.db)
+        dis = amend.build_amend_plan(parsed, target, groups=["product", "pricing"], allow_new=False)
+        self.assertEqual((dis["counts"]["update"], dis["counts"]["new"]), (1, 1))
+        entry = next(e for e in dis["entries"] if e["status"] == "update")
+        for f in ("active", "taxable", "vendor_code"):
+            self.assertNotIn(f, entry["fields"])
+        allowed = amend.build_amend_plan(parsed, target, groups=["product", "pricing"], allow_new=True)
+        res = amend.apply_copos_amend(allowed, self.db)
+        self.assertEqual((res["updated"], res["added"]), (1, 1))
+        old = self._row("012000161001"); created = self._row("099999999999")
+        self.assertEqual((old["active"], old["taxable"]), ("Y", "Y2"))
+        self.assertAlmostEqual(old["unit_srp"], 6.99); self.assertAlmostEqual(created["unit_srp"], 7.99)
+        self.assertTrue(bk.BackupLedger(self.db).restore(res["backup_id"])["ok"])
+        self.assertIsNone(sqlite3.connect(self.db).execute("select code from items where code='099999999999'").fetchone())
+        variant = {"kind": "pricing", "label": "IPTMP price file", "source_file": "x.txt",
+                   "rows": [{"code": "0012000161001", "fields": {"unit_srp": 5.99}}], "warnings": []}
+        plan = amend.build_amend_plan(variant, amend.load_copos_target_items(self.db), groups=["pricing"])
+        self.assertEqual((plan["counts"]["unchanged"], plan["counts"]["update"]), (1, 0))
+        self.assertEqual(amend.apply_copos_amend(plan, self.db)["updated"], 0)
+
+    def test_unsupported_kind_refused(self):
+        bad = os.path.join(self.tmp, "TX.TXT")
+        with open(bad, "w") as fh:
+            fh.write("not a supported amend file\n")
+        with self.assertRaises(Exception):
+            amend.parse_amend_file(bad)
+
+
 @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
 class TestBackupsGui(unittest.TestCase):
     def setUp(self):
@@ -2371,3 +2494,55 @@ class TestBackupsGui(unittest.TestCase):
             dlg.destroy()
         finally:
             app.destroy()
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+class TestAmendGui(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(); self.db = os.path.join(self.tmp, "copos.db")
+        make_copos_items_db(self.db, [{"code": "012000161001", "description": "Cheerios",
+            "unit_cost": 3.25, "unit_srp": 5.99, "active": "Y", "item_int": 101, "rev": 3}])
+        self.src = os.path.join(self.tmp, "IPTMP001.TXT")
+        fmt.write_table_file(self.src, fmt.PRICING_COLUMNS, [{
+            "code": "012000161001", "description": "Cheerios", "unit_cost": "3.50",
+            "unit_srp": "6.49", "qty_case": "12", "case_cost": "", "case_retail": ""}])
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_amend_tab_preview_ack_and_apply_with_backup(self):
+        import bridge_app
+        from bridge_app import BridgeApp
+        app = BridgeApp(barcode_dir=os.path.join(self.tmp, "databases"),
+                        store_path=os.path.join(self.tmp, "bridge.db"))
+        shown = []
+        old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
+                                      bridge_app.messagebox.showinfo, bridge_app.messagebox.showerror)
+        bridge_app.messagebox.askyesno = lambda *a, **k: True
+        bridge_app.messagebox.showinfo = lambda *a, **k: shown.append(("info", a))
+        bridge_app.messagebox.showerror = lambda *a, **k: shown.append(("error", a))
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Amend CoPOS DB" in t for t in tabs))
+            app.amend_db_var.set(self.db); app.amend_file_var.set(self.src)
+            app.amend_group_vars["stock"].set(False)
+            plan = app.preview_amend(); app.update()
+            self.assertIsNotNone(plan); self.assertEqual(plan["counts"]["update"], 1)
+            self.assertEqual(len(app.amend_tree.get_children()), 1)
+            app._update_amend_apply_state()
+            self.assertEqual(str(app.amend_apply_btn.cget("state")), "disabled")
+            app.amend_ack_var.set(True); app._update_amend_apply_state()
+            self.assertEqual(str(app.amend_apply_btn.cget("state")), "normal")
+            res = app.apply_amend_clicked(); app.update()
+            self.assertEqual(res["updated"], 1); self.assertTrue(os.path.isdir(res["backup_dir"]))
+            conn = sqlite3.connect(self.db); conn.row_factory = sqlite3.Row
+            row = dict(conn.execute("select * from items where code='012000161001'").fetchone()); conn.close()
+            self.assertAlmostEqual(row["unit_srp"], 6.49); self.assertAlmostEqual(row["unit_cost"], 3.5)
+            self.assertTrue(any(k == "info" for k, _ in shown))
+            self.assertTrue(any(r["id"] == res["backup_id"] and r["kind"] == "amend-copos"
+                                for r in bk.BackupLedger(self.db).records()))
+        finally:
+            bridge_app.messagebox.askyesno, bridge_app.messagebox.showinfo, bridge_app.messagebox.showerror = (
+                old_yes, old_info, old_err)
+            app.destroy()
+
