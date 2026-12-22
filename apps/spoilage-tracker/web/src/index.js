@@ -5,6 +5,7 @@ import {
   sessionCookieHeader, timingSafeEqual, bearerToken, getAuth, permissionsFor, canAccessAisle,
 } from "./util.js";
 import * as spoilage from "./spoilage.js";
+import * as stockParity from "./stock_parity.js";
 import * as inv from "./inventory.js";
 import * as invprod from "./inventory_products.js";
 import * as sync from "./sync.js";
@@ -172,6 +173,9 @@ async function handleApi(request, env, url, ctx) {
   // --- spoilage -------------------------------------------------------------
   if (path === "/api/meta" && method === "GET") return spoilage.handleMeta(env);
   if (path === "/api/reference/catalog" && method === "GET") return spoilage.handleCatalog(env);
+  if (path === "/api/spoilage/stock" && method === "GET") {
+    return stockParity.handleSpoilageStock(env, url);
+  }
   if (path === "/api/expirations" && method === "GET") {
     return spoilage.handleListEntries(env, url);
   }

@@ -19,7 +19,12 @@ modes:
    replaces that location's stored lots and mirrors shelf/backstock/total
    stock onto the matching Barcode Inventory product (absolute parity),
    including 0-unit counts (clears the location and updates stock to the
-   remaining split); Back/Cancel saves nothing.
+   remaining split); Back/Cancel saves nothing. A deep link from Barcode
+   Inventory's audit override — `/spoilage/?inventory_check=UPC&shelf=S&backstock=B&total=N`
+   — opens this workflow directly after login, explains the override, switches
+   to Inventory check mode and prefills the chosen location's total; desktop
+   `spoilage_app.py --inventory-check UPC --shelf S --backstock B --total N`
+   opens the same dialog prefilled.
 
 Spoiled stock can be **marked thrown away**: selecting an entry and pressing
 **Thrown away…** opens a popup asking *how many units were thrown away*; on
@@ -39,12 +44,13 @@ daily email is the same week report in plain text + color-coded HTML.
 ## Current status (2026-12-22)
 
 - Cloudflare Worker + D1 `spoilage-tracker-db` (migrations `0001`–`0017` applied, latest `0017_manually_populated.sql`); CoPOS uses a separate D1 `copos-tracker-db` (deployment IDs and store counts are omitted from this repo's docs).
-- Tests: web `npm test` **95/95**; desktop `test_spoilage` **46/46**; `barcode-inventory` **165/165**; `copos-bridge` **50/50** (+1 integration); `copos-sim` **42/42**.
-- Latest web/desktop changes: **inventory-check confirm dialog + absolute Barcode Inventory stock parity** (all Spoilage stock operations mirror shelf/back/quantity onto the matching D1 or local scanner database; web Worker `REDACTED-DEPLOYMENT-ID`, shell v47), multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
+- Tests: web `npm test` **96/96**; desktop `test_spoilage` **47/47**; `barcode-inventory` **171/171**; `copos-bridge` **50/50** (+1 integration); `copos-sim` **42/42**.
+- Latest web/desktop changes: **Barcode Inventory audit inventory override dialog + Spoilage check deep link** (`/api/spoilage/stock?upc=…` dated stock lookup, `/spoilage/?inventory_check=…` prefilled inventory-check deep link and desktop `--inventory-check/--shelf/--backstock/--total` args; web Worker `REDACTED-DEPLOYMENT-ID`, shell v48), **inventory-check confirm dialog + absolute Barcode Inventory stock parity**, multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
 
 ## Features
 
 - **Desktop spoilage log** — scan-to-log expiration dates and incoming stock with delivery and inventory-check modes, including the final **“Confirm this is all the stock”** step before an inventory check saves.
+- **Barcode Inventory audit override link** — Barcode Inventory's Audit inventory mode now shows an Override stock count dialog; when the confirmed total conflicts with Spoilage Tracker dated stock it prompts a Spoilage check and links directly to this app's Inventory check with the item/totals prefilled (web opens `/spoilage/?inventory_check=UPC&shelf=S&backstock=B&total=N`; desktop launches `spoilage_app.py --inventory-check UPC --shelf S --backstock B --total N`). The web Worker also exposes `GET /api/spoilage/stock?upc=…` for that dated-stock comparison.
 - **Barcode Inventory absolute stock parity** — Spoilage Tracker is an extension of the barcode scanner inventory. Confirmed inventory checks replace the location's lots, then set the matching Barcode Inventory product to the exact same shelf stock, backstock and total quantity on hand (`shelf_stock`, `back_stock`, `quantity_on_hand`). Delivery check-ins, edits, thrown-away marks, deletes, undos and desktop cloud syncs mirror the resulting remaining totals too. On desktop this writes the matching local `barcode-inventory/databases/<aisle>.db` product row directly and lets the next spoilage cloud sync update D1; on web the Worker updates `inventory_products` in D1 with optimistic revision CAS and per-field metadata. If the inventory row is missing/deleted the check still reports it clearly instead of silently claiming parity.
 - **Undo changes…** — per-user query window listing the last 10 spoilage edits with multi-select undo (newest-first for selected entries; delivery adds, edits, thrown-away marks, deletes, inventory checks); older undos refuse when a newer edit changed the same fields, and restored entries sync back to D1.
 - **All databases view (inventory)** — desktop and web Database selectors include a read-only combined view of every aisle database with a Database column, combined stats, search, sort and export.
@@ -62,7 +68,7 @@ daily email is the same week report in plain text + color-coded HTML.
 - **CoPOS Bridge new-item safety** — **Do not create new items** is checked by default on web; if unchecked, hitting Apply import asks "Are you sure you want to write X new items?" (X = new CoPOS codes × target databases; Cancel writes nothing). Desktop **Create new items** defaults off and confirms the count when enabled.
 - **CoPOS Bridge item import targeting** — web Import ← CoPOS Target dropdown follows the checked **Databases to update / scope**: each checked DB individually, **Write selected databases (N)** when >1 are checked (matched rows updated in every checked DB containing the UPC; new items created in each checked DB unless Do not create new items is on), plus New database label…; **Deselect all databases** clears scope; counts/export share the checked scope. Desktop Import tab has a **Database / source** bar (Folder… / DB file… / Barcode DBs / Reload), defaults to the barcode-inventory databases folder (sim DB only fallback), and shows all aisle scopes/targets.
 - **Inventory web table columns** — `/inventory/` shows sortable **SRP, Cost, Vendor** columns compactly at the right of Size (vendor after cost) with fixed compact column widths (Size 92px, SRP/Cost 52px, Vendor 76px; Product takes remaining width); desktop layout up to 1600px, fits 1280/1440 without horizontal scroll; mobile cards keep the 3-row essentials (SRP/Cost/Qty; vendor in mobile Table mode).
-- **Resizable inventory table columns (web)** — drag the right edge of any `/inventory/` header (`.col-resizer`, visible accent line on hover) to resize that column; column widths persist per browser in `localStorage` (`inventory_column_widths_v1`) and exact pixel table width keeps all columns stable while Product absorbs compact-column deltas. Double-click a handle to reset that column to its default; header sorting still works (resize clicks are guarded and labels live in `.th-label` so handles survive re-renders). Tested in `tests/inventory-columns.test.mjs` (web **89/89**); production Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v47`.
+- **Resizable inventory table columns (web)** — drag the right edge of any `/inventory/` header (`.col-resizer`, visible accent line on hover) to resize that column; column widths persist per browser in `localStorage` (`inventory_column_widths_v1`) and exact pixel table width keeps all columns stable while Product absorbs compact-column deltas. Double-click a handle to reset that column to its default; header sorting still works (resize clicks are guarded and labels live in `.th-label` so handles survive re-renders). Tested in `tests/inventory-columns.test.mjs` (web **89/89**); production Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v48`.
 - **Cloud apps at `store.example.invalid`** — `/spoilage/`, `/inventory/` and the `/co-pos/` area (blue-screen CoPOS simulator + inventory ↔ CoPOS bridge) share one login, D1 database and reference catalogue. The clean CoPOS adapter contract (field mappings, header templates, synthetic fixture packs, reversible pre-write backup/ledger/restore contract) is owned by [`copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 - **Inventory product fields** — SRP, Cost, Vendor, Shelf stock, Back stock and a **Discontinued / no longer available** flag (kept in the database for reference; web inventory shows it in product details and as a row badge), with an edit-window recount warning when shelf + back does not equal quantity on hand.
 - **Multi-select bulk actions & category management** — desktop and web inventory apply `+1`/`−1` quantity, category changes, discontinued toggles, delete, re-lookup and **Move to:** another aisle database (with optional discontinued status) across selected rows; both have a **Manage categories…** dialog to rename a category across every database or delete it when unused (desktop updates all local DBs and syncs a single category op; web uses admin `PATCH`/`DELETE /api/inventory/categories`).
@@ -99,6 +105,13 @@ daily email is the same week report in plain text + color-coded HTML.
   updates the matching Barcode Inventory product to the exact same
   shelf/backstock/total stock, and logs the parity stock update. Cancel changes
   nothing and no lots or inventory stock are touched before confirmation.
+  **Deep link:** `/spoilage/?inventory_check=<UPC>&shelf=S&backstock=B&total=N`
+  opens Inventory check on that product after login/data load, displays a
+  Barcode Inventory audit override note, switches the Mode dropdown to
+  Inventory check, removes the query string, and prefills Shelf S / Backstock
+  B totals when the location is chosen (defaults 0 if absent). The desktop CLI
+  accepts `--inventory-check UPC --shelf S --backstock B --total N` and does
+  the same on startup.
 - **Expiration status list** — every entry with Status, Expires, UPC/EAN,
   Product, Brand, Category, Stock, Location, Source and Logged columns.
   Color codes: **today red, tomorrow orange, in 2 days yellow** (expired dark

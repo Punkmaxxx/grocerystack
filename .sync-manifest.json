@@ -14,6 +14,7 @@
     "inventory_db.py",
     "price_batches_ui.py",
     "scanner_app.py",
+    "spoilage_bridge.py",
     "test_inventory.py",
     "workflow_client.py",
     "workflow_ui.py"

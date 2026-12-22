@@ -77,6 +77,13 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
 .audit-inventory-card label { display: block; margin: 0 0 4px; font-weight: 600; }
 .audit-inventory-card input[type="text"] { width: 100%; font-size: 30px; font-weight: 600; text-align: center; padding: 8px 10px; }
 .audit-inventory-card .hint { margin: 8px 0 0; }
+.audit-step { margin: 0; }
+.audit-current { margin: 0 0 6px; font-size: 13px; color: var(--secondary); line-height: 1.4; }
+#inventoryAuditStepConfirm h3, #inventoryAuditStepSpoilage h3 { margin: 4px 0 8px; font-size: 15px; }
+.audit-summary { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+.audit-warning { margin: 8px 0; padding: 9px 11px; border-radius: 8px; background: rgba(255, 149, 0, 0.12); border: 1px solid rgba(255, 149, 0, 0.5); color: var(--text); font-size: 13px; line-height: 1.45; }
+.audit-inventory-card .modal-buttons { flex-wrap: wrap; gap: 8px; }
+.audit-inventory-card .modal-buttons a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 
 .link-btn {
   border: none;

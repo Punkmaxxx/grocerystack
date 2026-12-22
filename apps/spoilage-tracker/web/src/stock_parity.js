@@ -4,7 +4,7 @@
 // resulting shelf/backstock/total units onto the matching inventory_products
 // row (shelf_stock, back_stock, quantity_on_hand).
 
-import { nowIso, nextRev } from "./util.js";
+import { nowIso, nextRev, json, apiError } from "./util.js";
 import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
 import { actorLabel } from "./users.js";
 
@@ -134,4 +134,32 @@ export async function syncInventoryStockFromSpoilage(env, {
   return {
     updated: false, found: true, stock, reason: "inventory row changed during stock sync",
   };
+}
+
+/** GET /api/spoilage/stock?upc=... — compact dated-stock lookup for audit checks. */
+export async function handleSpoilageStock(env, url) {
+  const upc = String(url.searchParams.get("upc") || "").trim();
+  if (!/^\d+$/.test(upc)) {
+    return apiError("bad_input", "UPC/EAN must contain digits only.", 400);
+  }
+  const res = await env.DB.prepare(
+    `SELECT location, quantity, thrown_away, source_db
+       FROM expirations WHERE upc = ? AND deleted = 0`
+  ).bind(upc).all();
+  const rows = res.results || [];
+  const totals = stockTotalsFromRows(rows);
+  let source = "";
+  for (const row of rows) {
+    if (!source && row.source_db) source = String(row.source_db);
+  }
+  return json({
+    ok: true, upc,
+    shelf_stock: totals.shelf,
+    back_stock: totals.backstock,
+    quantity_on_hand: totals.total,
+    total: totals.total,
+    lots: rows.length,
+    has_data: rows.length > 0,
+    source,
+  });
 }

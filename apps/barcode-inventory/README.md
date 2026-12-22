@@ -114,15 +114,27 @@ SQLite inventory with quantity tracking. Comes with both a **Tkinter GUI**
   and disappear in the default and Audit inventory modes. The **Anomalies**
   button opens a popup listing just the new and unscanned items (with a
   reset-marks action for the current database).
-- **Audit inventory mode (toolbar toggle)** — simplified stock-count flow:
-  scanning an item already in the current database opens a popup asking only
-  **Units on hand** (prefilled with current stock); Enter saves it as the new
-  absolute stock number, and if Enter isn't pressed the entered number is
-  auto-saved and the popup closes after **5 seconds**. Scanning the next UPC
-  auto-saves the current count and opens the next item's popup, so rapid aisle
-  counting doesn't lose figures. Unseen UPCs are skipped (use Audit catalog to
-  add them). Mutually exclusive with Audit catalog; stays ON across database
-  switches/new databases.
+- **Audit inventory mode (toolbar toggle)** — recount override flow with
+  explicit confirmation: scanning an item already in the current database opens
+  the **Override stock count** dialog showing the product, current Barcode
+  Inventory stock split, Spoilage Tracker dated stock for that UPC and a **New
+  overall units on hand** field (prefilled with current stock). Press
+  **Review override (Enter)** to see **Confirm override stock count** — the
+  current → new stock split and Spoilage Tracker dated total. Nothing saves
+  until **Confirm override**; Cancel/Escape/click-outside/window close discard
+  the count (there is no 5-second auto-save). If the new total conflicts with
+  Spoilage Tracker's dated stock (or that lookup is unavailable), confirming
+  shows **Spoilage check needed** and asks you to verify dates: web opens a
+  direct **Open Spoilage check ↗** link to
+  `/spoilage/?inventory_check=UPC&shelf=S&backstock=B&total=N` (new tab on
+  desktop, same tab on mobile) that opens the Spoilage inventory check with
+  those totals prefilled; desktop opens the sibling Spoilage Tracker GUI via
+  `spoilage_app.py --inventory-check UPC --shelf S --backstock B --total N`.
+  If totals match, the override saves and closes with no spoilage prompt.
+  Scanning the next UPC while the entry field is focused queues it to open
+  after the current override is confirmed/saved (it is not silently saved).
+  Unseen UPCs are skipped (use Audit catalog to add them). Mutually exclusive
+  with Audit catalog; stays ON across database switches/new databases.
 - **Sync Data (top toolbar button)** — opens a dialog to sync this computer's
   local catalog copy with the shared cloud catalog (`https://store.example.invalid`):
   add local new items to cloud only, bring cloud new items into local only,
@@ -431,16 +443,27 @@ missed by the scan — for quick isolated review.
 
 **Audit inventory mode (GUI):** press **Audit inventory** on the toolbar (green
 `Audit inventory: ON`; window title appends `AUDIT INVENTORY`). Scanning a UPC
-that exists in the current database opens a simplified popup showing the
-product and a single field, **Units on hand**, prefilled with the current stock
-and selected. Press **Enter** to save the entered number as the new absolute
-stock (replacement, not an increment) and close. If Enter isn't pressed within
-**5 seconds**, the entered number is auto-saved and the popup closes. While the
-popup is focused, scanning the next UPC is detected as a scanner burst, saves
-the current figure first, closes the popup, and opens the next item's popup.
-Unknown UPCs are skipped with a log message (add them in Audit catalog mode).
-Audit inventory and Audit catalog are mutually exclusive and the mode persists
-across database switches/new databases.
+that exists in the current database opens the **Override stock count** dialog
+showing the product, current Barcode Inventory stock split, and the local
+Spoilage Tracker dated stock read from the sibling `spoilage-tracker/spoilage.db`
+(via `spoilage_bridge.py`; `SPOILAGE_STORE`/`SPOILAGE_TRACKER_DIR` can override
+the path). The **New overall units on hand** field is prefilled with current
+stock. Press **Enter / Review override** to switch to **Confirm override stock
+count**, which shows the current → new total and shelf/backstock split plus
+Spoilage Tracker dated stock. Nothing is written until **Confirm override**
+(replacement absolute count; Enter alone only reviews). **Cancel**, Escape,
+window close and turning the mode off discard unconfirmed changes; there is no
+5-second auto-save. If the new total differs from Spoilage Tracker dated stock
+(or the spoilage store is unavailable), confirming saves the override and shows
+**Spoilage check needed** with **Open Spoilage Tracker check ↗**, which launches
+the sibling desktop `spoilage-tracker/spoilage_app.py --inventory-check UPC
+--shelf S --backstock B --total N` directly into its Inventory check dialog
+with those location totals prefilled. If totals match, the dialog closes with
+no spoilage prompt. Scanning the next UPC while the entry field is focused
+queues it to open after the current override is confirmed/saved. Unknown UPCs
+are skipped with a log message (add them in Audit catalog mode). Audit
+inventory and Audit catalog are mutually exclusive and the mode persists across
+database switches/new databases.
 
 ## Sync Data (computer ↔ shared cloud catalog)
 

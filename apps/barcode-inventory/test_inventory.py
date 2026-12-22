@@ -23,12 +23,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 import cloud_agent
 import cloud_sync
 import data_quality as dq
+import spoilage_bridge
 import inventory_db
 from inventory_db import (DEFAULT_DATABASE_LABEL, DatabaseRegistry,
                           InventoryDB, display_label, is_valid_gtin,
                           normalize_code, slugify)
-from scanner_app import (DetailPopover, ScannerApp, is_rapid_sequence,
-                          needs_lookup_highlight, sort_rows)
+from scanner_app import (DetailPopover, InventoryAuditDialog, ScannerApp,
+                          is_rapid_sequence, needs_lookup_highlight, sort_rows)
 
 
 class TestGtinValidation(unittest.TestCase):
@@ -4766,6 +4767,219 @@ class TestCoposPopulate(unittest.TestCase):
             except Exception:
                 pass
             shutil.rmtree(td, ignore_errors=True)
+
+
+class TestSpoilageBridge(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.mkdtemp()
+        self.store = Path(self.td) / "spoilage.db"
+        con = sqlite3.connect(str(self.store))
+        con.execute(
+            """CREATE TABLE expirations (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT,
+                   quantity INTEGER, thrown_away INTEGER DEFAULT 0,
+                   location TEXT, deleted INTEGER DEFAULT 0)""")
+        con.executemany(
+            "INSERT INTO expirations (upc, quantity, thrown_away, location, deleted)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [("036000291452", 8, 2, "shelf", 0),
+             ("036000291452", 5, 0, "backstock", 0),
+             ("036000291452", 9, 0, "shelf", 1),
+             ("012000161155", 3, 0, "", 0)])
+        con.commit()
+        con.close()
+
+    def tearDown(self):
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_reads_active_dated_stock_split(self):
+        res = spoilage_bridge.spoilage_stock_for("036000291452", self.store)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["available"])
+        self.assertEqual((res["shelf"], res["backstock"], res["total"], res["lots"]),
+                         (6, 5, 11, 2))
+        legacy = spoilage_bridge.spoilage_stock_for("012000161155", self.store)
+        self.assertEqual((legacy["shelf"], legacy["backstock"], legacy["total"]),
+                         (0, 3, 3))
+        zero = spoilage_bridge.spoilage_stock_for("999999999999", self.store)
+        self.assertTrue(zero["ok"])
+        self.assertTrue(zero["available"])
+        self.assertEqual(zero["total"], 0)
+        missing = spoilage_bridge.spoilage_stock_for(
+            "036000291452", Path(self.td) / "missing.db")
+        self.assertFalse(missing["ok"])
+        self.assertFalse(missing["available"])
+        self.assertIn("not found", missing["error"])
+
+    def test_launch_spoilage_check_uses_inventory_check_args(self):
+        app = Path(self.td) / "spoilage_app.py"
+        app.write_text("# stub\n")
+        calls = []
+
+        def fake_popen(args, **kwargs):
+            calls.append((args, kwargs))
+            return object()
+
+        ok, msg = spoilage_bridge.launch_spoilage_check(
+            "036000291452", 5, 2, 7, app_path=app, popen=fake_popen)
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(calls), 1)
+        args, kwargs = calls[0]
+        self.assertEqual(args[1], str(app))
+        self.assertIn("--inventory-check", args)
+        self.assertEqual(args[args.index("--inventory-check") + 1], "036000291452")
+        self.assertEqual(args[args.index("--shelf") + 1], "5")
+        self.assertEqual(args[args.index("--backstock") + 1], "2")
+        self.assertEqual(args[args.index("--total") + 1], "7")
+        self.assertTrue(kwargs.get("start_new_session"))
+        missing = Path(self.td) / "no-such-app.py"
+        ok2, msg2 = spoilage_bridge.launch_spoilage_check(
+            "036000291452", 0, 0, 0, app_path=missing, popen=fake_popen)
+        self.assertFalse(ok2)
+        self.assertIn("not found", msg2)
+
+
+class TestInventoryAuditOverrideGui(unittest.TestCase):
+    UPC = "036000291452"
+
+    def setUp(self):
+        import tkinter as tk
+        self.tk = tk
+        self.td = tempfile.mkdtemp()
+        self.registry = DatabaseRegistry(base_dir=Path(self.td) / "databases")
+        d = self.registry.open("Dairy")
+        try:
+            d.record_scan(self.UPC, {"lookup_status": "found", "title": "Milk",
+                                     "brand": "Dairy Co", "size": "1 gal"}, [], 1)
+            d.update_fields(self.UPC, {"shelf_stock": 3, "back_stock": 2,
+                                       "quantity_on_hand": 5}, history=False)
+        finally:
+            d.close()
+        self.root = tk.Tk()
+        self.app = ScannerApp(self.root, registry=self.registry, label="Dairy")
+        self.root.update()
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def _dialog(self, spoilage, next_code=None):
+        row = self.app.db.get(self.UPC)
+        dlg = InventoryAuditDialog(self.app, self.UPC, row, spoilage=spoilage)
+        self.root.update()
+        self.assertEqual(dlg.stage, "entry")
+        dlg.qty_var.set("7")
+        if next_code:
+            self.assertTrue(dlg._review("scan", next_code))
+        else:
+            self.assertTrue(dlg._review("enter"))
+        return dlg
+
+    def test_override_requires_confirm_and_conflict_prompts_spoilage_check(self):
+        spoilage = {"ok": True, "available": True, "shelf": 4, "backstock": 2,
+                    "total": 6, "lots": 2}
+        dlg = self._dialog(spoilage)
+        try:
+            self.assertEqual(dlg.stage, "confirm")
+            # Nothing saved just by reviewing the count.
+            row = self.app.db.get(self.UPC)
+            self.assertEqual((row["shelf_stock"], row["back_stock"],
+                              row["quantity_on_hand"]), (3, 2, 5))
+            summary = dlg.confirm_summary_var.get()
+            self.assertIn("5 → 7 units total", summary)
+            self.assertIn("Shelf 3 → 5 · Backstock 2 → 2", summary)
+            self.assertIn("Spoilage Tracker dated stock: 6 units total", summary)
+            warning = dlg.confirm_warning_var.get()
+            self.assertIn("Count conflict", warning)
+            self.assertIn("+1 units", warning)
+            self.assertIn("Spoilage check", warning)
+            # Back returns to entry without saving; targeting works after reload.
+            dlg._back_to_entry()
+            self.assertEqual(dlg.stage, "entry")
+            self.assertTrue(dlg._review("enter"))
+            # Confirm applies the override and opens the spoilage-check stage.
+            dlg._confirm_override()
+            row = self.app.db.get(self.UPC)
+            self.assertEqual((row["shelf_stock"], row["back_stock"],
+                              row["quantity_on_hand"]), (5, 2, 7))
+            self.assertEqual(dlg.stage, "spoilage")
+            prompt = dlg.spoilage_prompt_var.get()
+            self.assertIn("overridden to 7 units", prompt)
+            self.assertIn("Shelf 5 · Backstock 2", prompt)
+            self.assertIn("6 dated units", prompt)
+            self.assertIn("Run a Spoilage check", prompt)
+            launched = []
+            self.app._open_spoilage_check = lambda code, sh, bk, tt: (
+                launched.append((code, sh, bk, tt)) or (True, "opened"))
+            dlg._open_spoilage_check()
+            self.assertEqual(launched, [(self.UPC, 5, 2, 7)])
+            self.assertTrue(dlg._closed)
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+    def test_matching_spoilage_closes_without_prompt_and_cancel_discards(self):
+        spoilage = {"ok": True, "available": True, "shelf": 5, "backstock": 2,
+                    "total": 7, "lots": 2}
+        dlg = self._dialog(spoilage)
+        dlg._cancel_dialog()
+        self.assertTrue(dlg._closed)
+        row = self.app.db.get(self.UPC)
+        self.assertEqual(row["quantity_on_hand"], 5)
+        dlg2 = self._dialog(spoilage)
+        try:
+            self.assertEqual(dlg2.confirm_warning_var.get(), "")
+            dlg2._confirm_override()
+            row = self.app.db.get(self.UPC)
+            self.assertEqual((row["shelf_stock"], row["back_stock"],
+                              row["quantity_on_hand"]), (5, 2, 7))
+            self.assertTrue(dlg2._closed)
+        finally:
+            try:
+                if dlg2.winfo_exists():
+                    dlg2.destroy()
+            except Exception:
+                pass
+
+    def test_app_open_spoilage_check_uses_bridge(self):
+        with mock.patch.object(spoilage_bridge, "launch_spoilage_check",
+                               return_value=(True, "opened")) as launched:
+            ok, msg = self.app._open_spoilage_check(self.UPC, 5, 2, 7)
+        self.assertTrue(ok, msg)
+        launched.assert_called_once_with(self.UPC, 5, 2, 7)
+        with mock.patch.object(spoilage_bridge, "launch_spoilage_check",
+                               return_value=(False, "missing app")):
+            ok2, msg2 = self.app._open_spoilage_check(self.UPC, 0, 0, 0)
+        self.assertFalse(ok2)
+        self.assertIn("missing", msg2)
+
+    def test_unavailable_spoilage_and_next_scan_queue(self):
+        spoilage = {"ok": False, "available": False, "error": "no spoilage database",
+                    "shelf": 0, "backstock": 0, "total": 0, "lots": 0}
+        next_seen = []
+        self.app._handle_code = lambda code: next_seen.append(code)
+        dlg = self._dialog(spoilage, next_code="012000161155")
+        try:
+            self.assertEqual(dlg.stage, "confirm")
+            self.assertIn("could not be checked", dlg.confirm_warning_var.get())
+            self.assertIn("no spoilage database", dlg.confirm_warning_var.get())
+            dlg._confirm_override()
+            self.assertEqual(dlg.stage, "spoilage")
+            dlg._close_spoilage_prompt()
+            self.assertEqual(next_seen, ["012000161155"])
+            self.assertTrue(dlg._closed)
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

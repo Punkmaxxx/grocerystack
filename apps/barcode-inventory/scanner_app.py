@@ -37,6 +37,7 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
 import cloud_sync
+import spoilage_bridge
 import workflow_client
 import workflow_ui
 import data_quality as dq
@@ -1058,31 +1059,43 @@ class EditDatabasesDialog(tk.Toplevel):
 # ── Audit inventory popup ───────────────────────────────────────────
 
 class InventoryAuditDialog(tk.Toplevel):
-    """Simple units-on-hand popup for Audit inventory mode.
+    """Override stock count dialog for Audit inventory mode.
 
-    Saves the entered whole number as the absolute stock value on Enter,
-    on window close / Escape, or automatically after 5 seconds. A scanner
-    burst arriving while the popup is focused is treated as the next item:
-    the current field value is auto-saved, the popup closes, and the next
-    UPC is processed (so rapid aisle counting never loses figures).
+    Step 1: type the newly counted overall stock and press Enter / Review
+    override.  Step 2: explicitly confirm the override after reviewing the
+    current → new Barcode Inventory split and the Spoilage Tracker dated stock
+    total for this UPC.  When the new total conflicts with the dated spoilage
+    total (or could not be checked), step 3 asks for a Spoilage check with a
+    direct button that opens the desktop Spoilage Tracker Inventory check
+    prefilled for this UPC.  Nothing is saved until Confirm override; Cancel,
+    Escape, window close and turning the mode off discard the count.  A
+    scanner burst while the entry field is focused queues the next UPC to open
+    after confirmation/save (no silent auto-save timer).
     """
-    AUTO_SAVE_MS = 5000
 
-    def __init__(self, app, code: str, row: dict):
+    def __init__(self, app, code: str, row: dict, spoilage: dict | None = None):
         super().__init__(app.root)
         self.app = app
         self.code = code
         self.row = dict(row)
+        self.spoilage = (spoilage if isinstance(spoilage, dict)
+                         else app._spoilage_stock_for(code))
         self._closed = False
-        self._timer_id = None
         self._focus_id = None
         self._scanner_active = False
         self._scanner_digits: list[str] = []
         self._last_digit_t: float | None = None
         self._run_digits: list[str] = []
         self._run_start_value = str(self.row.get("quantity_on_hand") or 0)
+        self._value: int | None = None
+        self._reason = "enter"
+        self._next_code: str | None = None
+        self._saving = False
+        self.stage = "entry"
 
-        self.title("Audit inventory — Units on hand")
+        fam = font_family("font")
+        mono = font_family("mono")
+        self.title("Audit inventory — Override stock count")
         self.configure(bg=MAC["card"])
         self.transient(app.root)
         self.resizable(False, False)
@@ -1090,58 +1103,141 @@ class InventoryAuditDialog(tk.Toplevel):
         outer = tk.Frame(self, bg=MAC["card"], padx=20, pady=16)
         outer.pack(fill="both", expand=True)
 
-        tk.Label(outer, text="Audit inventory", font=MAC["font"] + (11, "bold"),
-                 fg=MAC["green"], bg=MAC["card"], anchor="w").pack(fill="x")
+        tk.Label(outer, text="AUDIT INVENTORY · OVERRIDE STOCK COUNT",
+                 font=(fam, 11, "bold"), fg=MAC["green"], bg=MAC["card"],
+                 anchor="w").pack(fill="x")
         title = self.row.get("title") or "(unknown product)"
-        tk.Label(outer, text=title, font=MAC["font"] + (14, "bold"),
+        tk.Label(outer, text=title, font=(fam, 14, "bold"),
                  fg=MAC["text"], bg=MAC["card"], anchor="w",
-                 wraplength=400, justify="left").pack(fill="x", pady=(4, 0))
+                 wraplength=470, justify="left").pack(fill="x", pady=(4, 0))
         meta_parts = [self.code]
         for key in ("brand", "size", "category"):
             val = self.row.get(key)
             if val:
                 meta_parts.append(str(val))
-        tk.Label(outer, text=" · ".join(meta_parts), font=MAC["font"] + (11,),
+        tk.Label(outer, text=" · ".join(meta_parts), font=(fam, 11,),
                  fg=MAC["secondary"], bg=MAC["card"], anchor="w",
-                 wraplength=400, justify="left").pack(fill="x", pady=(2, 10))
+                 wraplength=470, justify="left").pack(fill="x", pady=(2, 8))
 
-        qty_row = tk.Frame(outer, bg=MAC["card"])
-        qty_row.pack(fill="x")
-        tk.Label(qty_row, text="Units on hand:", font=MAC["font"] + (12,),
-                 fg=MAC["text"], bg=MAC["card"]).pack(side="left")
-        self.qty_var = tk.StringVar(value=str(self.row.get("quantity_on_hand") or 0))
+        old_qty = int(self.row.get("quantity_on_hand") or 0)
+        old_shelf = int(self.row.get("shelf_stock") or 0)
+        old_back = int(self.row.get("back_stock") or 0)
+        self.current_var = tk.StringVar(
+            value=(f"Barcode Inventory stock: {old_qty} units total "
+                   f"(Shelf {old_shelf} · Backstock {old_back})"))
+        tk.Label(outer, textvariable=self.current_var, font=(fam, 10,),
+                 fg=MAC["text"], bg=MAC["card"], anchor="w",
+                 wraplength=470, justify="left").pack(fill="x")
+        self.spoilage_var = tk.StringVar(value=self._spoilage_text())
+        tk.Label(outer, textvariable=self.spoilage_var, font=(fam, 10,),
+                 fg=MAC["secondary"], bg=MAC["card"], anchor="w",
+                 wraplength=470, justify="left").pack(fill="x", pady=(2, 0))
+        tk.Frame(outer, bg=MAC["separator"], height=1).pack(
+            fill="x", pady=(10, 10))
+
+        self.body = tk.Frame(outer, bg=MAC["card"])
+        self.body.pack(fill="both", expand=True)
+
+        # ── Stage 1: entry
+        self.entry_frame = tk.Frame(self.body, bg=MAC["card"])
+        tk.Label(self.entry_frame, text="New overall units on hand",
+                 font=(fam, 12, "bold"), fg=MAC["text"],
+                 bg=MAC["card"], anchor="w").pack(fill="x")
+        qty_row = tk.Frame(self.entry_frame, bg=MAC["card"])
+        qty_row.pack(fill="x", pady=(4, 0))
+        self.qty_var = tk.StringVar(value=str(old_qty))
         self.qty_entry = tk.Entry(
-            qty_row, textvariable=self.qty_var, font=MAC["font"] + (18,),
+            qty_row, textvariable=self.qty_var, font=(fam, 18,),
             width=10, justify="center", relief="solid", borderwidth=1,
             highlightthickness=0)
-        self.qty_entry.pack(side="left", padx=(8, 0))
+        self.qty_entry.pack(side="left")
+        tk.Label(self.entry_frame,
+                 text=("Enter reviews the override · nothing saves until "
+                       "Confirm override · Cancel/Escape discard · scanning "
+                       "next UPC queues it after confirmation"),
+                 font=(fam, 10,), fg=MAC["secondary"], bg=MAC["card"],
+                 anchor="w", wraplength=470, justify="left").pack(
+            fill="x", pady=(8, 0))
         self.error_var = tk.StringVar(value="")
-        tk.Label(outer, textvariable=self.error_var, font=MAC["font"] + (10,),
-                 fg=MAC["orange"], bg=MAC["card"], anchor="w").pack(fill="x",
-                                                                  pady=(4, 0))
-        tk.Label(outer,
-                 text="Enter saves · auto-saves and closes after 5 seconds · "
-                      "scanning next UPC saves this count and advances",
-                 font=MAC["font"] + (10,), fg=MAC["secondary"],
-                 bg=MAC["card"], anchor="w", wraplength=420,
-                 justify="left").pack(fill="x", pady=(2, 8))
+        tk.Label(self.entry_frame, textvariable=self.error_var,
+                 font=(fam, 10,), fg=MAC["orange"], bg=MAC["card"],
+                 anchor="w", justify="left", wraplength=470).pack(
+            fill="x", pady=(4, 0))
+        entry_btns = tk.Frame(self.entry_frame, bg=MAC["card"])
+        entry_btns.pack(fill="x", pady=(10, 0))
+        self.save_btn = self._button(entry_btns, "Review override (Enter)",
+                                     lambda: self._review("enter"),
+                                     primary=True)
+        self.save_btn.pack(side="right", padx=(8, 0))
+        self._button(entry_btns, "Cancel", self._cancel_dialog).pack(side="right")
 
-        btn_row = tk.Frame(outer, bg=MAC["card"])
-        btn_row.pack(fill="x")
-        self.save_btn = tk.Button(
-            btn_row, text="Save (Enter)",
-            command=lambda: self._save_and_close("enter"),
-            font=MAC["font"] + (11,), bg=MAC["green"], fg="white",
-            relief="flat", borderwidth=0, padx=14, pady=4, cursor="hand2")
-        self.save_btn.pack(side="right")
+        # ── Stage 2: confirm override
+        self.confirm_frame = tk.Frame(self.body, bg=MAC["card"])
+        tk.Label(self.confirm_frame, text="Confirm override stock count",
+                 font=(fam, 13, "bold"), fg=MAC["text"],
+                 bg=MAC["card"], anchor="w").pack(fill="x")
+        self.confirm_summary_var = tk.StringVar(value="")
+        tk.Label(self.confirm_frame, textvariable=self.confirm_summary_var,
+                 font=(mono, 10), fg=MAC["text"], bg=MAC["bg"],
+                 anchor="w", justify="left", padx=10, pady=8,
+                 wraplength=460).pack(fill="x", anchor="w", pady=(6, 6))
+        self.confirm_warning_var = tk.StringVar(value="")
+        self.confirm_warning_label = tk.Label(
+            self.confirm_frame, textvariable=self.confirm_warning_var,
+            font=(fam, 10,), fg=MAC["orange"], bg=MAC["bg"], anchor="w",
+            justify="left", wraplength=460, padx=8, pady=6)
+        self.confirm_error_var = tk.StringVar(value="")
+        tk.Label(self.confirm_frame, textvariable=self.confirm_error_var,
+                 font=(fam, 10,), fg=MAC["red"], bg=MAC["card"],
+                 anchor="w", justify="left", wraplength=460).pack(
+            fill="x", pady=(4, 0))
+        confirm_btns = tk.Frame(self.confirm_frame, bg=MAC["card"])
+        confirm_btns.pack(fill="x", pady=(10, 0))
+        self.confirm_btn = self._button(
+            confirm_btns, "Confirm override", self._confirm_override,
+            primary=True)
+        self.confirm_btn.pack(side="right", padx=(8, 0))
+        self._button(confirm_btns, "Cancel", self._cancel_dialog).pack(side="right")
+        self._button(confirm_btns, "Back", self._back_to_entry).pack(
+            side="right", padx=(0, 6))
+
+        # ── Stage 3: spoilage check needed
+        self.spoilage_frame = tk.Frame(self.body, bg=MAC["card"])
+        tk.Label(self.spoilage_frame, text="Spoilage check needed",
+                 font=(fam, 13, "bold"), fg=MAC["orange"],
+                 bg=MAC["card"], anchor="w").pack(fill="x")
+        self.spoilage_prompt_var = tk.StringVar(value="")
+        tk.Label(self.spoilage_frame, textvariable=self.spoilage_prompt_var,
+                 font=(fam, 10,), fg=MAC["text"], bg=MAC["bg"],
+                 anchor="w", justify="left", padx=10, pady=8,
+                 wraplength=460).pack(fill="x", anchor="w", pady=(6, 6))
+        self.spoilage_error_var = tk.StringVar(value="")
+        tk.Label(self.spoilage_frame, textvariable=self.spoilage_error_var,
+                 font=(fam, 10,), fg=MAC["red"], bg=MAC["card"],
+                 anchor="w", justify="left", wraplength=460).pack(
+            fill="x", pady=(2, 0))
+        spoilage_btns = tk.Frame(self.spoilage_frame, bg=MAC["card"])
+        spoilage_btns.pack(fill="x", pady=(10, 0))
+        self.open_spoilage_btn = self._button(
+            spoilage_btns, "Open Spoilage Tracker check ↗",
+            self._open_spoilage_check, primary=True)
+        self.open_spoilage_btn.pack(side="right", padx=(8, 0))
+        self._button(spoilage_btns, "Close",
+                     self._close_spoilage_prompt).pack(side="right")
 
         self.qty_entry.bind("<KeyPress>", self._on_entry_key)
         self.qty_entry.bind("<Return>", self._on_return)
         self.qty_entry.bind("<KP_Enter>", self._on_return)
-        self.bind("<Escape>", lambda e: self._save_and_close("escape"))
-        self.protocol("WM_DELETE_WINDOW",
-                      lambda: self._save_and_close("close"))
+        self.confirm_btn.bind("<Return>", self._on_return)
+        self.confirm_btn.bind("<KP_Enter>", self._on_return)
+        self.open_spoilage_btn.bind("<Return>", self._on_return)
+        self.open_spoilage_btn.bind("<KP_Enter>", self._on_return)
+        self.bind("<Escape>", lambda e: self._cancel_dialog())
+        self.protocol("WM_DELETE_WINDOW", self._cancel_dialog)
+        self.bind("<Return>", self._on_return)
+        self.bind("<KP_Enter>", self._on_return)
 
+        self._show_stage("entry")
         self.update_idletasks()
         try:
             x = app.root.winfo_rootx() + max(
@@ -1155,8 +1251,117 @@ class InventoryAuditDialog(tk.Toplevel):
             self.grab_set()
         except tk.TclError:
             pass
-        self._focus_id = self.after(20, self._focus_entry)
-        self._timer_id = self.after(self.AUTO_SAVE_MS, self._auto_save)
+
+    def _button(self, parent, text, command, primary=False):
+        return tk.Button(
+            parent, text=text, command=command, font=MAC["font"] + (11,),
+            bg=MAC["green"] if primary else MAC["card"],
+            fg="white" if primary else MAC["text"],
+            relief="flat", borderwidth=0, padx=14, pady=5,
+            highlightbackground=MAC["border"], cursor="hand2")
+
+    def _spoilage_ok(self) -> bool:
+        return bool(isinstance(self.spoilage, dict) and self.spoilage.get("ok"))
+
+    def _spoilage_text(self) -> str:
+        sp = self.spoilage
+        if not isinstance(sp, dict):
+            return "Spoilage Tracker dated stock: unavailable."
+        if not sp.get("ok"):
+            return ("Spoilage Tracker dated stock unavailable"
+                    + (f" ({sp.get('error')})" if sp.get("error") else "") + ".")
+        return (f"Spoilage Tracker dated stock: {int(sp.get('total') or 0)} units total "
+                f"(Shelf {int(sp.get('shelf') or 0)} · Backstock {int(sp.get('backstock') or 0)})")
+
+    def _planned_split(self, value: int) -> dict:
+        old_back = max(0, int(self.row.get("back_stock") or 0))
+        old_shelf = max(0, int(self.row.get("shelf_stock") or 0))
+        old_qty = int(self.row.get("quantity_on_hand") or 0)
+        back = max(0, min(old_back, value))
+        shelf = max(0, value - back)
+        return {"prev_qty": old_qty, "prev_shelf": old_shelf,
+                "prev_back": old_back, "shelf": shelf, "back": back,
+                "total": value}
+
+    def _conflict(self, value: int) -> bool:
+        if not self._spoilage_ok():
+            return True
+        return int(self.spoilage.get("total") or 0) != value
+
+    def _confirm_summary_text(self) -> str:
+        value = int(self._value or 0)
+        split = self._planned_split(value)
+        return (
+            f"Product: {self.row.get('title') or '(unknown product)'}\n"
+            f"UPC/EAN: {self.code}\n"
+            f"Barcode Inventory stock: {split['prev_qty']} → {value} units total\n"
+            f"Shelf {split['prev_shelf']} → {split['shelf']} · "
+            f"Backstock {split['prev_back']} → {split['back']}\n"
+            f"{self._spoilage_text()}"
+        )
+
+    def _confirm_warning_text(self) -> str:
+        value = int(self._value or 0)
+        sp = self.spoilage if isinstance(self.spoilage, dict) else {}
+        if not sp.get("ok"):
+            return ("Spoilage Tracker dated stock could not be checked"
+                    + (f" ({sp.get('error')})" if sp.get("error") else "")
+                    + ". After confirming, you'll be asked to run a Spoilage "
+                      "check on this item to verify expiration dates for the "
+                      "new total.")
+        dated = int(sp.get("total") or 0)
+        if dated != value:
+            diff = value - dated
+            return (f"Count conflict: the new total ({value} units) differs "
+                    f"from Spoilage Tracker dated stock by "
+                    f"{'+' if diff > 0 else ''}{diff} units (Spoilage total "
+                    f"{dated}). After confirming, you'll be asked to run a "
+                    "Spoilage check on this item to verify expiration dates "
+                    "for the new total.")
+        return ""
+
+    def _spoilage_prompt_text(self) -> str:
+        value = int(self._value or 0)
+        split = self._planned_split(value)
+        sp = self.spoilage if isinstance(self.spoilage, dict) else {}
+        if sp.get("ok"):
+            dated = (f" Spoilage Tracker currently has "
+                     f"{int(sp.get('total') or 0)} dated units "
+                     f"(Shelf {int(sp.get('shelf') or 0)} · "
+                     f"Backstock {int(sp.get('backstock') or 0)}).")
+        else:
+            dated = (" Spoilage Tracker dated stock could not be checked"
+                     + (f" ({sp.get('error')})" if sp.get("error") else "") + ".")
+        return (
+            f"Barcode Inventory stock for {self.row.get('title') or self.code} "
+            f"was overridden to {value} units (Shelf {split['shelf']} · "
+            f"Backstock {split['back']}).{dated} Run a Spoilage check for this "
+            "item to verify expiration dates for the new total."
+        )
+
+    def _show_stage(self, stage: str) -> None:
+        self.stage = stage
+        for frame in (self.entry_frame, self.confirm_frame, self.spoilage_frame):
+            frame.pack_forget()
+        if stage == "entry":
+            self.entry_frame.pack(fill="both", expand=True)
+            self.after(20, self._focus_entry)
+        elif stage == "confirm":
+            self.confirm_summary_var.set(self._confirm_summary_text())
+            warn = self._confirm_warning_text()
+            self.confirm_warning_var.set(warn)
+            if warn:
+                self.confirm_warning_label.pack(fill="x", pady=(0, 6))
+            else:
+                self.confirm_warning_label.pack_forget()
+            self.confirm_error_var.set("")
+            self.confirm_frame.pack(fill="both", expand=True)
+            self.after(20, self._focus_button, self.confirm_btn)
+        else:
+            self.spoilage_prompt_var.set(self._spoilage_prompt_text())
+            self.spoilage_error_var.set("")
+            self.spoilage_frame.pack(fill="both", expand=True)
+            self.after(20, self._focus_button, self.open_spoilage_btn)
 
     def _focus_entry(self) -> None:
         if self._closed:
@@ -1165,6 +1370,14 @@ class InventoryAuditDialog(tk.Toplevel):
             self.qty_entry.focus_set()
             self.qty_entry.selection_range(0, "end")
             self.qty_entry.icursor("end")
+        except tk.TclError:
+            pass
+
+    def _focus_button(self, btn) -> None:
+        if self._closed:
+            return
+        try:
+            btn.focus_set()
         except tk.TclError:
             pass
 
@@ -1185,7 +1398,6 @@ class InventoryAuditDialog(tk.Toplevel):
         if self._last_digit_t is not None and now - self._last_digit_t <= 0.08:
             self._run_digits.append(ch)
             if len(self._run_digits) >= 8:
-                # Scanner burst: restore the user's figures and collect UPC.
                 self.qty_var.set(self._run_start_value)
                 self._scanner_active = True
                 self._scanner_digits = list(self._run_digits)
@@ -1205,71 +1417,133 @@ class InventoryAuditDialog(tk.Toplevel):
     def _on_return(self, event=None):
         if self._closed:
             return "break"
-        if self._scanner_active:
-            next_code = "".join(self._scanner_digits)
-            self._save_and_close("scan")
-            self._scanner_active = False
-            self._scanner_digits = []
-            self._reset_run()
-            if len(next_code) >= 8:
-                self.app._handle_code(next_code)
+        if self.stage == "entry":
+            if self._scanner_active:
+                next_code = "".join(self._scanner_digits)
+                self._scanner_active = False
+                self._scanner_digits = []
+                self._reset_run()
+                self._review("scan", next_code if len(next_code) >= 8 else None)
+            else:
+                self._review("enter")
             return "break"
-        self._save_and_close("enter")
+        if self.stage == "confirm":
+            self._confirm_override()
+            return "break"
+        if self.stage == "spoilage":
+            self._close_spoilage_prompt()
+            return "break"
         return "break"
 
-    def close_for_new_scan(self) -> None:
-        self._save_and_close("scan")
-
-    def _auto_save(self) -> None:
-        self._timer_id = None
-        if not self._closed:
-            self._save_and_close("timeout")
-
-    def _save_and_close(self, reason: str = "enter") -> bool:
-        if self._closed:
+    def _review(self, reason: str = "enter", next_code: str | None = None) -> bool:
+        if self._closed or self._saving:
             return False
         raw = self.qty_var.get().strip()
         valid = bool(raw) and raw.isdigit()
         if not valid:
-            if reason in ("enter", "save"):
-                self.error_var.set("Enter units on hand as a whole number (0 or more).")
+            if reason == "scan":
+                self.app._log(f"{self.code}: audit inventory — no valid units "
+                              f"entered; stock unchanged.")
+                self._close_dialog(focus=True)
+                if next_code:
+                    self.app._handle_code(next_code)
                 return False
-            self.app._log(f"{self.code}: audit inventory — no valid units entered; "
-                          f"stock unchanged.")
-            self._close_dialog(focus=True)
+            self.error_var.set("Enter units on hand as a whole number (0 or more).")
             return False
         value = int(raw)
+        if value > 100000000:
+            self.error_var.set("Units on hand is too large (max 100,000,000).")
+            return False
+        self.error_var.set("")
+        self._value = value
+        self._reason = reason
+        self._next_code = next_code
+        self._show_stage("confirm")
+        return True
+
+    def _back_to_entry(self) -> None:
+        if self._closed or self._saving:
+            return
+        self._show_stage("entry")
+
+    def _confirm_override(self, event=None):
+        if self._closed or self._saving or self.stage != "confirm":
+            return "break"
+        if self._value is None:
+            return "break"
+        value = int(self._value)
         old = int(self.row.get("quantity_on_hand") or 0)
-        self._close_dialog(focus=True)
+        self._saving = True
         try:
             self.app.db.set_quantity(self.code, value)
         except Exception as exc:
-            self.app._log(f"{self.code}: audit inventory save failed: {exc}")
-            return False
-        reasons = {
-            "enter": "saved with Enter",
-            "timeout": "auto-saved after 5s",
-            "scan": "saved before next scan",
-            "escape": "saved on close",
-            "close": "saved on close",
-        }
+            self._saving = False
+            self.confirm_error_var.set(f"Override failed: {exc}")
+            self.app._log(f"{self.code}: audit inventory override failed: {exc}")
+            return "break"
+        self._saving = False
+        try:
+            self.row = self.app.db.get(self.code) or self.row
+        except Exception:
+            pass
         self.app._log(
             f"{self.code}  {self.row.get('title') or '(unknown product)'}  "
-            f"audit inventory — stock {old} → {value} "
-            f"({reasons.get(reason, 'saved')})")
-        self.app.refresh_list(prefer_code=self.code)
-        return True
+            f"audit inventory override — stock {old} → {value} (confirmed)")
+        try:
+            self.app.refresh_list(prefer_code=self.code)
+        except Exception:
+            pass
+        if self._conflict(value):
+            self._show_stage("spoilage")
+            return "break"
+        next_code = self._next_code
+        self._close_dialog(focus=True)
+        if next_code:
+            self.app._handle_code(next_code)
+        return "break"
+
+    def _open_spoilage_check(self, event=None):
+        if self._closed or self._value is None:
+            return "break"
+        value = int(self._value)
+        split = self._planned_split(value)
+        ok, msg = self.app._open_spoilage_check(
+            self.code, split["shelf"], split["back"], value)
+        if not ok:
+            self.spoilage_error_var.set(msg)
+            return "break"
+        self._close_dialog(focus=True)
+        return "break"
+
+    def _close_spoilage_prompt(self, event=None):
+        if self._closed:
+            return "break"
+        next_code = self._next_code
+        self._close_dialog(focus=True)
+        if next_code:
+            self.app._handle_code(next_code)
+        return "break"
+
+    def _cancel_dialog(self, event=None):
+        if self._closed:
+            return "break"
+        self._close_dialog(focus=True)
+        return "break"
+
+    def close_for_new_scan(self) -> None:
+        # Explicit confirmation is required now: switching modes/databases or
+        # opening another audit item never silently saves an unconfirmed count.
+        self._cancel_dialog()
 
     def _close_dialog(self, focus: bool = True) -> None:
         if self._closed:
             return
         self._closed = True
-        for aid in (self._timer_id, self._focus_id):
-            if aid:
-                try:
-                    self.after_cancel(aid)
-                except tk.TclError:
-                    pass
+        if self._focus_id:
+            try:
+                self.after_cancel(self._focus_id)
+            except tk.TclError:
+                pass
         if getattr(self.app, "_inventory_audit_popup", None) is self:
             self.app._inventory_audit_popup = None
         try:
@@ -1290,8 +1564,6 @@ class InventoryAuditDialog(tk.Toplevel):
             except Exception:
                 pass
 
-
-# ── Sync Data dialog ──────────────────────────────────────────────────
 
 class SyncDataDialog(tk.Toplevel):
     """Ask how the local catalog copy should sync with the cloud catalog."""
@@ -3739,10 +4011,11 @@ class ScannerApp:
         self.refresh_list(prefer_code=self._selected_code())
         if self.inventory_audit_mode:
             self._log("Audit inventory mode ON — scanning an item in the "
-                      "current database opens a units-on-hand popup; Enter "
-                      "saves, or it auto-saves and closes after 5 seconds; "
-                      "scanning the next UPC saves the current count and "
-                      "advances.")
+                      "current database opens the Override stock count "
+                      "dialog; review the counted total and Confirm override "
+                      "(nothing saves on Enter alone or automatically). If the "
+                      "total conflicts with Spoilage Tracker dated stock, "
+                      "you'll be asked to open a Spoilage check for this item.")
         else:
             self._log("Audit inventory mode OFF — normal scanning.")
         try:
@@ -3750,13 +4023,40 @@ class ScannerApp:
         except Exception:
             pass
 
+    def _spoilage_stock_for(self, code: str) -> dict:
+        """Read the local Spoilage Tracker dated stock for audit comparison."""
+        try:
+            return spoilage_bridge.spoilage_stock_for(code)
+        except Exception as exc:
+            return {"ok": False, "available": False, "error": str(exc),
+                    "upc": str(code or ""), "shelf": 0, "backstock": 0,
+                    "total": 0, "lots": 0}
+
+    def _open_spoilage_check(self, code: str, shelf: int, backstock: int,
+                             total: int) -> tuple[bool, str]:
+        """Launch the sibling desktop Spoilage Tracker in Inventory check."""
+        try:
+            ok, msg = spoilage_bridge.launch_spoilage_check(
+                code, shelf, backstock, total)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        if ok:
+            self._log(
+                f"{code}: opened Spoilage Tracker inventory check "
+                f"(Shelf {shelf} · Backstock {backstock} · Total {total})")
+        else:
+            self._log(f"{code}: could not open Spoilage Tracker check: {msg}")
+        return ok, msg
+
     def _open_inventory_audit_popup(self, code: str, existing: dict) -> None:
         popup = getattr(self, "_inventory_audit_popup", None)
         if popup is not None:
             popup.close_for_new_scan()
             existing = self.db.get(code) or existing
         try:
-            self._inventory_audit_popup = InventoryAuditDialog(self, code, existing)
+            spoilage = self._spoilage_stock_for(code)
+            self._inventory_audit_popup = InventoryAuditDialog(
+                self, code, existing, spoilage=spoilage)
         except Exception as exc:
             self._inventory_audit_popup = None
             self._log(f"{code}: could not open audit inventory popup: {exc}")

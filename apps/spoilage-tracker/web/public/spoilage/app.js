@@ -793,8 +793,62 @@ function effectivePermissions() {
       refreshCatalogCache();
       flushOutbox();
       loadActivity();
+      maybeOpenInventoryCheckDeepLink();
     }
     if (state.permissions && state.permissions.canWriteSpoilage) focusScanInput(20);
+  }
+
+  let deepLinkBusy = false;
+
+  async function maybeOpenInventoryCheckDeepLink() {
+    if (deepLinkBusy) return;
+    let params;
+    try { params = new URLSearchParams(window.location.search); } catch (_) { return; }
+    const upc = String(params.get("inventory_check") || "").trim();
+    if (!upc) return;
+    deepLinkBusy = true;
+    try {
+      if (!/^\d+$/.test(upc)) {
+        notice("Inventory check link: invalid UPC/EAN.", true);
+        return;
+      }
+      const intParam = (key) => {
+        const raw = params.get(key);
+        if (raw === null || raw === "") return null;
+        const n = Number(raw);
+        return Number.isSafeInteger(n) && n >= 0 ? n : null;
+      };
+      const total = intParam("total");
+      let shelf = intParam("shelf");
+      let backstock = intParam("backstock");
+      if (shelf === null || backstock === null) {
+        if (total !== null) {
+          if (shelf === null) shelf = total;
+          if (backstock === null) backstock = 0;
+        } else {
+          shelf = shelf ?? 0;
+          backstock = backstock ?? 0;
+        }
+      }
+      const prefill = { shelf, backstock, total: total ?? (shelf + backstock) };
+      setScanMode("inventory", false);
+      const data = await api(`/api/products/${encodeURIComponent(upc)}`);
+      try {
+        if (window.history && history.replaceState) {
+          history.replaceState(null, "", window.location.pathname + window.location.hash);
+        }
+      } catch (_) { /* URL cleanup is best effort */ }
+      openInventoryCheck(data.product, prefill);
+      notice(`Spoilage check for ${data.product.title || upc} [${data.product.source || ""}] — verify expiration dates for the Barcode Inventory override total (${prefill.total} units).`);
+    } catch (err) {
+      if (err && err.status === 404) {
+        notice(`${upc}: not found in reference databases — inventory check link could not open.`, true);
+      } else {
+        notice(`Inventory check link failed: ${(err && err.message) || "lookup failed"}`, true);
+      }
+    } finally {
+      deepLinkBusy = false;
+    }
   }
 
   function enterOfflineFromCache(cached) {
@@ -1042,7 +1096,7 @@ function effectivePermissions() {
   // ---------------------------------------------------------------------
   // Inventory check mode: location -> total -> expiration-date/unit lots
   // ---------------------------------------------------------------------
-  function openInventoryCheck(product) {
+  function openInventoryCheck(product, prefill = null) {
     const perms = effectivePermissions();
     if (!perms.canWriteSpoilage) {
       notice("Read-only accounts cannot perform inventory checks.", true);
@@ -1053,11 +1107,27 @@ function effectivePermissions() {
       return;
     }
     const st = stockSummary(product.upc);
+    const pre = prefill && typeof prefill === "object" ? {
+      shelf: Math.max(0, Number(prefill.shelf ?? 0) || 0),
+      backstock: Math.max(0, Number(prefill.backstock ?? 0) || 0),
+      total: Math.max(0, Number(prefill.total ?? (Number(prefill.shelf ?? 0) + Number(prefill.backstock ?? 0))) || 0),
+    } : null;
     state.modal = "check";
     state.check = {
       product, location: "", total: 0, lots: [], assigned: 0, step: "location",
-      stock: { ...st },
+      stock: { ...st }, prefill: pre,
     };
+    if (el.checkPrefillNote) {
+      if (pre) {
+        el.checkPrefillNote.textContent =
+          `Barcode Inventory audit override set stock to Shelf ${pre.shelf} · Backstock ${pre.backstock} · Total ${pre.total} units. ` +
+          "Verify expiration dates for this total (the chosen location's total is prefilled).";
+        el.checkPrefillNote.classList.remove("hidden");
+      } else {
+        el.checkPrefillNote.textContent = "";
+        el.checkPrefillNote.classList.add("hidden");
+      }
+    }
     const bits = [product.title || "(no title)"];
     for (const k of ["brand", "category", "size", "source"]) {
       if (product[k]) bits.push(String(product[k]));
@@ -1148,7 +1218,9 @@ function effectivePermissions() {
     state.check.total = 0;
     state.check.lots = [];
     state.check.assigned = 0;
-    el.checkTotalInput.value = "";
+    const pre = state.check.prefill;
+    el.checkTotalInput.value = pre
+      ? String(loc === "shelf" ? pre.shelf : pre.backstock) : "";
     el.checkError.textContent = "";
     checkShowStep("total");
   }
@@ -2241,7 +2313,7 @@ function effectivePermissions() {
       "throwError", "throwCancelBtn", "throwSaveBtn", "reportModal",
       "reportTitle", "reportSubtitle", "reportFlags", "reportText", "reportCopyBtn",
       "reportCloseBtn", "offlineBanner",
-      "checkModal", "checkProduct", "checkUpc", "checkStockInfo",
+      "checkModal", "checkPrefillNote", "checkProduct", "checkUpc", "checkStockInfo",
       "checkStepLocation", "checkStepTotal", "checkStepLots", "checkStepConfirm",
       "checkConfirmSummary", "checkConfirmBackBtn", "checkConfirmSaveBtn",
       "checkShelfBtn", "checkBackBtn", "checkTotalLabel", "checkTotalInput",
@@ -2264,6 +2336,7 @@ function effectivePermissions() {
 
   function focusScanInput(delay = 20) {
     if (isMobileUI()) return; // phones use the big camera button; don't pop the keyboard
+    if (state.modal) return; // keep focus inside an open modal / deep-linked check
     setTimeout(() => {
       if (state.authed && el.scanInput && !el.scanInput.disabled) el.scanInput.focus();
     }, delay);

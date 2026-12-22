@@ -3527,12 +3527,13 @@ function effectivePermissions() {
     }
     state.inventoryAuditMode = Boolean(flag);
     if (state.inventoryAuditMode) state.auditMode = false;
+    else if (inventoryAudit) closeInventoryAuditPopup(false);
     updateAuditButtons();
     updateAuditLegend();
     if (state.authed) render();
     if (announce && state.authed) {
       notice(state.inventoryAuditMode
-        ? "Audit inventory mode ON — scanning an item in the current database opens a units-on-hand popup; Enter saves, or it auto-saves and closes after 5 seconds; scan the next UPC to save and advance."
+        ? "Audit inventory mode ON — scanning an item opens the Override stock count dialog; review the overall count, confirm the override, and you'll be prompted to run a Spoilage check if it conflicts with the Spoilage Tracker dated total."
         : "Audit inventory mode OFF — normal scanning.");
     }
     if (state.authed && el.scanInput) focusScanInput(20);
@@ -3557,40 +3558,171 @@ function effectivePermissions() {
     if (focus && state.authed && el.scanInput) focusScanInput(20);
   }
 
+  function cancelInventoryAudit(nextCode = null) {
+    closeInventoryAuditPopup(true);
+    if (nextCode) enqueueScan(nextCode);
+  }
+
+  function auditStockSplit(item, value) {
+    const target = state.dbSlug === item.dbSlug
+      ? state.products.find((p) => p.upc === item.upc) : null;
+    const prevQty = target ? Number(target.quantity_on_hand ?? 0) : Number(item.base_quantity ?? 0);
+    const prevShelf = target ? Number(target.shelf_stock ?? 0) : Number(item.base_shelf ?? 0);
+    const prevBack = target ? Number(target.back_stock ?? 0) : Number(item.base_back ?? 0);
+    const back = Math.max(0, Math.min(prevBack, value));
+    const shelf = Math.max(0, value - back);
+    return { prevQty, prevShelf, prevBack, shelf, back, total: value };
+  }
+
+  function auditSpoilageText(result) {
+    if (!result) return "Spoilage Tracker dated stock: checking…";
+    if (!result.ok) {
+      return `Spoilage Tracker dated stock unavailable${result.error ? ` (${result.error})` : ""}.`;
+    }
+    return `Spoilage Tracker dated stock: ${Number(result.quantity_on_hand || 0)} units total` +
+      ` (Shelf ${Number(result.shelf_stock || 0)} · Backstock ${Number(result.back_stock || 0)})`;
+  }
+
+  function inventoryAuditShowStep(step) {
+    if (!inventoryAudit) return;
+    inventoryAudit.step = step;
+    el.inventoryAuditStepEntry.classList.toggle("hidden", step !== "entry");
+    el.inventoryAuditStepConfirm.classList.toggle("hidden", step !== "confirm");
+    el.inventoryAuditStepSpoilage.classList.toggle("hidden", step !== "spoilage");
+    if (step === "entry") {
+      el.inventoryAuditError.textContent = "";
+      setTimeout(() => { el.inventoryAuditQty.focus(); el.inventoryAuditQty.select(); }, 20);
+    } else if (step === "confirm") {
+      renderInventoryAuditConfirm();
+      setTimeout(() => el.inventoryAuditConfirmSave.focus(), 20);
+    } else if (step === "spoilage") {
+      renderInventoryAuditSpoilagePrompt();
+      setTimeout(() => el.inventoryAuditSpoilageLink.focus(), 20);
+    }
+  }
+
+  function loadInventoryAuditSpoilage(item) {
+    item.spoilageLoading = true;
+    item.spoilagePromise = api(`/api/spoilage/stock?upc=${encodeURIComponent(item.upc)}`)
+      .then((data) => {
+        item.spoilage = { ok: true, ...data };
+        item.spoilageLoading = false;
+        if (inventoryAudit === item) {
+          if (item.step === "entry") {
+            el.inventoryAuditSpoilageStock.textContent = auditSpoilageText(item.spoilage);
+          } else if (item.step === "confirm") {
+            renderInventoryAuditConfirm();
+          }
+        }
+        return item.spoilage;
+      })
+      .catch((err) => {
+        item.spoilage = { ok: false, error: (err && err.message) || "lookup failed" };
+        item.spoilageLoading = false;
+        if (inventoryAudit === item) {
+          if (item.step === "entry") {
+            el.inventoryAuditSpoilageStock.textContent = auditSpoilageText(item.spoilage);
+          } else if (item.step === "confirm") {
+            renderInventoryAuditConfirm();
+          }
+        }
+        return item.spoilage;
+      });
+    return item.spoilagePromise;
+  }
+
   function openInventoryAuditPopup(product) {
     if (inventoryAudit) closeInventoryAuditPopup(false);
     const parts = [product.upc];
     for (const key of ["brand", "size", "category"]) {
       if (product[key]) parts.push(product[key]);
     }
-    el.inventoryAuditMeta.textContent = `${product.title || "(unknown product)"} · ${parts.join(" · ")}`;
+    const title = product.title || "(unknown product)";
+    el.inventoryAuditMeta.textContent = `${title} · ${parts.join(" · ")}`;
     el.inventoryAuditError.textContent = "";
-    el.inventoryAuditQty.value = String(product.quantity_on_hand ?? 0);
-    inventoryAudit = { upc: product.upc, dbSlug: state.dbSlug,
+    const prevQty = Number(product.quantity_on_hand ?? 0);
+    const prevShelf = Number(product.shelf_stock ?? 0);
+    const prevBack = Number(product.back_stock ?? 0);
+    el.inventoryAuditCurrent.textContent =
+      `Barcode Inventory stock: ${prevQty} units total (Shelf ${prevShelf} · Backstock ${prevBack})`;
+    el.inventoryAuditSpoilageStock.textContent = "Spoilage Tracker dated stock: checking…";
+    el.inventoryAuditQty.value = String(prevQty);
+    el.inventoryAuditConfirmError.textContent = "";
+    el.inventoryAuditConfirmWarning.classList.add("hidden");
+    inventoryAudit = {
+      upc: product.upc, dbSlug: state.dbSlug, title,
       base_rev: Number(product.rev || 0),
-      base_quantity: Number(product.quantity_on_hand ?? 0),
-      base_shelf: Number(product.shelf_stock ?? 0),
-      base_back: Number(product.back_stock ?? 0), timer: null };
+      base_quantity: prevQty, base_shelf: prevShelf, base_back: prevBack,
+      step: "entry", value: null, reason: "enter", nextCode: null,
+      spoilage: null, spoilageLoading: true, spoilagePromise: null,
+      saving: false, timer: null,
+    };
     resetAuditKeyRun();
     state.modal = "inventoryAudit";
     showModal(el.inventoryAuditModal);
-    el.inventoryAuditQty.focus();
-    el.inventoryAuditQty.select();
-    inventoryAudit.timer = setTimeout(() => { commitInventoryAudit("timeout"); }, 5000);
+    inventoryAuditShowStep("entry");
+    loadInventoryAuditSpoilage(inventoryAudit);
+  }
+
+  function renderInventoryAuditConfirm() {
+    if (!inventoryAudit || inventoryAudit.step !== "confirm") return;
+    const item = inventoryAudit;
+    const value = Number(item.value || 0);
+    const split = auditStockSplit(item, value);
+    const sp = item.spoilage;
+    el.inventoryAuditConfirmSummary.textContent = [
+      `Product: ${item.title}`,
+      `UPC/EAN: ${item.upc}`,
+      `Barcode Inventory stock: ${split.prevQty} → ${value} units total`,
+      `Shelf ${split.prevShelf} → ${split.shelf} · Backstock ${split.prevBack} → ${split.back}`,
+      auditSpoilageText(sp),
+    ].join("\n");
+    const warn = el.inventoryAuditConfirmWarning;
+    if (!sp || !sp.ok) {
+      warn.classList.remove("hidden");
+      warn.textContent = `Spoilage Tracker dated stock could not be checked${sp && sp.error ? ` (${sp.error})` : ""}. After confirming, you'll be asked to run a Spoilage check on this item to verify expiration dates for the new total.`;
+    } else if (Number(sp.quantity_on_hand || 0) !== value) {
+      const diff = value - Number(sp.quantity_on_hand || 0);
+      warn.classList.remove("hidden");
+      warn.textContent = `Count conflict: the new total (${value} units) differs from Spoilage Tracker dated stock by ${diff > 0 ? "+" : ""}${diff} units (Spoilage total ${Number(sp.quantity_on_hand || 0)}). After confirming, you'll be asked to run a Spoilage check on this item to verify expiration dates for the new total.`;
+    } else {
+      warn.classList.add("hidden");
+      warn.textContent = "";
+    }
+  }
+
+  function renderInventoryAuditSpoilagePrompt() {
+    if (!inventoryAudit) return;
+    const item = inventoryAudit;
+    const value = Number(item.value || 0);
+    const split = auditStockSplit(item, value);
+    const sp = item.spoilage;
+    const dated = sp && sp.ok
+      ? ` Spoilage Tracker currently has ${Number(sp.quantity_on_hand || 0)} dated units (Shelf ${Number(sp.shelf_stock || 0)} · Backstock ${Number(sp.back_stock || 0)}).`
+      : ` Spoilage Tracker dated stock could not be checked${sp && sp.error ? ` (${sp.error})` : ""}.`;
+    el.inventoryAuditSpoilageMessage.textContent =
+      `Barcode Inventory stock for ${item.title} was overridden to ${value} units (Shelf ${split.shelf} · Backstock ${split.back}).${dated} ` +
+      "Run a Spoilage check for this item to verify expiration dates for the new total.";
+    const qs = new URLSearchParams({
+      inventory_check: item.upc,
+      shelf: String(split.shelf),
+      backstock: String(split.back),
+      total: String(value),
+    });
+    el.inventoryAuditSpoilageLink.href = `/spoilage/?${qs.toString()}`;
+    el.inventoryAuditSpoilageLink.target = document.body.classList.contains("is-mobile") ? "_self" : "_blank";
   }
 
   async function saveInventoryAuditStock(item, value, reason) {
     const target = state.dbSlug === item.dbSlug
       ? state.products.find((p) => p.upc === item.upc) : null;
     const prevQty = target ? target.quantity_on_hand : null;
-    const prevShelf = target ? Number(target.shelf_stock ?? 0) : Number(item.base_shelf ?? 0);
-    const prevBack = target ? Number(target.back_stock ?? 0) : Number(item.base_back ?? 0);
+    const split = auditStockSplit(item, value);
+    const prevShelf = split.prevShelf;
+    const prevBack = split.prevBack;
+    const nextShelf = split.shelf;
+    const nextBack = split.back;
     const label = (target && target.title) || item.upc;
-    // Audit inventory is an absolute stock count: keep shelf + back == total
-    // by preserving back stock (clamped to the counted total) and putting the
-    // remainder on the shelf.
-    const nextBack = Math.max(0, Math.min(prevBack, value));
-    const nextShelf = Math.max(0, value - nextBack);
     if (target) {
       target.quantity_on_hand = value;
       target.shelf_stock = nextShelf;
@@ -3600,8 +3732,20 @@ function effectivePermissions() {
       cacheState(state.dbSlug);
     }
     const path = `/api/inventory/products/${encodeURIComponent(item.upc)}?db=${encodeURIComponent(item.dbSlug)}`;
-    try {
-      const data = await api(path, {
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+      const applyProduct = (product) => {
+        if (product && state.dbSlug === item.dbSlug) {
+          const idx = state.products.findIndex((p) => p.upc === item.upc);
+          if (idx >= 0) state.products[idx] = product;
+          recomputeStats();
+          render();
+          cacheState(state.dbSlug);
+        }
+      };
+      const suffixFor = () => reason === "scan" ? " (saved before next scan)" : "";
+      api(path, {
         method: "PATCH",
         body: {
           quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
@@ -3612,85 +3756,129 @@ function effectivePermissions() {
             back_stock: item.base_back,
           },
         },
-      });
-      if (state.dbSlug === item.dbSlug) {
-        const idx = state.products.findIndex((p) => p.upc === item.upc);
-        if (idx >= 0) state.products[idx] = data.product;
-        recomputeStats();
-        render();
-        cacheState(state.dbSlug);
-      }
-      const suffix = reason === "timeout" ? " (auto-saved after 5s)"
-        : (reason === "scan" ? " (saved before next scan)" : "");
-      notice(`Audit inventory: ${label} — stock saved as ${value} units${suffix}.` + noticesSuffix(data));
-    } catch (err) {
-      if (err && err.offline) {
-        queueOp("PATCH", path, { quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack, op_id: opId() });
-        notice(`Offline — audit inventory: ${label} stock ${value} saved locally; will sync.`, true);
-      } else if (err && err.status === 409 && err.conflict) {
-        const conflict = err.conflict;
-        resolveConflict(conflict, {
-          onForce: async (cd) => {
-            const retry = await api(path, { method: "PATCH", body: {
-              quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
-              op_id: opId(), base_rev: Number(cd.conflict.current_rev || 0), force: true,
-            }});
-            if (state.dbSlug === item.dbSlug) {
-              const idx = state.products.findIndex((p) => p.upc === item.upc);
-              if (idx >= 0) state.products[idx] = retry.product;
-              recomputeStats();
-              render();
-              cacheState(state.dbSlug);
+      }).then((data) => {
+        applyProduct(data && data.product);
+        notice(`Audit inventory: ${label} — stock overridden to ${value} units${suffixFor()}.` + noticesSuffix(data));
+        finish(true);
+      }).catch((err) => {
+        if (err && err.offline) {
+          queueOp("PATCH", path, { quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack, op_id: opId() });
+          notice(`Offline — audit inventory: ${label} stock ${value} saved locally; will sync.`, true);
+          finish(true);
+        } else if (err && err.status === 409 && err.conflict) {
+          const conflict = err.conflict;
+          resolveConflict(conflict, {
+            onForce: async (cd) => {
+              try {
+                const retry = await api(path, { method: "PATCH", body: {
+                  quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
+                  op_id: opId(), base_rev: Number(cd.conflict.current_rev || 0), force: true,
+                }});
+                applyProduct(retry && retry.product);
+                notice(`Audit inventory (forced): ${label} — stock overridden to ${value} units${suffixFor()}.`);
+                finish(true);
+              } catch (retryErr) {
+                finish(false);
+                throw retryErr;
+              }
+            },
+            onKeep: async (cd) => {
+              if (cd.product && state.dbSlug === item.dbSlug) {
+                replaceProduct(cd.product);
+                cacheState(state.dbSlug);
+              }
+              notice(`Kept existing stock for ${item.upc}: ${cd.product ? cd.product.quantity_on_hand : prevQty} units (changed by ${cd.conflict.updated_by || "another device"}).`, true);
+              finish(false);
+            },
+          });
+        } else {
+          if (target && state.dbSlug === item.dbSlug) {
+            const cur = state.products.find((p) => p.upc === item.upc);
+            if (cur && prevQty !== null) {
+              cur.quantity_on_hand = prevQty;
+              cur.shelf_stock = prevShelf;
+              cur.back_stock = prevBack;
             }
-            const suffix = reason === "timeout" ? " (auto-saved after 5s)"
-              : (reason === "scan" ? " (saved before next scan)" : "");
-            notice(`Audit inventory (forced): ${label} — stock saved as ${value} units${suffix}.`);
-          },
-          onKeep: async (cd) => {
-            if (cd.product && state.dbSlug === item.dbSlug) {
-              replaceProduct(cd.product);
-              cacheState(state.dbSlug);
-            }
-            notice(`Kept existing stock for ${item.upc}: ${cd.product ? cd.product.quantity_on_hand : prevQty} units (changed by ${cd.conflict.updated_by || "another device"}).`, true);
-          },
-        });
-      } else {
-        if (target && state.dbSlug === item.dbSlug) {
-          const cur = state.products.find((p) => p.upc === item.upc);
-          if (cur && prevQty !== null) {
-            cur.quantity_on_hand = prevQty;
-            cur.shelf_stock = prevShelf;
-            cur.back_stock = prevBack;
+            recomputeStats();
+            render();
+            cacheState(state.dbSlug);
           }
-          recomputeStats();
-          render();
-          cacheState(state.dbSlug);
+          notice(`Audit inventory save failed for ${item.upc}: ${err.message}`, true);
+          finish(false);
         }
-        notice(`Audit inventory save failed for ${item.upc}: ${err.message}`, true);
-      }
-    }
+      });
+    });
   }
 
-  function commitInventoryAudit(reason, nextCode = null) {
-    if (!inventoryAudit) return false;
+  async function commitInventoryAudit(reason, nextCode = null) {
+    if (!inventoryAudit || inventoryAudit.saving) return false;
     const item = inventoryAudit;
     const raw = el.inventoryAuditQty.value.trim();
     const value = Number(raw);
     const valid = /^\d+$/.test(raw) && Number.isSafeInteger(value) && value <= 100000000;
     if (!valid) {
-      if (reason === "enter" || reason === "save" || reason === "button") {
-        el.inventoryAuditError.textContent = "Enter units on hand (0 or more).";
+      if (reason === "scan") {
+        notice(`Audit inventory: ${item.upc} — no valid units entered; stock unchanged.`, true);
+        closeInventoryAuditPopup(true);
+        if (nextCode) enqueueScan(nextCode);
         return false;
       }
-      notice(`Audit inventory: ${item.upc} — no valid units entered; stock unchanged.`, true);
-      closeInventoryAuditPopup(!nextCode);
-      if (nextCode) enqueueScan(nextCode);
+      el.inventoryAuditError.textContent = "Enter units on hand (0 or more).";
       return false;
     }
-    closeInventoryAuditPopup(!nextCode);
-    saveInventoryAuditStock(item, value, reason);
-    if (nextCode) enqueueScan(nextCode);
+    el.inventoryAuditError.textContent = "";
+    item.value = value;
+    item.reason = reason === "scan" ? "scan" : "enter";
+    item.nextCode = nextCode || null;
+    if (item.spoilagePromise) {
+      try { await item.spoilagePromise; } catch (_) { /* recorded on item */ }
+    }
+    if (inventoryAudit !== item) return false;
+    inventoryAuditShowStep("confirm");
     return true;
+  }
+
+  async function confirmInventoryAuditOverride() {
+    if (!inventoryAudit || inventoryAudit.step !== "confirm" || inventoryAudit.saving) return;
+    const item = inventoryAudit;
+    const value = Number(item.value || 0);
+    item.saving = true;
+    el.inventoryAuditConfirmError.textContent = "";
+    el.inventoryAuditConfirmSave.disabled = true;
+    const saved = await saveInventoryAuditStock(item, value, item.reason || "enter");
+    item.saving = false;
+    el.inventoryAuditConfirmSave.disabled = false;
+    if (inventoryAudit !== item) return;
+    if (!saved) {
+      state.modal = "inventoryAudit";
+      document.body.classList.add("modal-open");
+      showModal(el.inventoryAuditModal);
+      return;
+    }
+    const sp = item.spoilage;
+    const conflict = !sp || !sp.ok || Number(sp.quantity_on_hand || 0) !== value;
+    if (conflict) {
+      state.modal = "inventoryAudit";
+      document.body.classList.add("modal-open");
+      showModal(el.inventoryAuditModal);
+      inventoryAuditShowStep("spoilage");
+      return;
+    }
+    const nextCode = item.nextCode;
+    closeInventoryAuditPopup(true);
+    if (nextCode) enqueueScan(nextCode);
+  }
+
+  function inventoryAuditBack() {
+    if (!inventoryAudit) return;
+    inventoryAuditShowStep("entry");
+  }
+
+  function inventoryAuditSpoilageClose() {
+    if (!inventoryAudit) return;
+    const nextCode = inventoryAudit.nextCode;
+    closeInventoryAuditPopup(true);
+    if (nextCode) enqueueScan(nextCode);
   }
 
   function enqueueScan(raw) {
@@ -4537,6 +4725,11 @@ function effectivePermissions() {
       if (inputEl) inputEl.addEventListener("input", updateStockWarning);
     }
     el.inventoryAuditSave.addEventListener("click", () => commitInventoryAudit("button"));
+    el.inventoryAuditCancelEntryBtn.addEventListener("click", () => cancelInventoryAudit());
+    el.inventoryAuditBack.addEventListener("click", inventoryAuditBack);
+    el.inventoryAuditConfirmCancelBtn.addEventListener("click", () => cancelInventoryAudit());
+    el.inventoryAuditConfirmSave.addEventListener("click", confirmInventoryAuditOverride);
+    el.inventoryAuditSpoilageClose.addEventListener("click", inventoryAuditSpoilageClose);
     el.inventoryAuditQty.addEventListener("keydown", (ev) => {
       if (!inventoryAudit) return;
       if (ev.key === "Enter") {
@@ -4554,7 +4747,7 @@ function effectivePermissions() {
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
-        commitInventoryAudit("escape");
+        cancelInventoryAudit();
         return;
       }
       if (!/^[0-9]$/.test(ev.key)) {
@@ -4585,7 +4778,7 @@ function effectivePermissions() {
       }
     });
     el.inventoryAuditModal.addEventListener("click", (ev) => {
-      if (ev.target === el.inventoryAuditModal) commitInventoryAudit("escape");
+      if (ev.target === el.inventoryAuditModal) cancelInventoryAudit();
     });
     el.searchInput.addEventListener("input", () => { state.query = el.searchInput.value; render(); });
     el.scanBtn.addEventListener("click", onScanSubmit);
@@ -4705,7 +4898,7 @@ function effectivePermissions() {
     document.addEventListener("keydown", (ev) => {
       if (state.modal) {
         if (ev.key === "Escape") {
-          if (state.modal === "inventoryAudit") commitInventoryAudit("escape");
+          if (state.modal === "inventoryAudit") cancelInventoryAudit();
           else if (state.modal === "conflict") { /* must choose keep or force */ }
           else closeModal();
         }
@@ -4861,7 +5054,14 @@ function effectivePermissions() {
       "manageDbModal", "manageDbList", "manageDbError", "manageDbClose",
       "catModal", "catForm", "catName", "catError", "catCancel",
       "inventoryAuditModal", "inventoryAuditMeta", "inventoryAuditQty",
-      "inventoryAuditError", "inventoryAuditSave",
+      "inventoryAuditError", "inventoryAuditSave", "inventoryAuditCurrent",
+      "inventoryAuditSpoilageStock", "inventoryAuditStepEntry",
+      "inventoryAuditStepConfirm", "inventoryAuditStepSpoilage",
+      "inventoryAuditCancelEntryBtn", "inventoryAuditConfirmSummary",
+      "inventoryAuditConfirmWarning", "inventoryAuditConfirmError",
+      "inventoryAuditBack", "inventoryAuditConfirmCancelBtn",
+      "inventoryAuditConfirmSave", "inventoryAuditSpoilageMessage",
+      "inventoryAuditSpoilageLink", "inventoryAuditSpoilageClose",
       "offlineBanner",
     ];
     for (const id of ids) el[id] = $(id);

@@ -1642,6 +1642,69 @@ class TestDesktopWorkflow(TempDirCase):
             con.close()
         self.assertEqual(row, (3, 2, 5))
 
+    def test_inventory_check_deeplink_prefills_from_barcode_override(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app.refresh_list()
+        upc = "036000291452"
+        captured = {}
+        orig_dialog = self.spoilage_app.InventoryCheckDialog
+
+        class StubDialog:
+            def __init__(self, parent, product_arg, on_complete, stock=None, prefill=None):
+                captured["product"] = product_arg
+                captured["prefill"] = prefill
+                captured["stock"] = stock
+                self.product = product_arg
+                self.location = "location"
+                self.result = None
+
+            def update_idletasks(self): pass
+            def winfo_width(self): return 600
+            def winfo_height(self): return 560
+            def winfo_rootx(self): return 0
+            def winfo_rooty(self): return 0
+            def geometry(self, *a, **k): pass
+            def grab_set(self): pass
+            def wait_window(self): pass
+
+        self.spoilage_app.InventoryCheckDialog = StubDialog
+        try:
+            self.app.open_inventory_check_deeplink(
+                upc, shelf=7, backstock=2, total=9)
+        finally:
+            self.spoilage_app.InventoryCheckDialog = orig_dialog
+        self.assertEqual(self.app.scan_mode, "inventory")
+        self.assertEqual(captured["product"]["upc"], upc)
+        self.assertEqual(captured["prefill"],
+                         {"shelf": 7, "backstock": 2, "total": 9})
+        # The real dialog prefills each location's total from the prefill.
+        product = self.app.catalog.lookup(upc)
+        stock = {"total": 0, "shelf": 0, "backstock": 0}
+        dlg = self.spoilage_app.InventoryCheckDialog(
+            self.root, product, lambda loc, lots: (True, {}), stock=stock,
+            prefill={"shelf": 7, "backstock": 2, "total": 9})
+        try:
+            self.root.update()
+            dlg._choose_location("shelf")
+            self.assertEqual(dlg.total_var.get(), "7")
+            dlg._back_to_location()
+            dlg._choose_location("backstock")
+            self.assertEqual(dlg.total_var.get(), "2")
+            # Confirm summary advertises the prefill origin via its note.
+            self.assertIn("Barcode Inventory audit override set stock to",
+                          dlg.prefill_label.cget("text"))
+            self.assertIn("Shelf 7 · Backstock 2 · Total 9 units",
+                          dlg.prefill_label.cget("text"))
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
     def test_desktop_inventory_check_dialog_wiring_updates_barcode_db(self):
         make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
             ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
@@ -1654,8 +1717,9 @@ class TestDesktopWorkflow(TempDirCase):
         orig_dialog = self.spoilage_app.InventoryCheckDialog
 
         class StubDialog:
-            def __init__(self, parent, product_arg, on_complete, stock=None):
+            def __init__(self, parent, product_arg, on_complete, stock=None, prefill=None):
                 captured["stock"] = stock
+                captured["prefill"] = prefill
                 captured["on_complete"] = on_complete
                 self.product = product_arg
                 self.location = "shelf"

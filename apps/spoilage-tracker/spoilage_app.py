@@ -488,11 +488,21 @@ class InventoryCheckDialog(tk.Toplevel):
     """
 
     def __init__(self, parent, product: dict, on_complete,
-                 stock: dict | None = None):
+                 stock: dict | None = None, prefill: dict | None = None):
         super().__init__(parent)
         self.product = product
         self.on_complete = on_complete
         self.stock = stock or {"total": 0, "shelf": 0, "backstock": 0}
+        self.prefill = None
+        if isinstance(prefill, dict):
+            try:
+                self.prefill = {
+                    "shelf": max(0, int(prefill.get("shelf") or 0)),
+                    "backstock": max(0, int(prefill.get("backstock") or 0)),
+                    "total": max(0, int(prefill.get("total") or 0)),
+                }
+            except (TypeError, ValueError):
+                self.prefill = None
         self.result = None
         self.location = ""
         self.total = 0
@@ -530,6 +540,19 @@ class InventoryCheckDialog(tk.Toplevel):
                        f"Backstock {st.get('backstock', 0)})"),
                  font=(fam, 10), fg=MAC["secondary"],
                  bg=MAC["card"]).pack(anchor="w", pady=(4, 0))
+        if self.prefill:
+            self.prefill_label = tk.Label(
+                outer,
+                text=(f"Barcode Inventory audit override set stock to "
+                      f"Shelf {self.prefill.get('shelf', 0)} · "
+                      f"Backstock {self.prefill.get('backstock', 0)} · "
+                      f"Total {self.prefill.get('total', 0)} units. "
+                      "Verify expiration dates for this total "
+                      "(the chosen location's total is prefilled)."),
+                font=(fam, 10), fg=MAC["text"], bg=MAC["bg"],
+                justify="left", wraplength=550, anchor="w",
+                padx=8, pady=5)
+            self.prefill_label.pack(anchor="w", pady=(6, 0))
         tk.Frame(outer, bg=MAC["separator"], height=1).pack(
             fill="x", pady=(10, 10))
 
@@ -727,7 +750,10 @@ class InventoryCheckDialog(tk.Toplevel):
     def _choose_location(self, location: str) -> None:
         self.location = location
         self.err_var.set("")
-        self.total_var.set("")
+        if self.prefill:
+            self.total_var.set(str(self.prefill.get(location, 0)))
+        else:
+            self.total_var.set("")
         self._show_step("total")
 
     def _back_to_location(self) -> None:
@@ -1779,7 +1805,39 @@ class SpoilageApp:
             self._sync_inventory_stock(
                 code, product.get("source") or "", log=log)
 
-    def _open_inventory_check_dialog(self, product: dict):
+    def open_inventory_check_deeplink(self, upc: str, shelf=None,
+                                      backstock=None, total=None) -> None:
+        """Handle --inventory-check UPC from a Barcode Inventory audit link."""
+        code = normalize_code(str(upc or "")) or str(upc or "").strip()
+        self.catalog.reload()
+        product = self.catalog.lookup(code)
+        if not product:
+            self._log(f"{code}: inventory check link — not found in reference databases")
+            try:
+                self.root.bell()
+            except Exception:
+                pass
+            return
+        prefill = None
+        if shelf is not None or backstock is not None or total is not None:
+            try:
+                sh = max(0, int(shelf or 0))
+                bk = max(0, int(backstock or 0))
+                tt = max(0, int(total if total is not None else sh + bk))
+                prefill = {"shelf": sh, "backstock": bk, "total": tt}
+            except (TypeError, ValueError):
+                prefill = None
+        if self.scan_mode != "inventory":
+            self.scan_mode = "inventory"
+            self.mode_var.set("Inventory check")
+            self.scan_hint_var.set(
+                "Inventory check: shelf/backstock → total → date lots")
+        self._log(
+            f"{code}  {product.get('title') or '(no title)'}  "
+            f"[{product.get('source', '')}] — inventory check link")
+        self._open_inventory_check_dialog(product, prefill=prefill)
+
+    def _open_inventory_check_dialog(self, product: dict, prefill=None):
         """Inventory check workflow: location -> total -> date/unit lots -> confirm."""
         upc = product["upc"]
         stock = self.store.stock_by_location(upc)
@@ -1799,7 +1857,7 @@ class SpoilageApp:
 
         self._modal_open = True
         dlg = InventoryCheckDialog(self.root, product, on_complete,
-                                   stock=stock)
+                                   stock=stock, prefill=prefill)
         self._center_dialog(dlg)
         try:
             dlg.grab_set()
@@ -2438,12 +2496,25 @@ def main() -> None:
     parser.add_argument("--reference-dir", help="folder with the scanner app's "
                         "product databases (default: sibling "
                         "barcode-inventory/databases, else ./reference)")
+    parser.add_argument("--inventory-check", metavar="UPC",
+                        help="open Inventory check for this UPC on startup "
+                             "(used by the Barcode Inventory audit override link)")
+    parser.add_argument("--shelf", type=int, default=None,
+                        help="prefill Shelf total for --inventory-check")
+    parser.add_argument("--backstock", type=int, default=None,
+                        help="prefill Backstock total for --inventory-check")
+    parser.add_argument("--total", type=int, default=None,
+                        help="overall stock total from the Barcode Inventory audit")
     args = parser.parse_args()
 
     root = tk.Tk()
     setup_mac_style(ttk.Style())
     app = SpoilageApp(root, store_path=args.store,
                       reference_dir=args.reference_dir)
+    if args.inventory_check:
+        root.after(200, lambda: app.open_inventory_check_deeplink(
+            args.inventory_check, shelf=args.shelf,
+            backstock=args.backstock, total=args.total))
 
     def on_close():
         app.shutdown()

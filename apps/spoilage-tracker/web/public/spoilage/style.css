@@ -300,6 +300,7 @@ td.empty-title { color: #999; }
 }
 
 .check-card { width: min(620px, 100%); }
+.check-prefill-note { margin: 0 0 10px; padding: 9px 11px; border-radius: 8px; background: rgba(0, 122, 255, 0.12); border: 1px solid rgba(0, 122, 255, 0.4); color: var(--text); font-size: 13px; line-height: 1.45; }
 .check-step { margin: 4px 0 0; }
 .check-question { margin: 0 0 10px; font-size: 16px; font-weight: 700; }
 .check-choice { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }

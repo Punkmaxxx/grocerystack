@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import {
   stockTotalsFromRows, spoilageStockTotals, syncInventoryStockFromSpoilage,
+  handleSpoilageStock,
 } from "../src/stock_parity.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
@@ -301,4 +302,34 @@ test("desktop sync also mirrors touched UPC lots onto Barcode Inventory stock", 
   assert.equal(row.shelf_stock, 3);
   assert.equal(row.back_stock, 0);
   assert.equal(row.quantity_on_hand, 3);
+});
+
+test("spoilage stock lookup returns dated shelf/back/total and rejects bad UPCs", async () => {
+  const { env, db } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, deleted)
+    VALUES ('036000291452', '2027-01-01', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'inventory', 1, 0),
+           ('036000291452', '2027-02-01', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'backstock', 'delivery', 0, 0),
+           ('036000291452', '2027-03-01', 9, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 0, 1);
+  `);
+  const ok = await handleSpoilageStock(env, new URL("https://x.test/api/spoilage/stock?upc=036000291452"));
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.shelf_stock, 4);
+  assert.equal(body.back_stock, 4);
+  assert.equal(body.quantity_on_hand, 8);
+  assert.equal(body.total, 8);
+  assert.equal(body.lots, 2);
+  assert.equal(body.source, "Dairy");
+  assert.equal(body.has_data, true);
+  const empty = await handleSpoilageStock(env, new URL("https://x.test/api/spoilage/stock?upc=999999999999"));
+  const eb = await empty.json();
+  assert.equal(empty.status, 200);
+  assert.equal(eb.quantity_on_hand, 0);
+  assert.equal(eb.has_data, false);
+  assert.equal(eb.lots, 0);
+  const bad = await handleSpoilageStock(env, new URL("https://x.test/api/spoilage/stock?upc=abc"));
+  assert.equal(bad.status, 400);
 });

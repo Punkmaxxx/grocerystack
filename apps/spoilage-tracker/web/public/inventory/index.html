@@ -259,17 +259,41 @@
     </div>
   </div>
 
-  <!-- Audit inventory modal -->
+  <!-- Audit inventory override modal (entry -> confirm -> spoilage check prompt) -->
   <div id="inventoryAuditModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="inventoryAuditTitle">
     <div class="modal-card card audit-inventory-card">
-      <h2 id="inventoryAuditTitle">Audit inventory</h2>
+      <h2 id="inventoryAuditTitle">Override stock count</h2>
       <div id="inventoryAuditMeta" class="audit-inventory-meta"></div>
-      <label for="inventoryAuditQty">Units on hand</label>
-      <input id="inventoryAuditQty" type="text" inputmode="numeric" autocomplete="off">
-      <div id="inventoryAuditError" class="error" role="alert"></div>
-      <p class="hint">Press Enter to save · auto-saves in 5 seconds · scanning next UPC saves &amp; advances</p>
-      <div class="modal-buttons">
-        <button id="inventoryAuditSave" type="button" class="btn primary">Save (Enter)</button>
+      <div id="inventoryAuditStepEntry" class="audit-step">
+        <div id="inventoryAuditCurrent" class="audit-current"></div>
+        <div id="inventoryAuditSpoilageStock" class="audit-current"></div>
+        <label for="inventoryAuditQty">New overall units on hand</label>
+        <input id="inventoryAuditQty" type="text" inputmode="numeric" autocomplete="off">
+        <div id="inventoryAuditError" class="error" role="alert"></div>
+        <p class="hint">Enter reviews the override · nothing saves until you confirm · scanning the next UPC queues it after confirmation</p>
+        <div class="modal-buttons">
+          <button id="inventoryAuditCancelEntryBtn" type="button" class="btn">Cancel</button>
+          <button id="inventoryAuditSave" type="button" class="btn primary">Review override (Enter)</button>
+        </div>
+      </div>
+      <div id="inventoryAuditStepConfirm" class="audit-step hidden">
+        <h3>Confirm override stock count</h3>
+        <div id="inventoryAuditConfirmSummary" class="audit-summary"></div>
+        <div id="inventoryAuditConfirmWarning" class="audit-warning hidden" role="alert"></div>
+        <div id="inventoryAuditConfirmError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button id="inventoryAuditBack" type="button" class="btn">Back</button>
+          <button id="inventoryAuditConfirmCancelBtn" type="button" class="btn">Cancel</button>
+          <button id="inventoryAuditConfirmSave" type="button" class="btn primary">Confirm override</button>
+        </div>
+      </div>
+      <div id="inventoryAuditStepSpoilage" class="audit-step hidden">
+        <h3>Spoilage check needed</h3>
+        <div id="inventoryAuditSpoilageMessage" class="audit-warning"></div>
+        <div class="modal-buttons">
+          <button id="inventoryAuditSpoilageClose" type="button" class="btn">Close</button>
+          <a id="inventoryAuditSpoilageLink" class="btn primary" target="_blank" rel="noopener">Open Spoilage check ↗</a>
+        </div>
       </div>
     </div>
   </div>
