@@ -246,6 +246,34 @@ td.stock, th.stock { text-align: right; }
 /* Fixed compact column widths (desktop table): short Size/Brand/Category and
    price/cost/vendor stay compact while Product takes remaining width. */
 #entriesTable { table-layout: fixed; }
+thead th .col-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 9px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 4;
+}
+thead th .col-resizer::after {
+  content: "";
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  left: 3px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+thead th:hover .col-resizer::after,
+thead th .col-resizer.dragging::after {
+  background: var(--accent);
+  opacity: 0.75;
+}
+body.col-resizing { cursor: col-resize !important; user-select: none !important; }
+body.col-resizing tbody tr { pointer-events: none; }
 #headRow th[data-col="status"] { width: 84px; }
 #headRow th[data-col="upc"] { width: 118px; }
 #headRow th[data-col="brand"] { width: 100px; }

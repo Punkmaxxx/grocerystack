@@ -33,7 +33,7 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 ## Current status (2026-12-21)
 
 - Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, and the clean adapter contract/fixtures.
-- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v45`; tests: `test_copos_bridge.py` **50/50**, web `spoilage-tracker/web` **88/88**, `copos-sim` **42/42**, inventory desktop **161/161**, spoilage desktop **39/39**.
+- Production web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v46`; tests: `test_copos_bridge.py` **50/50**, web `spoilage-tracker/web` **89/89**, `copos-sim` **42/42**, inventory desktop **165/165**, spoilage desktop **39/39**.
 - **New-item safety:** web `Do not create new items` is checked by default; when unchecked, Apply import confirms **"Are you sure you want to write X new items?"** (X = new CoPOS codes × target databases; Cancel applies nothing). Desktop **Create new items** defaults off and asks a yes/no confirmation with the new-item count when enabled.
 - **Web multi-write:** **Write selected databases** writes matched updates to every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); single-target mode writes only the chosen DB. **Deselect all databases** clears the scope.
 - **Desktop import source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist; the Import tab has a **Database / source** bar with Folder… / DB file… / Barcode DBs / Reload; Xvfb smoke showed 18 scopes and all target choices.

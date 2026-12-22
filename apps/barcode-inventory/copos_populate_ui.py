@@ -33,7 +33,7 @@ LOOKUP_FIELD_TO_COLUMN = {
     "title": "title", "brand": "brand", "vendor": "vendor", "category": "category",
     "size": "size", "srp": "srp", "cost": "cost", "qty_on_hand": "quantity_on_hand",
 }
-MODE_LABELS = {"keep": "Keep existing", "fill": "Fill empty only", "overwrite": "Overwrite"}
+MODE_LABELS = {"keep": "Keep", "fill": "Fill empty", "overwrite": "Overwrite"}
 MODE_KEYS = {v: k for k, v in MODE_LABELS.items()}
 
 
@@ -395,8 +395,8 @@ class CoposPopulateDialog(tk.Toplevel):
         self.app = app
         self.title("Populate from CoPOS…")
         self.transient(app.root)
-        self.geometry("1080x760")
-        self.minsize(900, 620)
+        self.geometry("960x510")
+        self.minsize(860, 460)
         self.can_edit_meta = bool(app._workflow_perm("canEditProductMetadata", True))
         self.labels = list(app._workflow_allowed_labels(app.registry.list_labels()))
         if app.label and app.label not in self.labels and app._workflow_access_label(app.label) != "none":
@@ -433,85 +433,95 @@ class CoposPopulateDialog(tk.Toplevel):
 
     # -- UI ----------------------------------------------------------------
     def _build_ui(self):
-        wrap = ttk.Frame(self, padding=12)
+        wrap = ttk.Frame(self, padding=8)
         wrap.pack(fill="both", expand=True)
         top = ttk.Frame(wrap)
         top.pack(fill="x")
-        ttk.Label(top, text="Target database (default):").pack(side="left")
+        ttk.Label(top, text="Target DB:").pack(side="left")
         self.target_var = tk.StringVar(value=self.default_label)
         self.target_combo = ttk.Combobox(top, textvariable=self.target_var, values=self.labels,
-                                         state="readonly", width=24)
-        self.target_combo.pack(side="left", padx=(6, 12))
+                                         state="readonly", width=18)
+        self.target_combo.pack(side="left", padx=(5, 10))
         self.local_only_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Use local copos-sim.db copy (read-only fallback)",
+        ttk.Checkbutton(top, text="Use local copy (read-only fallback)",
                         variable=self.local_only_var).pack(side="left")
 
         upc_row = ttk.Frame(wrap)
-        upc_row.pack(fill="x", pady=(10, 0))
+        upc_row.pack(fill="x", pady=(6, 0))
         ttk.Label(upc_row, text="UPC / EAN list (one per line or comma-separated):").pack(anchor="w")
-        self.upc_text = tk.Text(upc_row, height=3, wrap="word")
-        self.upc_text.pack(fill="x", pady=(4, 0))
+        self.upc_text = tk.Text(upc_row, height=2, wrap="word")
+        self.upc_text.pack(fill="x", pady=(3, 0))
 
         btns = ttk.Frame(wrap)
-        btns.pack(fill="x", pady=(8, 0))
+        btns.pack(fill="x", pady=(6, 0))
         self.lookup_btn = ttk.Button(btns, text="Look up in CoPOS", command=self.lookup)
         self.lookup_btn.pack(side="left")
         self.apply_all_btn = ttk.Button(btns, text="Apply all ready", command=self.apply_all_ready, state="disabled")
-        self.apply_all_btn.pack(side="left", padx=(8, 0))
+        self.apply_all_btn.pack(side="left", padx=(6, 0))
         self.source_var = tk.StringVar(value="")
-        ttk.Label(btns, textvariable=self.source_var).pack(side="left", padx=(12, 0))
-        ttk.Button(btns, text="Close", command=self._close).pack(side="right")
+        self.source_label = ttk.Label(btns, textvariable=self.source_var)
+        self.source_label.pack(side="left", padx=(10, 0))
 
         self.status_var = tk.StringVar(value="")
-        self.status_label = ttk.Label(wrap, textvariable=self.status_var, wraplength=1000)
-        self.status_label.pack(fill="x", pady=(6, 4))
+        self.status_label = ttk.Label(wrap, textvariable=self.status_var, wraplength=720)
+        self.status_label.pack(fill="x", pady=(4, 3))
 
-        body = ttk.Panedwindow(wrap, orient="horizontal")
+        body = ttk.Frame(wrap)
         body.pack(fill="both", expand=True)
-        left = ttk.Frame(body, padding=(0, 0, 8, 0))
-        right = ttk.Frame(body, padding=(8, 0, 0, 0))
-        body.add(left, weight=1)
-        body.add(right, weight=2)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, minsize=450, weight=0)
+        body.columnconfigure(1, weight=1)
+        left = ttk.Frame(body, padding=(0, 0, 6, 0))
+        right = ttk.Frame(body, padding=(6, 0, 0, 0))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
         cols = ("upc", "status", "target", "product")
-        self.items_tree = ttk.Treeview(left, columns=cols, show="headings", height=14, selectmode="browse")
+        tree_frame = ttk.Frame(left)
+        tree_frame.pack(fill="both", expand=True)
+        self.items_tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=5, selectmode="browse")
         for col, label, width in (
-            ("upc", "UPC", 120), ("status", "Status", 110), ("target", "Target DB", 120),
-            ("product", "Product", 180),
+            ("upc", "UPC", 112), ("status", "Status", 64), ("target", "Target DB", 70),
+            ("product", "Product", 160),
         ):
             self.items_tree.heading(col, text=label)
             self.items_tree.column(col, width=width, anchor="w", stretch=(col == "product"))
-        self.items_tree.pack(fill="both", expand=True)
+        item_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.items_tree.yview)
+        self.items_tree.configure(yscrollcommand=item_scroll.set)
+        self.items_tree.pack(side="left", fill="both", expand=True)
+        item_scroll.pack(side="right", fill="y")
         self.items_tree.bind("<<TreeviewSelect>>", self._on_item_select)
 
         item_tools = ttk.Frame(left)
-        item_tools.pack(fill="x", pady=(6, 0))
-        ttk.Label(item_tools, text="Target DB for selected item:").pack(side="left")
+        item_tools.pack(fill="x", pady=(4, 0))
+        ttk.Label(item_tools, text="Selected item target DB:").pack(side="left")
         self.item_target_var = tk.StringVar(value=self.default_label)
         self.item_target_combo = ttk.Combobox(item_tools, textvariable=self.item_target_var,
-                                              values=self.labels, state="readonly", width=19)
-        self.item_target_combo.pack(side="left", padx=(6, 0))
+                                              values=self.labels, state="readonly", width=16)
+        self.item_target_combo.pack(side="left", padx=(5, 0))
         self.item_target_combo.bind("<<ComboboxSelected>>", self._on_item_target_change)
 
         self.item_note_var = tk.StringVar(value="")
-        ttk.Label(left, textvariable=self.item_note_var, wraplength=300).pack(fill="x", pady=(6, 0))
+        ttk.Label(left, textvariable=self.item_note_var, wraplength=290).pack(fill="x", pady=(4, 0))
 
         self.fields_frame = ttk.Frame(right)
         self.fields_frame.pack(fill="both", expand=True)
         self._render_empty_fields()
 
         footer = ttk.Frame(wrap)
-        footer.pack(fill="x", pady=(8, 0))
+        footer.pack(fill="x", pady=(6, 0))
         self.apply_current_btn = ttk.Button(footer, text="Apply selected item",
                                             command=self.apply_current, state="disabled")
         self.apply_current_btn.pack(side="left")
-        ttk.Label(footer, text="Apply uses the normal inventory update path (undo, activity log, cloud conflict checks).").pack(side="left", padx=(10, 0))
+        ttk.Label(footer, text="Normal inventory update path (undo, activity log, conflict checks).").pack(side="left", padx=(8, 0))
+        ttk.Button(footer, text="Close", command=self._close).pack(side="right")
 
     def _render_empty_fields(self):
         for child in self.fields_frame.winfo_children():
             child.destroy()
         ttk.Label(self.fields_frame,
-                  text="No lookup preview yet.\nLook up one UPC or paste a list to compare current inventory values with CoPOS.").pack(anchor="w")
+                  text="No lookup preview yet.\nSelect a product or paste UPCs, then click Look up.",
+                  wraplength=460).pack(anchor="w")
 
     def _set_status(self, message: str, error: bool = False, ok: bool = False):
         self.status_var.set(str(message or ""))
@@ -671,8 +681,8 @@ class CoposPopulateDialog(tk.Toplevel):
             self.items_tree.delete(iid)
         for idx, item in enumerate(self.items):
             label = "Applied" if item.get("applied") else {
-                "matched": "Matched", "not_in_inventory": "Not in target DB",
-                "not_in_copos": "Not in CoPOS", "missing": "Missing",
+                "matched": "Matched", "not_in_inventory": "Not in DB",
+                "not_in_copos": "No CoPOS", "missing": "Missing",
             }.get(item.get("status"), str(item.get("status") or ""))
             product = (item.get("local") or {}).get("title") or (item.get("copos") or {}).get("description") or ""
             self.items_tree.insert("", "end", iid=str(idx),
@@ -733,7 +743,9 @@ class CoposPopulateDialog(tk.Toplevel):
         header = [("Field", 90), ("Current", 170), ("CoPOS", 170), ("Include", 60), ("Mode", 150)]
         for col, (text, _w) in enumerate(header):
             ttk.Label(self.fields_frame, text=text, font=("TkDefaultFont", 10, "bold")).grid(
-                row=0, column=col, sticky="w", padx=4, pady=(0, 4))
+                row=0, column=col, sticky="w", padx=3, pady=(0, 3))
+        self.fields_frame.columnconfigure(1, weight=1)
+        self.fields_frame.columnconfigure(2, weight=1)
         decs = self.decisions[idx]
         for row, fdef in enumerate(self.fields_meta, start=1):
             key = fdef["key"]
@@ -749,17 +761,17 @@ class CoposPopulateDialog(tk.Toplevel):
                 copos_text = "—"
             checked_var = tk.BooleanVar(value=bool(dec.get("checked")) and allowed)
             cb = ttk.Checkbutton(self.fields_frame, variable=checked_var)
-            cb.grid(row=row, column=3, sticky="w", padx=4, pady=3)
+            cb.grid(row=row, column=3, sticky="w", padx=3, pady=2)
             ttk.Label(self.fields_frame, text=fdef["label"], font=("TkDefaultFont", 10, "bold")).grid(
-                row=row, column=0, sticky="w", padx=4, pady=3)
-            ttk.Label(self.fields_frame, text=current_text, wraplength=160).grid(
-                row=row, column=1, sticky="w", padx=4, pady=3)
-            ttk.Label(self.fields_frame, text=copos_text, wraplength=160).grid(
-                row=row, column=2, sticky="w", padx=4, pady=3)
-            mode_var = tk.StringVar(value=MODE_LABELS.get(dec.get("mode") or "keep", "Keep existing"))
+                row=row, column=0, sticky="w", padx=3, pady=2)
+            ttk.Label(self.fields_frame, text=current_text, wraplength=128).grid(
+                row=row, column=1, sticky="w", padx=3, pady=2)
+            ttk.Label(self.fields_frame, text=copos_text, wraplength=128).grid(
+                row=row, column=2, sticky="w", padx=3, pady=2)
+            mode_var = tk.StringVar(value=MODE_LABELS.get(dec.get("mode") or "keep", "Keep"))
             mode_cb = ttk.Combobox(self.fields_frame, textvariable=mode_var,
-                                   values=list(MODE_LABELS.values()), state="readonly", width=16)
-            mode_cb.grid(row=row, column=4, sticky="w", padx=4, pady=3)
+                                   values=list(MODE_LABELS.values()), state="readonly", width=10)
+            mode_cb.grid(row=row, column=4, sticky="w", padx=3, pady=2)
             if (not allowed) or (not dec.get("checked")):
                 try:
                     cb.configure(state="disabled")

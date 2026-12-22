@@ -11,11 +11,23 @@ import {
 } from "./fields.js";
 import { recordEdit, getHistoryRow, deleteHistoryRow } from "./history.js";
 import { notifyEditConflict } from "./workflow.js";
+import { syncInventoryStockFromSpoilage } from "./stock_parity.js";
 
 export const DEFAULT_REPORT_DAYS = 6; // today + next 6 = 7-day coming week
 export const RED_FLAG_DAYS = [3, 4];
 export const DEFAULT_RED_FLAG_UNITS = 12;
 export const LOCATIONS = ["shelf", "backstock"];
+
+async function syncInventoryStock(env, upc, sourceDb, auth) {
+  try {
+    return await syncInventoryStockFromSpoilage(env, { upc, sourceDb, auth });
+  } catch (err) {
+    return {
+      updated: false, found: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
 
 export function normalizeLocation(value, fallback = "backstock") {
   const s = String(value ?? "").trim().toLowerCase();
@@ -330,11 +342,12 @@ export async function handleCreateEntry(request, env, auth = null) {
     summary: spoilageSummary("add-checkin", null, rawAfter || entrySnapshot(entry), {}, id),
     before: null, after: rawAfter || entrySnapshot(entry), changes: {},
   });
+  const inventory = await syncInventoryStock(env, upc, product.source || "", auth);
   await logActivity(env, auth, "add-checkin", {
     target: upc, detail: `checked in ${product.title || upc} · qty ${qty} · expires ${expDate} · ${location}`
       + (thrownAway > 0 ? ` · ${thrownAway} thrown away` : ""),
   });
-  const resp = { entry };
+  const resp = { entry, inventory };
   await rememberOp(env, opId, resp);
   return json(resp, 201);
 }
@@ -426,13 +439,14 @@ export async function handleInventoryCheck(request, env, auth = null) {
       units: { before: beforeUnits, after: afterUnits },
     },
   });
+  const inventory = await syncInventoryStock(env, upc, product.source || "", auth);
   await logActivity(env, auth, "inventory-check", {
     target: upc,
     detail: `inventory check (${location}): ${product.title || upc} · stock ${units} unit(s) across ${lots.length} lot(s)`,
   });
   const resp = {
     ok: true, upc, location, units, lots: lots.length,
-    product_source: product.source || "", entries,
+    product_source: product.source || "", entries, inventory,
   };
   await rememberOp(env, opId, resp);
   return json(resp);
@@ -594,11 +608,12 @@ export async function handleUpdateEntry(request, env, id, auth = null) {
       ? `marked entry #${id} thrown away: ${updates.thrown_away} unit(s)`
       : `cleared thrown-away mark for entry #${id}`)
     : `edited entry #${id}${force ? " (forced)" : ""}: ${keys.join(", ")}`;
+  const inventory = await syncInventoryStock(env, entry.upc, entry.source_db || "", auth);
   await logActivity(env, auth, action, {
     target: entry.upc, detail: editDetail +
       (notices.length ? ` · also changed elsewhere: ${notices.map((n) => `${n.label}${n.updated_by ? ` by ${n.updated_by}` : ""}`).join(", ")}` : ""),
   });
-  const resp = { entry };
+  const resp = { entry, inventory };
   if (notices.length) resp.notices = notices;
   await rememberOp(env, opId, resp);
   return json(resp);
@@ -665,7 +680,8 @@ export async function handleDeleteEntry(request, env, id, auth = null) {
     summary: spoilageSummary("delete-checkin", beforeSnap, null, {}, id),
     before: beforeSnap, after: null, changes: {},
   });
-  const resp = { ok: true, id: Number(id) };
+  const inventory = await syncInventoryStock(env, existing.upc, existing.source_db || "", auth);
+  const resp = { ok: true, id: Number(id), inventory };
   await rememberOp(env, opId, resp);
   return json(resp);
 }
@@ -753,6 +769,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
   let created = 0, updated = 0, unchanged = 0, deletedCount = 0;
   const conflicts = [];
   const errors = [];
+  const touchedUpcs = new Set();
 
   for (const raw of rawEntries) {
     if (!raw || typeof raw !== "object") {
@@ -809,6 +826,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
             // Another sync touched the tombstone; re-read/retry.
           }
           if (!restored) throw new Error("Entry changed while restoring from undo.");
+          touchedUpcs.add(String(upcVal || fields.upc || ""));
           continue;
         }
         // Cloud deletion wins; client will remove its local copy from `deleted`.
@@ -837,6 +855,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
           fields.entry_mode ?? "delivery", fields.thrown_away ?? 0,
           fields.recorded_at ?? now, now, key, rev, actor, actor
         ).run();
+        touchedUpcs.add(String(fields.upc || ""));
         created += 1;
         continue;
       }
@@ -936,6 +955,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
           `UPDATE expirations SET ${sets} WHERE id = ? AND deleted = 0 AND rev = ?`
         ).bind(...Object.values(updates), Number(row.id), Number(row.rev || 0)).run();
         if (Number(res.meta?.changes || 0) > 0) {
+          touchedUpcs.add(String(row.upc || fields.upc || ""));
           conflicts.push(...pendingConflicts);
           updated += 1;
           done = true;
@@ -970,11 +990,18 @@ export async function handleSyncSpoilage(request, env, auth = null) {
         await env.DB.prepare(
           "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ?"
         ).bind(rev, nowIso(), actor, Number(row.id)).run();
+        touchedUpcs.add(String(row.upc || ""));
         deletedCount += 1;
       }
     }
   }
 
+  const inventory = [];
+  for (const touchedUpc of touchedUpcs) {
+    if (!touchedUpc) continue;
+    const parity = await syncInventoryStock(env, touchedUpc, "", auth);
+    inventory.push({ upc: touchedUpc, ...parity });
+  }
   if (created || updated || deletedCount || conflicts.length) {
     await logActivity(env, auth, "sync-spoilage", {
       target: "spoilage",
@@ -1001,6 +1028,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
     applied: { created, updated, unchanged, deleted: deletedCount, conflicts: conflicts.length },
     conflicts,
     errors,
+    inventory,
   });
 }
 
@@ -1110,12 +1138,14 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   let actionTaken = "";
   let resultEntry = null;
   let resultDeleted = false;
+  let undoUpc = "";
 
   if (edit.action === "inventory-check") {
     const before = edit.before || {};
     const after = edit.after || {};
     const upc = String(before.upc || after.upc || edit.target || "");
     if (!upc) return apiError("bad_input", "Inventory check history is missing its UPC.", 400);
+    undoUpc = upc;
     const location = normalizeLocation(before.location || after.location || "backstock");
     const beforeRows = Array.isArray(before.rows) ? before.rows : [];
     const afterRows = Array.isArray(after.rows) ? after.rows : [];
@@ -1176,6 +1206,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   } else if (!edit.before) {
     // Undo adding a delivery entry: soft-delete the entry.
     const after = edit.after || {};
+    undoUpc = String(after.upc || "");
     const id = Number(after.id || edit.target);
     const current = await getEntryRaw(env, id, false);
     if (!current) return conflict(`Cannot undo this addition: entry #${id} is no longer active. Undo the newer change first.`);
@@ -1206,6 +1237,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   } else if (!edit.after) {
     // Undo a deletion: restore the full prior snapshot.
     const before = edit.before;
+    undoUpc = String(before.upc || "");
     const raw = await env.DB.prepare(
       "SELECT id, deleted FROM expirations WHERE id = ?"
     ).bind(Number(before.id)).first();
@@ -1227,6 +1259,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
       if (!current) {
         return conflict(`Cannot undo this edit: entry #${id} is no longer active. Undo the newer deletion first.`);
       }
+      undoUpc = String(current.upc || undoUpc);
       const conflicts = [];
       for (const field of fields) {
         const c = changes[field] || {};
@@ -1280,6 +1313,13 @@ export async function handleUndoSpoilage(request, env, auth = null) {
     if (!applied) return conflict(`Cannot undo this edit: entry #${id} changed on another device. Reload and try again.`);
   }
 
+  if (!undoUpc && resultEntry && !Array.isArray(resultEntry)) {
+    undoUpc = String(resultEntry.upc || "");
+  }
+  const undoSource = resultEntry && !Array.isArray(resultEntry)
+    ? (resultEntry.source_db || "") : "";
+  const inventory = undoUpc
+    ? await syncInventoryStock(env, undoUpc, undoSource, auth) : null;
   await deleteHistoryRow(env, edit.id);
   await logActivity(env, auth, actionTaken, {
     target: edit.target || "",
@@ -1291,6 +1331,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
     entry: Array.isArray(resultEntry) ? null : resultEntry,
     entries: Array.isArray(resultEntry) ? resultEntry : undefined,
     deleted: resultDeleted || !resultEntry,
+    inventory,
   };
   await rememberOp(env, opId, resp);
   return json(resp);

@@ -303,7 +303,7 @@ td.empty-title { color: #999; }
 .check-step { margin: 4px 0 0; }
 .check-question { margin: 0 0 10px; font-size: 16px; font-weight: 700; }
 .check-choice { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
-.check-lots-heading, #checkStepLots h3 { margin: 4px 0 6px; font-size: 15px; }
+.check-lots-heading, #checkStepLots h3, #checkStepConfirm h3 { margin: 4px 0 6px; font-size: 15px; }
 .check-progress { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .check-lots {
   margin: 8px 0 0;

@@ -14,8 +14,10 @@ matches, the app works in one of two modes:
     • Delivery check-in — expiration date + units received; the dialog shows
       the product's current stock and adds the entered units automatically.
     • Inventory check — choose shelf vs backstock, enter total units counted,
-      then add expiration-date/unit lots until the total is assigned; that
-      location's stored lots are replaced with the physical count.
+      then add expiration-date/unit lots until the total is assigned; a final
+      "Confirm this is all the stock" dialog confirms the count before that
+      location's stored lots are replaced and Barcode Inventory stock is
+      updated to match (absolute parity between both inventories).
 
 Each saved entry goes into a separate spoilage SQLite store (spoilage.db) and
 appears in the expiration status list (Expired / Today red / Tomorrow orange /
@@ -52,6 +54,7 @@ import workflow_client
 import workflow_ui
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
                          load_sync_config, resolve_cloud, sync_now)
+from inventory_parity import sync_catalog_stock
 
 
 # ── macOS-inspired style constants (shared with barcode-inventory) ────
@@ -477,9 +480,11 @@ class InventoryCheckDialog(tk.Toplevel):
     Step 2: how many total units did you count?
     Step 3+: enter an expiration date + unit count; if that count is below
     the total from step 2 the dialog refreshes for another date + count
-    until all counted units are assigned.  On completion
-    ``on_complete(location, lots) -> (ok, payload)`` replaces the stored
-    lots for that product/location; cancellation saves nothing.
+    until all counted units are assigned.  Step 4 shows "Confirm this is all
+    the stock" with the counted lots and the resulting Barcode Inventory
+    stock; only confirming calls ``on_complete(location, lots) -> (ok,
+    payload)``, which replaces the stored lots for that product/location and
+    updates Barcode Inventory stock.  Cancellation saves nothing.
     """
 
     def __init__(self, parent, product: dict, on_complete,
@@ -622,6 +627,30 @@ class InventoryCheckDialog(tk.Toplevel):
                  justify="left", padx=10, pady=8, wraplength=520).pack(
             fill="x", anchor="w", pady=(6, 0))
 
+        # Step 4 — final confirmation before replacing lots + updating stock
+        self.confirm_frame = tk.Frame(self.body, bg=MAC["card"])
+        tk.Label(self.confirm_frame, text="Confirm this is all the stock",
+                 font=(fam, 14, "bold"), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w", pady=(4, 6))
+        tk.Label(self.confirm_frame,
+                 text="Review the counted lots and the Barcode Inventory stock "
+                      "that will be updated to match.",
+                 font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"],
+                 justify="left", wraplength=540).pack(anchor="w", pady=(0, 8))
+        self.confirm_summary_var = tk.StringVar(value="")
+        tk.Label(self.confirm_frame, textvariable=self.confirm_summary_var,
+                 font=(mono, 10), fg=MAC["text"], bg=MAC["bg"],
+                 relief="flat", anchor="w", justify="left", padx=10, pady=8,
+                 wraplength=520).pack(fill="x", anchor="w", pady=(0, 8))
+        confirm_btns = tk.Frame(self.confirm_frame, bg=MAC["card"])
+        confirm_btns.pack(anchor="w")
+        self.confirm_btn = ExpiryDialog._mac_button(
+            confirm_btns, "Confirm — this is all the stock",
+            self._finish, primary=True)
+        self.confirm_btn.pack(side="left", padx=(0, 8))
+        ExpiryDialog._mac_button(
+            confirm_btns, "Back", self._back_from_confirm).pack(side="left")
+
         self.err_var = tk.StringVar(value="")
         tk.Label(outer, textvariable=self.err_var, font=(fam, 11),
                  fg=MAC["red"], bg=MAC["card"], justify="left",
@@ -637,9 +666,45 @@ class InventoryCheckDialog(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
         self._show_step("location")
 
+    def _planned_stock(self) -> dict:
+        old = self.stock or {"total": 0, "shelf": 0, "backstock": 0}
+        counted = int(self.assigned or 0)
+        shelf = counted if self.location == "shelf" else int(old.get("shelf") or 0)
+        back = counted if self.location == "backstock" else int(old.get("backstock") or 0)
+        return {"shelf": shelf, "backstock": back, "total": shelf + back}
+
+    def _confirm_summary_text(self) -> str:
+        loc = "Shelf stock" if self.location == "shelf" else "Backstock"
+        old = self.stock or {"total": 0, "shelf": 0, "backstock": 0}
+        nxt = self._planned_stock()
+        if self.lots:
+            lot_lines = "\n".join(
+                f"{i + 1}. {lot['expiration_date']} — {lot['quantity']} units"
+                for i, lot in enumerate(self.lots))
+            lots_block = "Lots:\n" + lot_lines
+        else:
+            lots_block = "No lots — 0 units counted for this location (clears its stored lots)."
+        title = self.product.get("title") or self.product.get("upc") or "(no title)"
+        return (
+            f"Product: {title}\n"
+            f"UPC/EAN: {self.product.get('upc', '')}\n"
+            f"Location: {loc}\n"
+            f"Counted: {self.assigned} unit(s) across {len(self.lots)} lot(s)\n"
+            f"{lots_block}\n"
+            f"Stock on record: {old.get('total', 0)} units "
+            f"(Shelf {old.get('shelf', 0)} · Backstock {old.get('backstock', 0)})\n"
+            f"Barcode Inventory stock will update to match: "
+            f"Shelf {nxt['shelf']} · Backstock {nxt['backstock']} · Total {nxt['total']} units"
+        )
+
+    def _back_from_confirm(self):
+        self.err_var.set("")
+        self._show_step("lots" if self.total > 0 else "total")
+
     def _show_step(self, step: str) -> None:
         self.step = step
-        for frame in (self.loc_frame, self.total_frame, self.lots_frame):
+        for frame in (self.loc_frame, self.total_frame, self.lots_frame,
+                      self.confirm_frame):
             frame.pack_forget()
         if step == "location":
             self.loc_frame.pack(fill="both", expand=True)
@@ -649,6 +714,10 @@ class InventoryCheckDialog(tk.Toplevel):
                       f"({self.location.capitalize()})"))
             self.total_frame.pack(fill="both", expand=True)
             self.after(20, self.total_entry.focus_set)
+        elif step == "confirm":
+            self.confirm_summary_var.set(self._confirm_summary_text())
+            self.confirm_frame.pack(fill="both", expand=True)
+            self.after(20, self.confirm_btn.focus_set)
         else:
             self.lots_heading.configure(
                 text=f"Expiration date + unit count ({self.location.capitalize()})")
@@ -679,7 +748,7 @@ class InventoryCheckDialog(tk.Toplevel):
         self.lots = []
         self.assigned = 0
         if total == 0:
-            self._finish()
+            self._show_step("confirm")
             return "break"
         self.lot_qty_var.set("")
         self.date_var.set("")
@@ -710,7 +779,10 @@ class InventoryCheckDialog(tk.Toplevel):
         self.assigned += qty
         self.err_var.set("")
         if self.assigned >= self.total:
-            self._finish()
+            self.date_var.set("")
+            self.lot_qty_var.set("")
+            self._update_lots()
+            self._show_step("confirm")
             return "break"
         self.date_var.set("")
         self.lot_qty_var.set("")
@@ -757,6 +829,8 @@ class InventoryCheckDialog(tk.Toplevel):
             return self._submit_total(event)
         if self.step == "lots":
             return self._submit_lot(event)
+        if self.step == "confirm":
+            return self._finish()
         return "break"
 
 
@@ -1643,6 +1717,8 @@ class SpoilageApp:
         self._buf, self._times = [], []
         saved = dlg.result
         if saved:
+            sync_upc = saved.get("upc") or product.get("upc") or ""
+            sync_source = product.get("source") or saved.get("source_db") or ""
             if entry is None:
                 self._log(
                     f"Logged: {product.get('title') or product['upc']} — "
@@ -1660,7 +1736,9 @@ class SpoilageApp:
                     f"expires {saved['expiration_date']} · "
                     f"stock {saved['quantity']} · "
                     f"{saved.get('location', 'backstock')}")
+            self._sync_inventory_stock(sync_upc, sync_source, log=True)
             self.refresh_list(prefer_id=saved["id"])
+            self._maybe_sync_auto()
         else:
             self._log("Expiration entry cancelled — nothing logged.")
         try:
@@ -1669,10 +1747,43 @@ class SpoilageApp:
         except Exception:
             pass
 
+    def _sync_inventory_stock(self, upc: str, source_label: str = "",
+                              log: bool = False) -> dict:
+        """Mirror Spoilage stock totals onto the local Barcode Inventory DB."""
+        try:
+            stock = self.store.stock_by_location(upc)
+            res = sync_catalog_stock(self.catalog, upc, source_label or "", stock,
+                                     actor="Spoilage Tracker")
+        except Exception as exc:
+            res = {"updated": False, "error": str(exc)}
+        if log and res.get("updated"):
+            where = res.get("source_db") or ""
+            self._log(
+                f"Barcode Inventory stock synced"
+                + (f" [{where}]" if where else "")
+                + f": Shelf {res.get('shelf_stock', 0)} · "
+                f"Backstock {res.get('back_stock', 0)} · "
+                f"Total {res.get('quantity_on_hand', 0)}")
+        elif log and res.get("error"):
+            self._log(f"Barcode Inventory stock sync warning: {res['error']}")
+        return res
+
+    def _sync_changed_inventory_stocks(self, upcs, log: bool = False) -> None:
+        seen = []
+        for upc in upcs or []:
+            code = str(upc or "").strip()
+            if code and code not in seen:
+                seen.append(code)
+        for code in seen:
+            product = self.catalog.lookup(code) or {}
+            self._sync_inventory_stock(
+                code, product.get("source") or "", log=log)
+
     def _open_inventory_check_dialog(self, product: dict):
-        """Inventory check workflow: location -> total -> date/unit lots."""
+        """Inventory check workflow: location -> total -> date/unit lots -> confirm."""
         upc = product["upc"]
         stock = self.store.stock_by_location(upc)
+        parity = {}
 
         def on_complete(location: str, lots: list[dict]):
             try:
@@ -1680,6 +1791,10 @@ class SpoilageApp:
                     upc, location, lots, product.get("source", ""))
             except ValueError as exc:
                 return False, str(exc)
+            res = self._sync_inventory_stock(
+                upc, product.get("source", ""), log=False)
+            parity.clear()
+            parity.update(res or {})
             return True, rows
 
         self._modal_open = True
@@ -1705,7 +1820,16 @@ class SpoilageApp:
                 f"{product.get('title') or upc} — stock {units} unit(s) "
                 f"across {len(mine)} lot(s) "
                 f"[{product.get('source', '')}]")
+            if parity.get("updated"):
+                self._log(
+                    f"Barcode Inventory stock updated to match: "
+                    f"Shelf {parity.get('shelf_stock', 0)} · "
+                    f"Backstock {parity.get('back_stock', 0)} · "
+                    f"Total {parity.get('quantity_on_hand', 0)}")
+            elif parity.get("error"):
+                self._log(f"Barcode Inventory stock update warning: {parity['error']}")
             self.refresh_list()
+            self._maybe_sync_auto()
         else:
             self._log("Inventory check cancelled — nothing changed.")
         try:
@@ -1736,7 +1860,11 @@ class SpoilageApp:
     def _after_undo_history(self, ok: bool, message: str) -> None:
         self._log(message)
         if ok:
+            upcs = sorted({str(r.get("upc") or "") for r in self.store.list_entries()
+                           if r.get("upc")})
+            self._sync_changed_inventory_stocks(upcs, log=False)
             self.refresh_list()
+            self._maybe_sync_auto()
 
     def _throw_away_selected(self):
         if not self._workflow_write_ok("throw away units"):
@@ -1786,7 +1914,12 @@ class SpoilageApp:
                     f"thrown away ({max(0, int(saved.get('quantity') or 0) - thrown)} remaining)")
             else:
                 self._log(f"Cleared thrown-away mark for entry #{entry_id} {title}.")
+            self._sync_inventory_stock(
+                saved.get("upc") or row.get("upc") or "",
+                product.get("source") or saved.get("source_db") or row.get("source_db") or "",
+                log=True)
             self.refresh_list(prefer_id=entry_id)
+            self._maybe_sync_auto()
         else:
             self._log("Thrown away cancelled — nothing changed.")
         try:
@@ -1838,6 +1971,10 @@ class SpoilageApp:
         if self.store.delete_entry(entry_id):
             self._log(f"Deleted entry #{entry_id}: {title} — "
                       f"expires {row['expiration_date']} · stock {row['quantity']}")
+            self._sync_inventory_stock(
+                row.get("upc") or "", prod.get("source") or row.get("source_db") or "",
+                log=True)
+            self._maybe_sync_auto()
         self.refresh_list()
         return "break"
 
@@ -2162,6 +2299,10 @@ class SpoilageApp:
                                any((cloud_res.get("applied") or {}).get(k)
                                    for k in ("created", "updated", "deleted")) or
                                cloud_res.get("deleted_sent")))
+            if cloud_res and cloud_res.get("changed_local"):
+                changed_upcs = cloud_res.get("changed_upcs") or []
+                if changed_upcs:
+                    self._sync_changed_inventory_stocks(changed_upcs, log=False)
             should_backup = github_on and (
                 trigger == "manual" or was_dirty or cloud_changed)
             if should_backup:

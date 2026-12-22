@@ -71,6 +71,7 @@
     user: null,
     permissions: null,
     role: "readonly",
+    columnWidths: {},
   };
   const el = {};
   let noticeTimer = null;
@@ -91,6 +92,7 @@
   let dqMissingFilter = "All";
   let dqLoading = false;
   let dqPreview = { proposals: [], selected: new Set(), targets: null, sourceSlug: null };
+  let columnResizeClickGuardUntil = 0;
   const METADATA_FIELD_IDS = ["pfTitle", "pfBrand", "pfVendor", "pfCategory",
     "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfAllergens",
     "pfDescription", "pfIngredients", "pfNutriments", "pfDiscontinued",
@@ -408,6 +410,15 @@ function effectivePermissions() {
   const OUTBOX_KEY = "inventory_outbox_v1";
   const AUDIT_MARKS_KEY = "inventory_audit_marks_v1";
   const MOBILE_VIEW_KEY = "inventory_mobile_view_v1";
+  const COLUMN_WIDTHS_KEY = "inventory_column_widths_v1";
+  const MIN_COL_WIDTHS = {
+    status: 64, upc: 92, title: 140, brand: 70, category: 88, size: 64,
+    srp: 48, cost: 48, vendor: 58, stock: 42, last_scanned: 82, database: 72,
+  };
+  const DEFAULT_COL_WIDTHS = {
+    status: 84, upc: 118, brand: 100, category: 138, size: 92,
+    srp: 52, cost: 52, vendor: 76, stock: 44, last_scanned: 104, database: 90,
+  };
   const outboxStore = SpoiledOutbox.create({ storageKey: OUTBOX_KEY, makeOpId: opId });
 
   function readLocal(key, fallback) {
@@ -570,6 +581,140 @@ function effectivePermissions() {
   }
 
   // -----------------------------------------------------------------------
+  // Table column widths (drag a header edge; double-click resets that column)
+  // -----------------------------------------------------------------------
+  function columnVisible(key) {
+    return key !== "database" || isAllDatabasesView();
+  }
+
+  function savedColumnWidthsValid() {
+    const widths = state.columnWidths;
+    return Boolean(widths && typeof widths === "object" && !Array.isArray(widths));
+  }
+
+  function saveColumnWidths() {
+    writeLocal(COLUMN_WIDTHS_KEY, state.columnWidths);
+  }
+
+  function applyColumnWidths() {
+    if (!el.headRow || !el.entriesTable) return;
+    const hasAny = COLUMNS.some((col) => Number.isFinite(state.columnWidths[col.key]));
+    if (!hasAny) {
+      el.entriesTable.style.removeProperty("width");
+      el.entriesTable.style.removeProperty("min-width");
+      for (const th of el.headRow.children) th.style.removeProperty("width");
+      return;
+    }
+    let sum = 0;
+    let allVisibleSet = true;
+    for (const th of el.headRow.children) {
+      const key = th.dataset.col;
+      const width = state.columnWidths[key];
+      if (Number.isFinite(width)) {
+        th.style.width = `${width}px`;
+        if (columnVisible(key)) sum += width;
+      } else {
+        th.style.removeProperty("width");
+        if (columnVisible(key)) allVisibleSet = false;
+      }
+    }
+    if (allVisibleSet && sum > 0) {
+      // Exact pixel widths while custom sizing is active so dragging a header
+      // changes only its intended column and the neighbouring Product column.
+      el.entriesTable.style.width = `${sum}px`;
+      el.entriesTable.style.minWidth = "0px";
+    } else {
+      el.entriesTable.style.removeProperty("width");
+      el.entriesTable.style.removeProperty("min-width");
+    }
+  }
+
+  function freezeVisibleColumnWidths() {
+    if (!el.headRow) return;
+    for (const th of el.headRow.children) {
+      const key = th.dataset.col;
+      if (!columnVisible(key)) continue;
+      if (!Number.isFinite(state.columnWidths[key])) {
+        const min = MIN_COL_WIDTHS[key] || 48;
+        const current = Math.max(min, Math.round(th.getBoundingClientRect().width));
+        state.columnWidths[key] = current;
+      }
+      th.style.width = `${state.columnWidths[key]}px`;
+    }
+    applyColumnWidths();
+  }
+
+  function setColumnWidth(key, width) {
+    const min = MIN_COL_WIDTHS[key] || 48;
+    const next = Math.max(min, Math.round(width));
+    const previous = state.columnWidths[key];
+    if (!Number.isFinite(previous)) return;
+    const delta = next - previous;
+    state.columnWidths[key] = next;
+    // Keep the Product column as the flexible remainder so resizing a compact
+    // column doesn't leave an empty gap or move unrelated columns.
+    if (key !== "title" && delta !== 0) {
+      const titleWidth = state.columnWidths.title;
+      if (Number.isFinite(titleWidth)) {
+        const nextTitle = titleWidth - delta;
+        if (nextTitle >= MIN_COL_WIDTHS.title) state.columnWidths.title = nextTitle;
+      }
+    }
+    applyColumnWidths();
+  }
+
+  function resetColumnWidth(key) {
+    if (key === "title") {
+      delete state.columnWidths.title;
+    } else if (Number.isFinite(DEFAULT_COL_WIDTHS[key])) {
+      state.columnWidths[key] = DEFAULT_COL_WIDTHS[key];
+    } else {
+      delete state.columnWidths[key];
+    }
+    applyColumnWidths();
+    saveColumnWidths();
+  }
+
+  function bindColumnResizer(handle, th, col) {
+    handle.addEventListener("click", (ev) => ev.stopPropagation());
+    handle.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      resetColumnWidth(col.key);
+    });
+    handle.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      ev.stopPropagation();
+      columnResizeClickGuardUntil = Date.now() + 600;
+      freezeVisibleColumnWidths();
+      const startX = ev.clientX;
+      const startWidth = state.columnWidths[col.key];
+      if (!Number.isFinite(startWidth)) return;
+      handle.classList.add("dragging");
+      document.body.classList.add("col-resizing");
+      let moved = false;
+      const onMove = (moveEv) => {
+        const delta = moveEv.clientX - startX;
+        if (Math.abs(delta) >= 1) moved = true;
+        columnResizeClickGuardUntil = Date.now() + 600;
+        setColumnWidth(col.key, startWidth + delta);
+      };
+      const finish = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        handle.classList.remove("dragging");
+        document.body.classList.remove("col-resizing");
+        columnResizeClickGuardUntil = Date.now() + 250;
+        if (moved) saveColumnWidths();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    });
+  }
+
+  // -----------------------------------------------------------------------
   // Rendering
   // -----------------------------------------------------------------------
   function buildHeader() {
@@ -589,17 +734,28 @@ function effectivePermissions() {
         cb.addEventListener("click", (ev) => ev.stopPropagation());
         cb.addEventListener("change", () => { selectAllVisible(cb.checked); render(); });
         th.appendChild(cb);
-        const label = document.createElement("span");
-        label.className = "th-label";
-        th.appendChild(label);
       }
+      const label = document.createElement("span");
+      label.className = "th-label";
+      th.appendChild(label);
+      const handle = document.createElement("span");
+      handle.className = "col-resizer";
+      handle.dataset.col = col.key;
+      handle.setAttribute("role", "separator");
+      handle.setAttribute("aria-orientation", "vertical");
+      handle.setAttribute("aria-label", `Resize ${col.label} column`);
+      handle.title = "Drag to resize column; double-click to reset";
+      bindColumnResizer(handle, th, col);
+      th.appendChild(handle);
       th.addEventListener("click", () => {
+        if (Date.now() < columnResizeClickGuardUntil) return;
         if (state.sortCol === col.key) state.sortDesc = !state.sortDesc;
         else { state.sortCol = col.key; state.sortDesc = false; }
         render();
       });
       el.headRow.appendChild(th);
     }
+    applyColumnWidths();
   }
 
   function updateHeader() {
@@ -621,6 +777,7 @@ function effectivePermissions() {
         th.classList.remove("sorted");
       }
     }
+    applyColumnWidths();
     updateMobileSort();
   }
 
@@ -4693,7 +4850,7 @@ function effectivePermissions() {
       "cameraScanBtn", "mobileSortSelect", "mobileSortDirBtn", "mobileViewToggle", "mobileCardsBtn", "mobileTableBtn",
       "syncDataModal", "syncDataInfo", "syncDataError", "syncDataStatus", "syncDataRun", "syncDataCancel",
       "scanInput", "scanBtn", "queueHint", "searchInput", "notice",
-      "headRow", "entriesBody", "emptyState",
+      "headRow", "entriesTable", "entriesBody", "emptyState",
       "productModal", "productModalTitle", "productModalUpc", "productModalMeta",
       "productForm", "pfTitle", "pfBrand", "pfVendor", "pfCategory",
       "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfShelf", "pfBack",
@@ -4721,6 +4878,9 @@ function effectivePermissions() {
       state.auditMarks = {};
     }
     state.mobileView = readLocal(MOBILE_VIEW_KEY, "cards") === "table" ? "table" : "cards";
+    const savedWidths = readLocal(COLUMN_WIDTHS_KEY, {});
+    state.columnWidths = savedWidths && typeof savedWidths === "object" && !Array.isArray(savedWidths)
+      ? savedWidths : {};
     buildHeader();
     initMobileCamera();
     populateMobileSort();

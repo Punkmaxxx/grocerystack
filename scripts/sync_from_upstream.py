@@ -213,10 +213,17 @@ def build_payloads(src: Path, rules: dict, src_name: str,
                 full = full_proc.stdout.decode().strip()
                 subject = git_run(src, ["show", "-s", "--format=%s", full]).stdout.decode("utf-8", "replace").strip()
                 patch = git_run(src, ["show", full, "--format="]).stdout
-                subprocess.run(
-                    ["git", "-C", str(tmp), "apply", "-R", "--3way"],
-                    input=patch, capture_output=True, check=False,
-                )
+                # Skip files that are excluded from the snapshot (e.g. CoPOS-only
+                # modules) or replaced by an override: otherwise a later upstream
+                # edit to one of them makes `git apply` abort the whole revert.
+                touched = git_run(
+                    src, ["diff-tree", "--no-commit-id", "--name-only", "-r", full]
+                ).stdout.decode("utf-8", "surrogateescape").splitlines()
+                apply_cmd = ["git", "-C", str(tmp), "apply", "-R", "--3way"]
+                for touched_rel in touched:
+                    if is_excluded(touched_rel, rules) or touched_rel in overrides:
+                        apply_cmd.append(f"--exclude={touched_rel}")
+                subprocess.run(apply_cmd, input=patch, capture_output=True, check=False)
                 status_raw = subprocess.run(
                     ["git", "-C", str(tmp), "status", "--porcelain", "-z"],
                     capture_output=True, check=False,

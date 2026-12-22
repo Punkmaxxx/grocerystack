@@ -358,13 +358,22 @@ def cloud_sync_now(config: SyncConfig | None = None,
             raise SyncError("Cloud sync returned an invalid response.")
 
         inserted_local = updated_local = synced_local = skipped_local = 0
+        changed_upcs: list[str] = []
+
+        def _note_upc(value) -> None:
+            code = str(value or "").strip()
+            if code and code not in changed_upcs:
+                changed_upcs.append(code)
+
         for ce in data.get("entries") or []:
             res = store_obj.apply_cloud_entry(ce, guard=guard)
             status = res.get("status")
             if status == "inserted":
                 inserted_local += 1
+                _note_upc(ce.get("upc"))
             elif status == "updated":
                 updated_local += 1
+                _note_upc(ce.get("upc"))
             elif status == "synced":
                 synced_local += 1
             elif status == "skipped":
@@ -374,9 +383,20 @@ def cloud_sync_now(config: SyncConfig | None = None,
         for tomb in data.get("deleted") or []:
             if not isinstance(tomb, dict):
                 continue
+            removed_upc = ""
+            try:
+                row = store_obj.conn.execute(
+                    "SELECT upc FROM expirations WHERE cloud_id = ? OR client_key = ? LIMIT 1",
+                    (int(tomb.get("id") or 0), str(tomb.get("client_key") or "")),
+                ).fetchone()
+                if row is not None:
+                    removed_upc = str(row["upc"] or "")
+            except Exception:
+                removed_upc = ""
             if store_obj.remove_cloud_deleted(
                     cloud_id=tomb.get("id"), client_key=tomb.get("client_key")):
                 removed_local += 1
+                _note_upc(removed_upc)
 
         errors = data.get("errors") if isinstance(data.get("errors"), list) else []
         delete_errors = any("delete" in str(e.get("error") or "").lower()
@@ -404,6 +424,7 @@ def cloud_sync_now(config: SyncConfig | None = None,
             "changed_local": changed_local,
             "local_entries": len(rows),
             "cloud_entries": len(data.get("entries") or []),
+            "changed_upcs": changed_upcs,
         }
         store_obj.set_meta("last_cloud_sync_at", now)
         store_obj.set_meta("last_cloud_sync_result", json.dumps({

@@ -2,8 +2,11 @@
 """Spoilage Tracker — data layer.
 
 Reads the product databases created by the barcode-inventory scanner app
-(read-only reference catalogue) and keeps a separate SQLite store of
-expiration-date / incoming-stock entries:
+(reference catalogue) and keeps a separate SQLite store of
+expiration-date / incoming-stock entries.  Stock-changing Spoilage operations
+mirror their shelf/backstock/total units onto the corresponding Barcode
+Inventory products database (see inventory_parity.py) so both inventories
+stay in absolute parity:
 
     expirations(id, upc, expiration_date, quantity, source_db,
                 recorded_at, updated_at)
@@ -113,6 +116,7 @@ class ReferenceCatalog:
         self.products: dict[str, dict] = {}
         self.labels: list[str] = []
         self.by_label: dict[str, list[str]] = {}
+        self.paths_by_label: dict[str, Path] = {}
         self.errors: list[str] = []
         self.reload()
 
@@ -139,6 +143,7 @@ class ReferenceCatalog:
         products: dict[str, dict] = {}
         labels: list[str] = []
         by_label: dict[str, list[str]] = {}
+        paths_by_label: dict[str, Path] = {}
         errors: list[str] = []
 
         # A reference "directory" may instead be a JSON catalogue snapshot
@@ -171,6 +176,7 @@ class ReferenceCatalog:
             self.products = products
             self.labels = labels
             self.by_label = by_label
+            self.paths_by_label = {}
             self.errors = errors
             return
 
@@ -195,6 +201,7 @@ class ReferenceCatalog:
                 continue
             labels.append(label)
             by_label[label] = []
+            paths_by_label[label] = path
             for r in rows:
                 row = dict(r)
                 upc = str(row.get("upc") or "").strip()
@@ -212,11 +219,27 @@ class ReferenceCatalog:
         self.products = products
         self.labels = labels
         self.by_label = by_label
+        self.paths_by_label = paths_by_label
         self.errors = errors
 
     # -- queries ---------------------------------------------------------
     def lookup(self, code: str) -> dict | None:
         return self.products.get(str(code or "").strip())
+
+    def path_for_label(self, label: str) -> Path | None:
+        """Resolve a reference label to the writable scanner SQLite file."""
+        wanted = slugify(str(label or "").strip())
+        if not wanted:
+            return None
+        for lbl, path in self.paths_by_label.items():
+            if slugify(lbl) == wanted:
+                return path
+        ref_dir = getattr(self, "reference_dir", None)
+        if ref_dir is not None and ref_dir.is_dir():
+            for cand in sorted(ref_dir.glob("*.db")):
+                if slugify(label_from_stem(cand.stem)) == wanted:
+                    return cand
+        return None
 
     @property
     def product_count(self) -> int:

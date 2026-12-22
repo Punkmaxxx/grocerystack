@@ -4666,6 +4666,22 @@ class TestCoposPopulate(unittest.TestCase):
             self.assertEqual(dlg.decisions[0]["qty_on_hand"], {"checked": False, "mode": "keep"})
             dlg.items_tree.selection_set("0"); dlg._on_item_select(); root.update()
             self.assertEqual(len(dlg._field_widgets), 8)
+            # Compact dialog layout: smaller window, short tree, field grid fits without clipping.
+            self.assertEqual(dlg.minsize(), (860, 460))
+            self.assertLessEqual(dlg.winfo_width(), 980)
+            self.assertLessEqual(dlg.winfo_height(), 540)
+            self.assertLessEqual(int(dlg.items_tree.cget("height")), 5)
+            cols_w = sum(int(dlg.items_tree.column(c, "width"))
+                         for c in dlg.items_tree["columns"])
+            self.assertLessEqual(cols_w, dlg.items_tree.winfo_width(),
+                                 "item table columns should fit compact left pane")
+            frame_w = dlg.fields_frame.winfo_width()
+            for _key, _w in dlg._field_widgets.items():
+                for _widget in (_w["check_widget"], _w["mode_widget"]):
+                    self.assertGreater(_widget.winfo_width(), 0)
+                    self.assertLessEqual(_widget.winfo_x() + _widget.winfo_width(),
+                                         frame_w + 2,
+                                         f"{_key} widget clipped outside fields frame")
             self.assertTrue(dlg.apply_current(), dlg.status_var.get())
             root.update()
             row1 = app.db.get("012000161001")

@@ -18,6 +18,7 @@ import spoilage_db as sd
 import spoilage_cli
 import spoilage_mail as sm
 import spoilage_sync as ss
+import inventory_parity as ip
 
 TODAY = date(2026, 12, 16)
 
@@ -32,6 +33,26 @@ def make_ref_db(path: Path, rows: list[tuple]) -> None:
     con.executemany(
         "INSERT INTO products (upc, title, brand, category, size, lookup_status)"
         " VALUES (?, ?, ?, ?, ?, 'found')", rows)
+    con.commit()
+    con.close()
+
+
+def make_stock_ref_db(path: Path, rows: list[tuple]) -> None:
+    """Create a current barcode-inventory products DB with stock split fields."""
+    con = sqlite3.connect(str(path))
+    con.execute(
+        """CREATE TABLE products (
+               upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+               category TEXT DEFAULT '', size TEXT DEFAULT '',
+               lookup_status TEXT DEFAULT 'found',
+               shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+               quantity_on_hand INTEGER DEFAULT 0,
+               updated_at TEXT DEFAULT '', updated_by TEXT DEFAULT '',
+               rev INTEGER DEFAULT 0)""")
+    con.executemany(
+        "INSERT INTO products (upc, title, brand, category, size, lookup_status,"
+        " shelf_stock, back_stock, quantity_on_hand)"
+        " VALUES (?, ?, ?, ?, ?, 'found', 0, 0, 0)", rows)
     con.commit()
     con.close()
 
@@ -1319,6 +1340,88 @@ class _FakeWorkflowClient:
     def list_users(self): return {"users": [], "databases": []}
 
 
+class TestInventoryParity(TempDirCase):
+    def _setup(self):
+        ref = self.tmp / "databases"
+        ref.mkdir(exist_ok=True)
+        make_stock_ref_db(ref / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+            ("012000161155", "Sea Salt Chips", "Kettle", "Chips & Crisps", "5 oz"),
+        ])
+        cat = sd.ReferenceCatalog(ref)
+        store = sd.SpoilageStore(self.tmp / "spoilage-parity.db")
+        return ref, cat, store
+
+    def test_reference_catalog_resolves_label_to_db_path(self):
+        ref, cat, store = self._setup()
+        try:
+            self.assertEqual(cat.path_for_label("Dairy"), ref / "dairy.db")
+            self.assertEqual(cat.path_for_label("dairy"), ref / "dairy.db")
+            self.assertEqual(cat.path_for_label("Produce"), None)
+        finally:
+            store.close()
+
+    def test_inventory_parity_updates_local_barcode_db_only_when_changed(self):
+        ref, cat, store = self._setup()
+        upc = "036000291452"
+        try:
+            store.replace_count_lots(upc, "shelf", [
+                {"expiration_date": "2027-01-10", "quantity": 3},
+            ], "Dairy", today=TODAY)
+            store.replace_count_lots(upc, "backstock", [
+                {"expiration_date": "2027-02-10", "quantity": 2},
+            ], "Dairy", today=TODAY)
+            stock = store.stock_by_location(upc)
+            self.assertEqual(stock, {"total": 5, "shelf": 3, "backstock": 2})
+            res = ip.sync_catalog_stock(cat, upc, "Dairy", stock)
+            self.assertTrue(res["updated"])
+            self.assertTrue(res["found"])
+            self.assertEqual((res["shelf_stock"], res["back_stock"], res["quantity_on_hand"]),
+                             (3, 2, 5))
+            con = sqlite3.connect(ref / "dairy.db")
+            row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand, updated_by "
+                "FROM products WHERE upc = ?", (upc,)).fetchone()
+            con.close()
+            self.assertEqual(row[:3], (3, 2, 5))
+            self.assertEqual(row[3], "Spoilage Tracker")
+            # Same stock again -> no write; product missing -> no write.
+            again = ip.sync_catalog_stock(cat, upc, "Dairy", stock)
+            self.assertFalse(again["updated"])
+            self.assertTrue(again["found"])
+            missing = ip.sync_catalog_stock(cat, "999999999999", "Dairy", stock)
+            self.assertFalse(missing["updated"])
+            self.assertFalse(missing["found"])
+            # A minimal legacy reference DB without stock columns is skipped cleanly.
+            ref2 = self.tmp / "legacy"
+            ref2.mkdir()
+            make_ref_db(ref2 / "chips.db", [("012000161155", "Sea Salt Chips", "Kettle", "Chips & Crisps", "5 oz")])
+            cat2 = sd.ReferenceCatalog(ref2)
+            legacy = ip.sync_catalog_stock(cat2, "012000161155", "Chips",
+                                           {"total": 4, "shelf": 4, "backstock": 0})
+            self.assertFalse(legacy["updated"])
+            self.assertIn("shelf/back stock columns", legacy.get("reason", ""))
+        finally:
+            store.close()
+
+    def test_inventory_check_removes_thrown_units_from_parity_stock(self):
+        ref, cat, store = self._setup()
+        upc = "036000291452"
+        try:
+            a = store.add_entry(upc, "2027-01-10", 4, "Dairy", today=TODAY,
+                                location="shelf")
+            store.update_entry(a["id"], thrown_away=1)
+            row = store.add_entry(upc, "2027-02-10", 2, "Dairy", today=TODAY,
+                                  location="shelf")
+            stock = store.stock_by_location(upc)
+            self.assertEqual(stock, {"total": 5, "shelf": 5, "backstock": 0})
+            res = ip.sync_catalog_stock(cat, upc, "Dairy", stock)
+            self.assertTrue(res["updated"])
+            self.assertEqual(res["quantity_on_hand"], 5)
+        finally:
+            store.close()
+
+
 class TestDesktopWorkflow(TempDirCase):
     def setUp(self):
         super().setUp()
@@ -1328,6 +1431,12 @@ class TestDesktopWorkflow(TempDirCase):
         import spoilage_app
         self.tk = tk
         self.spoilage_app = spoilage_app
+        # Never let GUI tests read the real spoilage-sync.json / sibling cloud
+        # token and push test rows to production or the backup repo.
+        self._sync_cfg_patch = patch.object(
+            spoilage_app, "load_sync_config",
+            return_value=ss.SyncConfig(enabled=False))
+        self._sync_cfg_patch.start()
         self.root = tk.Tk()
         self.ref_dir = os.path.join(self.tmp, "refs")
         os.makedirs(self.ref_dir, exist_ok=True)
@@ -1343,6 +1452,10 @@ class TestDesktopWorkflow(TempDirCase):
             if getattr(self.app, "workflow_window", None) is not None:
                 self.app.workflow_window.destroy()
             self.root.destroy()
+        except Exception:
+            pass
+        try:
+            self._sync_cfg_patch.stop()
         except Exception:
             pass
         super().tearDown()
@@ -1404,6 +1517,178 @@ class TestDesktopWorkflow(TempDirCase):
         self.assertIn("Manager", self.app.workflow_badge_var.get())
         self.assertEqual(str(self.app.edit_btn.cget("state")), "normal")
         self.assertEqual(str(self.app.recipients_btn.cget("state")), "disabled")
+
+    def test_inventory_check_dialog_requires_confirm_this_is_all_stock(self):
+        calls = []
+        product = {
+            "upc": "036000291452", "title": "Whole Milk", "brand": "Lactaid",
+            "category": "Milk", "size": "1 gal", "source": "Dairy",
+        }
+        stock = {"total": 9, "shelf": 9, "backstock": 0}
+
+        def on_complete(location, lots):
+            calls.append((location, list(lots)))
+            return True, {"location": location, "lots": list(lots)}
+
+        dlg = self.spoilage_app.InventoryCheckDialog(
+            self.root, product, on_complete, stock=stock)
+        try:
+            self.root.update()
+            self.assertEqual(dlg.step, "location")
+            dlg._choose_location("shelf")
+            self.assertEqual(dlg.step, "total")
+            dlg.total_var.set("4")
+            self.assertEqual(dlg._submit_total(), "break")
+            self.assertEqual(dlg.step, "lots")
+            dlg.date_var.set("2027-01-10")
+            dlg.lot_qty_var.set("2")
+            self.assertEqual(dlg._submit_lot(), "break")
+            self.assertEqual(dlg.step, "lots")
+            self.assertEqual(calls, [])
+            dlg.date_var.set("2027-02-10")
+            dlg.lot_qty_var.set("2")
+            self.assertEqual(dlg._submit_lot(), "break")
+            self.assertEqual(dlg.step, "confirm")
+            self.assertEqual(calls, [])  # not saved until confirmation
+            self.assertEqual(len(dlg.lots), 2)
+            summary = dlg.confirm_summary_var.get()
+            heading_texts = [str(w.cget("text")) for w in dlg.confirm_frame.winfo_children()
+                             if isinstance(w, self.tk.Label)]
+            self.assertIn("Confirm this is all the stock", heading_texts)
+            self.assertIn("Barcode Inventory stock will update to match: Shelf 4", summary)
+            self.assertIn("Backstock 0 · Total 4 units", summary)
+            # Back returns to the lots step without saving.
+            dlg._back_from_confirm()
+            self.assertEqual(dlg.step, "lots")
+            self.assertEqual(calls, [])
+            dlg._show_step("confirm")
+            # Confirm/Enter saves exactly once.
+            self.assertEqual(dlg._on_return(), None)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "shelf")
+            self.assertEqual([lot["quantity"] for lot in calls[0][1]], [2, 2])
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+    def test_inventory_check_dialog_zero_count_also_confirms(self):
+        calls = []
+        product = {"upc": "036000291452", "title": "Whole Milk", "source": "Dairy"}
+        stock = {"total": 2, "shelf": 2, "backstock": 0}
+
+        def on_complete(location, lots):
+            calls.append((location, list(lots)))
+            return True, []
+
+        dlg = self.spoilage_app.InventoryCheckDialog(
+            self.root, product, on_complete, stock=stock)
+        try:
+            self.root.update()
+            dlg._choose_location("shelf")
+            dlg.total_var.set("0")
+            dlg._submit_total()
+            self.assertEqual(dlg.step, "confirm")
+            self.assertEqual(calls, [])
+            summary = dlg.confirm_summary_var.get()
+            self.assertIn("Counted: 0 unit(s) across 0 lot(s)", summary)
+            self.assertIn("Shelf 0 · Backstock 0 · Total 0 units", summary)
+            dlg._back_from_confirm()
+            self.assertEqual(dlg.step, "total")
+            self.assertEqual(calls, [])
+            dlg._show_step("confirm")
+            dlg._finish()
+            self.assertEqual(calls, [("shelf", [])])
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+    def test_desktop_inventory_check_syncs_local_barcode_inventory_stock(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app.refresh_list()
+        upc = "036000291452"
+        self.app.store.replace_count_lots(upc, "shelf", [
+            {"expiration_date": "2027-01-10", "quantity": 3},
+        ], "Dairy", today=date.today())
+        res = self.app._sync_inventory_stock(upc, "Dairy", log=False)
+        self.assertTrue(res["updated"])
+        con = sqlite3.connect(Path(self.ref_dir) / "dairy.db")
+        try:
+            row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand FROM products WHERE upc = ?",
+                (upc,)).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row, (3, 0, 3))
+        self.app.store.replace_count_lots(upc, "backstock", [
+            {"expiration_date": "2027-02-10", "quantity": 2},
+        ], "Dairy", today=date.today())
+        res = self.app._sync_inventory_stock(upc, "Dairy", log=False)
+        self.assertTrue(res["updated"])
+        con = sqlite3.connect(Path(self.ref_dir) / "dairy.db")
+        try:
+            row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand FROM products WHERE upc = ?",
+                (upc,)).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row, (3, 2, 5))
+
+    def test_desktop_inventory_check_dialog_wiring_updates_barcode_db(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app.refresh_list()
+        upc = "036000291452"
+        product = self.app.catalog.lookup(upc)
+        captured = {}
+        orig_dialog = self.spoilage_app.InventoryCheckDialog
+
+        class StubDialog:
+            def __init__(self, parent, product_arg, on_complete, stock=None):
+                captured["stock"] = stock
+                captured["on_complete"] = on_complete
+                self.product = product_arg
+                self.location = "shelf"
+                self.result = None
+
+            def update_idletasks(self): pass
+            def winfo_width(self): return 600
+            def winfo_height(self): return 560
+            def winfo_rootx(self): return 0
+            def winfo_rooty(self): return 0
+            def geometry(self, *a, **k): pass
+            def grab_set(self): pass
+
+            def wait_window(self):
+                ok, payload = captured["on_complete"](
+                    "shelf", [{"expiration_date": "2027-01-10", "quantity": 5}])
+                self.result = payload if ok else None
+
+        self.spoilage_app.InventoryCheckDialog = StubDialog
+        try:
+            self.app._open_inventory_check_dialog(product)
+        finally:
+            self.spoilage_app.InventoryCheckDialog = orig_dialog
+        self.assertEqual(self.app.store.stock_by_location(upc),
+                         {"total": 5, "shelf": 5, "backstock": 0})
+        con = sqlite3.connect(Path(self.ref_dir) / "dairy.db")
+        try:
+            row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand FROM products WHERE upc = ?",
+                (upc,)).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row, (5, 0, 5))
 
 
 if __name__ == "__main__":

@@ -1056,6 +1056,7 @@ function effectivePermissions() {
     state.modal = "check";
     state.check = {
       product, location: "", total: 0, lots: [], assigned: 0, step: "location",
+      stock: { ...st },
     };
     const bits = [product.title || "(no title)"];
     for (const k of ["brand", "category", "size", "source"]) {
@@ -1078,6 +1079,7 @@ function effectivePermissions() {
     el.checkStepLocation.classList.toggle("hidden", step !== "location");
     el.checkStepTotal.classList.toggle("hidden", step !== "total");
     el.checkStepLots.classList.toggle("hidden", step !== "lots");
+    el.checkStepConfirm.classList.toggle("hidden", step !== "confirm");
     if (step === "total") {
       const loc = state.check.location === "shelf" ? "Shelf" : "Backstock";
       el.checkTotalLabel.textContent = `How many total units did you count? (${loc})`;
@@ -1086,7 +1088,58 @@ function effectivePermissions() {
       const loc = state.check.location === "shelf" ? "Shelf" : "Backstock";
       el.checkLotsHeading.textContent = `Expiration date + unit count (${loc})`;
       setTimeout(() => el.checkDate.focus(), 20);
+    } else if (step === "confirm") {
+      renderCheckConfirmSummary();
+      setTimeout(() => el.checkConfirmSaveBtn.focus(), 20);
     }
+  }
+
+  function checkPlannedStock() {
+    if (!state.check) return { shelf: 0, backstock: 0, total: 0 };
+    const old = state.check.stock || { shelf: 0, backstock: 0, total: 0 };
+    const counted = Number(state.check.assigned || 0);
+    const shelf = state.check.location === "shelf"
+      ? counted : Number(old.shelf || 0);
+    const backstock = state.check.location === "backstock"
+      ? counted : Number(old.backstock || 0);
+    return { shelf, backstock, total: shelf + backstock };
+  }
+
+  function renderCheckConfirmSummary() {
+    if (!state.check || !el.checkConfirmSummary) return;
+    const chk = state.check;
+    const loc = chk.location === "shelf" ? "Shelf stock" : "Backstock";
+    const old = chk.stock || { shelf: 0, backstock: 0, total: 0 };
+    const next = checkPlannedStock();
+    const lotLines = chk.lots.length
+      ? chk.lots.map((lot, i) => `${i + 1}. ${lot.expiration_date} — ${lot.quantity} units`).join("\n")
+      : "No lots — 0 units counted for this location (clears its stored lots).";
+    el.checkConfirmSummary.textContent = [
+      `Product: ${chk.product.title || chk.product.upc}`,
+      `UPC/EAN: ${chk.product.upc || ""}`,
+      `Location: ${loc}`,
+      `Counted: ${chk.assigned} unit(s) across ${chk.lots.length} lot(s)`,
+      "Lots:",
+      lotLines,
+      `Stock on record: ${old.total} units (Shelf ${old.shelf} · Backstock ${old.backstock})`,
+      `Barcode Inventory stock will update to match: Shelf ${next.shelf} · Backstock ${next.backstock} · Total ${next.total} units`,
+    ].join("\n");
+  }
+
+  function checkGoConfirm() {
+    if (!state.check) return;
+    el.checkError.textContent = "";
+    el.checkDate.value = "";
+    el.checkQty.value = "";
+    checkUpdateLots();
+    checkShowStep("confirm");
+  }
+
+  function checkConfirmBack() {
+    if (!state.check) return;
+    el.checkError.textContent = "";
+    checkUpdateLots();
+    checkShowStep(state.check.total > 0 ? "lots" : "total");
   }
 
   function checkChooseLocation(loc) {
@@ -1126,6 +1179,7 @@ function effectivePermissions() {
     const chk = state.check;
     el.checkError.textContent = "";
     el.checkAddBtn.disabled = true;
+    el.checkConfirmSaveBtn.disabled = true;
     try {
       const res = await api("/api/expirations/check", {
         method: "POST",
@@ -1137,9 +1191,21 @@ function effectivePermissions() {
         },
       });
       const title = chk.product.title || chk.product.upc;
+      let stockMsg = "";
+      if (res.inventory) {
+        const inv = res.inventory;
+        if (inv.error) {
+          stockMsg = ` Barcode Inventory stock update failed: ${inv.error}`;
+        } else if (inv.found === false) {
+          stockMsg = " Barcode Inventory row not found — stock was not updated.";
+        } else {
+          stockMsg = ` Barcode Inventory stock ${inv.updated ? "updated" : "in sync"}:` +
+            ` Shelf ${inv.shelf_stock} · Backstock ${inv.back_stock} · Total ${inv.quantity_on_hand}.`;
+        }
+      }
       closeModal();
       await loadData();
-      notice(`Inventory check saved: ${title} — ${chk.location} ${res.units} unit(s) across ${res.lots} lot(s).`);
+      notice(`Inventory check saved: ${title} — ${chk.location} ${res.units} unit(s) across ${res.lots} lot(s).${stockMsg}`);
     } catch (err) {
       if (err && err.offline) {
         el.checkError.textContent = "Inventory check needs a connection — nothing changed. Reconnect and try again.";
@@ -1148,6 +1214,7 @@ function effectivePermissions() {
       }
     } finally {
       el.checkAddBtn.disabled = false;
+      el.checkConfirmSaveBtn.disabled = false;
     }
   }
 
@@ -1168,7 +1235,7 @@ function effectivePermissions() {
     state.check.lots = [];
     state.check.assigned = 0;
     if (total === 0) {
-      submitInventoryCheck();
+      checkGoConfirm();
       return;
     }
     el.checkDate.value = "";
@@ -1203,7 +1270,7 @@ function effectivePermissions() {
     state.check.assigned += qty;
     el.checkError.textContent = "";
     if (state.check.assigned >= state.check.total) {
-      submitInventoryCheck();
+      checkGoConfirm();
       return;
     }
     el.checkDate.value = "";
@@ -2081,6 +2148,8 @@ function effectivePermissions() {
     el.checkQty.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); checkAddLot(); }
     });
+    el.checkConfirmBackBtn.addEventListener("click", checkConfirmBack);
+    el.checkConfirmSaveBtn.addEventListener("click", submitInventoryCheck);
     el.checkCancelBtn.addEventListener("click", closeModal);
     el.recipientsCancelBtn.addEventListener("click", closeModal);
     el.recipientsSaveBtn.addEventListener("click", saveRecipients);
@@ -2173,7 +2242,8 @@ function effectivePermissions() {
       "reportTitle", "reportSubtitle", "reportFlags", "reportText", "reportCopyBtn",
       "reportCloseBtn", "offlineBanner",
       "checkModal", "checkProduct", "checkUpc", "checkStockInfo",
-      "checkStepLocation", "checkStepTotal", "checkStepLots",
+      "checkStepLocation", "checkStepTotal", "checkStepLots", "checkStepConfirm",
+      "checkConfirmSummary", "checkConfirmBackBtn", "checkConfirmSaveBtn",
       "checkShelfBtn", "checkBackBtn", "checkTotalLabel", "checkTotalInput",
       "checkTotalBackBtn", "checkTotalNextBtn", "checkLotsHeading",
       "checkProgress", "checkDate", "checkQty", "checkRemoveBtn", "checkAddBtn",
