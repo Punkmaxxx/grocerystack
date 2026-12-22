@@ -57,27 +57,75 @@
     "web/public/vendor/zxing_reader.wasm"
   ],
   "redactions": [
-    ["punkmaxx@gmail\\.com", "store@example.com"],
-    ["spoiled-rotten\\.date", "store.example.invalid"],
-    ["spoiled-rotten-date", "store.example.invalid"],
-    ["spoiled-rotten-shell-", "spoilage-tracker-shell-"],
-    ["<title>Spoiled Rotten — Spoilage Tracker &amp; Barcode Inventory</title>", "<title>Spoilage Tracker &amp; Barcode Inventory</title>"],
-    ["<title>Spoiled Rotten", "<title>Spoilage Tracker"],
-    ["spoiled-rotten", "spoilage-tracker"],
-    ["Spoiled Rotten", "Spoilage Tracker"],
-    ["SpoiledRotten", "SpoilageTracker"],
-    ["Punkmaxxx", "YOUR-ORG"],
-    ["punkmaxx", "your-org"],
-    ["Cheese Kraut", "Produce"],
-    ["cheese-kraut", "produce"],
-    ["\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", "REDACTED-DEPLOYMENT-ID"],
-    ["No license file[^.]*\\.\\s+All rights reserved by the\\s+author unless a\\s+license\\s+is added\\.", "Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file."]
+    [
+      "punkmaxx@gmail\\.com",
+      "store@example.com"
+    ],
+    [
+      "spoiled-rotten\\.date",
+      "store.example.invalid"
+    ],
+    [
+      "spoiled-rotten-date",
+      "store.example.invalid"
+    ],
+    [
+      "spoiled-rotten-shell-",
+      "spoilage-tracker-shell-"
+    ],
+    [
+      "<title>Spoiled Rotten — Spoilage Tracker &amp; Barcode Inventory</title>",
+      "<title>Spoilage Tracker &amp; Barcode Inventory</title>"
+    ],
+    [
+      "<title>Spoiled Rotten",
+      "<title>Spoilage Tracker"
+    ],
+    [
+      "spoiled-rotten",
+      "spoilage-tracker"
+    ],
+    [
+      "Spoiled Rotten",
+      "Spoilage Tracker"
+    ],
+    [
+      "SpoiledRotten",
+      "SpoilageTracker"
+    ],
+    [
+      "Punkmaxxx",
+      "YOUR-ORG"
+    ],
+    [
+      "punkmaxx",
+      "your-org"
+    ],
+    [
+      "Cheese Kraut",
+      "Produce"
+    ],
+    [
+      "cheese-kraut",
+      "produce"
+    ],
+    [
+      "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b",
+      "REDACTED-DEPLOYMENT-ID"
+    ],
+    [
+      "No license file[^.]*\\.\\s+All rights reserved by the\\s+author unless a\\s+license\\s+is added\\.",
+      "Licensed under the GNU Affero General Public License (AGPL) v3.0 or later — see the root LICENSE file."
+    ]
   ],
   "file_overrides": {
     "web/wrangler.toml": "templates/wrangler.toml"
   },
   "inject_files": [
-    {"src": "LICENSE", "dest": "LICENSE"}
+    {
+      "src": "LICENSE",
+      "dest": "LICENSE"
+    }
   ],
   "audit": {
     "forbidden_text": [
@@ -88,7 +136,14 @@
       "cheese[ -]kraut",
       "\\bzoat\\b",
       "/home/zoat",
-      "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b"
+      "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b",
+      "812813025510",
+      "Fruity Punch",
+      "4,191",
+      "18,511",
+      "109 cloud products",
+      "approved by (?:\\*\\*)?Zack",
+      "Production inventory state"
     ],
     "forbidden_names": [
       "HANDOFF.md",

@@ -178,7 +178,7 @@ is `../barcode-inventory/databases` (or `$BARCODE_DB_DIR` / `--app-db`).
   (`Taxable` `Y1`/`Y2`/`Y3`, `Random Wt` `UNFI`, blank shelf tags); missing
   category codes are created as categories (descriptions are not part of the
   item export, so they start blank). Re-importing updates existing codes, no
-  duplicates. A real export of 18,511 items imports in about **5 s**.
+  duplicates. Large item exports import in about **5 s**.
 - Item import is a single transaction with cached next-internal-number, so a
   5,000-row item file imports in about **0.6 s** (was quadratic before). A
   4,000-row regression test asserts completion under 10 s and sequential
