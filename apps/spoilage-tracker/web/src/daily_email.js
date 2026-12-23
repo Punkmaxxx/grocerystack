@@ -5,10 +5,11 @@
 // large quantities expiring in 3-4 days.
 //
 // Endpoints:
-//   GET/POST /api/run-daily-email   Bearer CRON_SECRET, ?dry=1, ?days=N
-//   GET      /api/report/recipients Admin: stored running list + fallback
-//   PUT/POST /api/report/recipients Admin: replace running recipient list
-//   POST     /api/report/send-email Admin: send the week report now (Brevo)
+//   GET/POST /api/run-daily-email   Bearer CRON_SECRET, ?dry=1, ?force=1, ?days=N
+//   GET      /api/report/recipients Admin: stored running list + fallback + schedule
+//   PUT/POST /api/report/recipients Admin: replace running recipient list + schedule
+//   POST     /api/report/send-email Admin: send the week report now to every recipient (Brevo)
+//   POST     /api/report/mark-sent  Admin: record a send from the desktop SMTP path for scheduling
 //
 // Env/secrets:
 //   BREVO_API_KEY             Brevo v3 API key (xkeysib-...); required to send
@@ -36,6 +37,218 @@ const ROW_COLORS = {
   2: ["#fef9c3", "#854d0e"], // in 2 days — yellow
 };
 const DEFAULT_ROW = ["#ffffff", "#1d1d1f"];
+const DEFAULT_SEND_TIME = "07:00";
+const DEFAULT_FREQUENCY = "daily";
+export const REPORT_FREQUENCY_OPTIONS = [
+  { value: "twice_daily", label: "2x a day" },
+  { value: "daily", label: "1x a day" },
+  { value: "every_3_days", label: "1x 3 days" },
+  { value: "weekly", label: "1x week" },
+];
+const FREQUENCY_ALIASES = {
+  twice_daily: "twice_daily", "2x_a_day": "twice_daily", "2x_daily": "twice_daily",
+  twice: "twice_daily", "2x": "twice_daily",
+  daily: "daily", "1x_a_day": "daily", "1x_daily": "daily", "1x": "daily",
+  every_3_days: "every_3_days", "1x_3_days": "every_3_days",
+  "3_days": "every_3_days", every3days: "every_3_days",
+  every_three_days: "every_3_days",
+  weekly: "weekly", week: "weekly", "1x_week": "weekly",
+  "1x_weekly": "weekly", "1x_a_week": "weekly",
+};
+
+export function normalizeSendTime(value) {
+  const s = String(value ?? "").trim();
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (!m) throw new Error("Send time must be HH:MM (24-hour), e.g. 07:00.");
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (!(hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59)) {
+    throw new Error("Send time must be HH:MM (24-hour), e.g. 07:00.");
+  }
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+export function normalizeFrequency(value) {
+  const key = String(value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const out = FREQUENCY_ALIASES[key];
+  if (!out) {
+    throw new Error("Frequency must be twice_daily, daily, every_3_days or weekly.");
+  }
+  return out;
+}
+
+export function frequencyLabel(value) {
+  try {
+    const key = normalizeFrequency(value);
+    const found = REPORT_FREQUENCY_OPTIONS.find((o) => o.value === key);
+    return found ? found.label : key;
+  } catch (_) {
+    return String(value || "");
+  }
+}
+
+function toDate(value) {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  if (value == null || value === "") return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function dateKeyMs(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ""));
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function shiftDateKey(dateKey, days) {
+  const ms = dateKeyMs(dateKey);
+  if (!Number.isFinite(ms)) return dateKey;
+  return new Date(ms + days * 86400000).toISOString().slice(0, 10);
+}
+
+function minutesToHHMM(totalMinutes) {
+  const m = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+}
+
+export function localParts(value, tz = "UTC") {
+  const d = toDate(value);
+  if (!d) return null;
+  const zone = String(tz || "UTC").trim() || "UTC";
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(d);
+  } catch (_) {
+    parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(d);
+  }
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  const dateKey = `${map.year}-${map.month}-${map.day}`;
+  const hour = Number(map.hour) % 24;
+  const minute = Number(map.minute) % 60;
+  return {
+    dateKey,
+    dateMs: dateKeyMs(dateKey),
+    hour, minute,
+    minutes: hour * 60 + minute,
+    stamp: `${dateKey}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+  };
+}
+
+function latestTwiceDailySlot(nowParts, targetMinutes) {
+  const slotMinutes = [targetMinutes, (targetMinutes + 720) % 1440].sort((a, b) => a - b);
+  let chosen = null;
+  for (const m of slotMinutes) if (m <= nowParts.minutes) chosen = m;
+  if (chosen == null) {
+    return {
+      dateKey: shiftDateKey(nowParts.dateKey, -1),
+      minutes: slotMinutes[slotMinutes.length - 1],
+      today: false,
+    };
+  }
+  return { dateKey: nowParts.dateKey, minutes: chosen, today: true };
+}
+
+/** True when the saved schedule is due at `now` for the store timezone. */
+export function scheduleDue(now, sendTime, frequency, lastSentAt, tz = "UTC") {
+  const time = normalizeSendTime(sendTime);
+  const freq = normalizeFrequency(frequency);
+  const [hour, minute] = time.split(":").map(Number);
+  const target = hour * 60 + minute;
+  const nowParts = localParts(now, tz);
+  if (!nowParts) return false;
+  const lastParts = lastSentAt ? localParts(lastSentAt, tz) : null;
+  if (freq === "twice_daily") {
+    const slot = latestTwiceDailySlot(nowParts, target);
+    if (!lastParts) return slot.today;
+    const slotStamp = `${slot.dateKey}T${minutesToHHMM(slot.minutes)}`;
+    return lastParts.stamp < slotStamp;
+  }
+  if (nowParts.minutes < target) return false;
+  if (!lastParts) return true;
+  const days = Math.floor((nowParts.dateMs - lastParts.dateMs) / 86400000);
+  if (freq === "daily") return days >= 1;
+  if (freq === "every_3_days") return days >= 3;
+  if (freq === "weekly") return days >= 7;
+  return false;
+}
+
+export function schedulePayload(settings, env = {}) {
+  const st = settings || {};
+  return {
+    send_time: st.send_time || DEFAULT_SEND_TIME,
+    frequency: st.frequency || DEFAULT_FREQUENCY,
+    frequency_label: frequencyLabel(st.frequency || DEFAULT_FREQUENCY),
+    timezone: String(env.STORE_TZ || "UTC"),
+    last_sent_at: String(st.last_sent_at || ""),
+    last_sent_date: String(st.last_sent_date || ""),
+    updated_at: String(st.updated_at || ""),
+    updated_by: String(st.updated_by || ""),
+  };
+}
+
+export async function readReportSettings(env) {
+  const defaults = {
+    send_time: DEFAULT_SEND_TIME, frequency: DEFAULT_FREQUENCY,
+    last_sent_at: "", last_sent_date: "", updated_at: "", updated_by: "",
+  };
+  try {
+    const row = await env.DB.prepare(
+      `SELECT send_time, frequency, last_sent_at, last_sent_date, updated_at, updated_by
+         FROM report_settings WHERE id = 1`
+    ).first();
+    if (!row) return defaults;
+    let sendTime = DEFAULT_SEND_TIME;
+    let frequency = DEFAULT_FREQUENCY;
+    try { sendTime = normalizeSendTime(row.send_time); } catch (_) {}
+    try { frequency = normalizeFrequency(row.frequency); } catch (_) {}
+    return {
+      send_time: sendTime, frequency,
+      last_sent_at: String(row.last_sent_at || ""),
+      last_sent_date: String(row.last_sent_date || ""),
+      updated_at: String(row.updated_at || ""),
+      updated_by: String(row.updated_by || ""),
+    };
+  } catch (_) {
+    return defaults;
+  }
+}
+
+export async function writeReportSettings(env, schedule, auth = null) {
+  const sendTime = normalizeSendTime(schedule && schedule.send_time);
+  const frequency = normalizeFrequency(schedule && schedule.frequency);
+  const now = nowIso();
+  const actor = actorLabel(auth);
+  await env.DB.prepare(
+    `INSERT INTO report_settings (id, send_time, frequency, updated_at, updated_by)
+     VALUES (1, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET send_time = excluded.send_time,
+       frequency = excluded.frequency, updated_at = excluded.updated_at,
+       updated_by = excluded.updated_by`
+  ).bind(sendTime, frequency, now, actor).run();
+  return readReportSettings(env);
+}
+
+export async function recordReportSent(env, whenIso = nowIso(), tz = env.STORE_TZ) {
+  const sentAt = toDate(whenIso) ? toDate(whenIso).toISOString() : nowIso();
+  const local = localParts(sentAt, tz);
+  const sentDate = local ? local.dateKey : "";
+  try {
+    await env.DB.prepare(
+      `INSERT INTO report_settings (id, send_time, frequency, last_sent_at, last_sent_date)
+       VALUES (1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET last_sent_at = excluded.last_sent_at,
+         last_sent_date = excluded.last_sent_date`
+    ).bind(DEFAULT_SEND_TIME, DEFAULT_FREQUENCY, sentAt, sentDate).run();
+  } catch (_) { /* report_settings may be absent on older local DBs */ }
+  return { last_sent_at: sentAt, last_sent_date: sentDate };
+}
 
 function escHtml(value) {
   return String(value ?? "")
@@ -310,9 +523,11 @@ export async function handleReportRecipients(request, env, auth, url) {
     const stored = await readStoredRecipients(env);
     const fallback = parseRecipients(env.DAILY_EMAIL_TO);
     const effective = stored.length ? stored : fallback;
+    const settings = await readReportSettings(env);
     return json({
       ok: true, recipients: stored, fallback, effective,
       source: stored.length ? "list" : "env",
+      schedule: schedulePayload(settings, env),
     });
   }
   if (method !== "PUT" && method !== "POST") {
@@ -349,6 +564,19 @@ export async function handleReportRecipients(request, env, auth, url) {
   if (list.length > MAX_RECIPIENTS) {
     return apiError("bad_input", `Too many recipients (max ${MAX_RECIPIENTS}).`, 400);
   }
+  const current = await readReportSettings(env);
+  const schedInput = (body.schedule && typeof body.schedule === "object" && !Array.isArray(body.schedule))
+    ? body.schedule : body;
+  let sendTime = current.send_time;
+  let frequency = current.frequency;
+  if (schedInput.send_time !== undefined) {
+    try { sendTime = normalizeSendTime(schedInput.send_time); }
+    catch (err) { return apiError("bad_input", err.message, 400); }
+  }
+  if (schedInput.frequency !== undefined) {
+    try { frequency = normalizeFrequency(schedInput.frequency); }
+    catch (err) { return apiError("bad_input", err.message, 400); }
+  }
   const now = nowIso();
   const actor = actorLabel(auth);
   const stmts = [env.DB.prepare("DELETE FROM report_recipients")];
@@ -360,19 +588,21 @@ export async function handleReportRecipients(request, env, auth, url) {
     );
   }
   await env.DB.batch(stmts);
+  const settings = await writeReportSettings(env, { send_time: sendTime, frequency }, auth);
   await logActivity(env, auth, "update-report-recipients", {
     target: "report",
-    detail: `saved report recipient list (${list.length} address${list.length === 1 ? "" : "es"})`,
+    detail: `saved report recipient list (${list.length} address${list.length === 1 ? "" : "es"}), schedule ${settings.send_time} ${frequencyLabel(settings.frequency)}`,
   });
   const fallback = parseRecipients(env.DAILY_EMAIL_TO);
   const effective = list.length ? list : fallback;
   return json({
     ok: true, recipients: list, fallback, effective,
     source: list.length ? "list" : "env",
+    schedule: schedulePayload(settings, env),
   });
 }
 
-export async function handleSendReportEmail(request, env, auth, url) {
+export async function handleSendReportEmail(request, env, auth, url, now = null) {
   if (!canSendReportEmail(auth)) {
     return apiError("forbidden", "Admin permission is required to send the report email.", 403);
   }
@@ -398,16 +628,21 @@ export async function handleSendReportEmail(request, env, auth, url) {
       "No report recipients are configured — add addresses to the admin recipient list or set DAILY_EMAIL_TO.", 503);
   }
   if (url.searchParams.get("dry") === "1") {
+    const settings = await readReportSettings(env);
     return json({
       ok: true, dry: true, sent: false, today, days, count: entries.length,
       subject: message.subject, text: message.text, html: message.html,
       recipients: rinfo.recipients, recipients_source: rinfo.source,
       red_flags: message.red_flags,
+      schedule: schedulePayload(settings, env),
     });
   }
   const sender = parseSender(env.DAILY_EMAIL_FROM || DEFAULT_FROM);
   const sent = await sendWithBrevo(env, message, sender, rinfo.recipients);
   if (!sent.ok) return apiError("email_failed", sent.detail, sent.status);
+  const nowDate = toDate(now) || new Date();
+  await recordReportSent(env, nowDate.toISOString(), env.STORE_TZ);
+  const settings = await readReportSettings(env);
   await logActivity(env, auth, "send-report-email", {
     target: "report",
     detail: `sent week report to ${rinfo.recipients.length} recipient(s): ${message.subject}`,
@@ -417,29 +652,42 @@ export async function handleSendReportEmail(request, env, auth, url) {
     subject: message.subject, sent_to: rinfo.recipients.length,
     recipients: rinfo.recipients, recipients_source: rinfo.source,
     red_flags: message.red_flags, messageId: sent.messageId || "",
+    schedule: schedulePayload(settings, env),
   });
 }
 
-export async function handleRunDailyEmail(request, env, url) {
-  if (!env.CRON_SECRET) {
-    return apiError("server_not_configured", "CRON_SECRET is not set on the Worker.", 503);
+export async function handleMarkReportSent(request, env, auth, url, now = null) {
+  if (!canSendReportEmail(auth)) {
+    return apiError("forbidden", "Admin permission is required to send the report email.", 403);
   }
-  const supplied = request.headers.get("Authorization") || "";
-  if (!timingSafeEqual(supplied, `Bearer ${env.CRON_SECRET}`)) {
-    return apiError("unauthorized", "Unauthorized.", 401);
-  }
+  const nowDate = toDate(now) || new Date();
+  await recordReportSent(env, nowDate.toISOString(), env.STORE_TZ);
+  const settings = await readReportSettings(env);
+  await logActivity(env, auth, "mark-report-sent", {
+    target: "report",
+    detail: "recorded a desktop/CLI report email send for the shared schedule",
+  });
+  return json({ ok: true, schedule: schedulePayload(settings, env) });
+}
 
-  const today = todayInTZ(env.STORE_TZ);
-  const days = resolveReportDays(env, url.searchParams.get("days"));
-  const entries = await queryReport(env, today, days);
-  const message = renderDailyReport(env, entries, today, days);
+async function runDailyEmail(env, { dry = false, force = false, daysRaw = null, now = null } = {}) {
+  const nowDate = toDate(now) || new Date();
+  const localNow = localParts(nowDate, env.STORE_TZ);
+  const today = localNow ? localNow.dateKey : todayInTZ(env.STORE_TZ);
+  const days = resolveReportDays(env, daysRaw);
+  const settings = await readReportSettings(env);
+  const due = scheduleDue(nowDate, settings.send_time, settings.frequency, settings.last_sent_at, env.STORE_TZ);
+  const scheduleInfo = { ...schedulePayload(settings, env), due };
   const rinfo = await resolveReportRecipients(env);
 
-  if (url.searchParams.get("dry") === "1") {
+  if (dry) {
+    const entries = await queryReport(env, today, days);
+    const message = renderDailyReport(env, entries, today, days);
     return json({
       ok: true, dry: true, sent: false, today, days, count: entries.length,
       subject: message.subject, text: message.text, html: message.html,
-      red_flags: message.red_flags,
+      recipients: rinfo.recipients, recipients_source: rinfo.source,
+      red_flags: message.red_flags, schedule: scheduleInfo,
       config: {
         brevo_key_configured: !!env.BREVO_API_KEY,
         from: String(env.DAILY_EMAIL_FROM || DEFAULT_FROM),
@@ -447,10 +695,17 @@ export async function handleRunDailyEmail(request, env, url) {
         recipients_source: rinfo.source,
         report_days: days,
         red_flag_units: message.red_flag_units,
+        schedule: scheduleInfo,
       },
     });
   }
 
+  if (!force && !due) {
+    return json({
+      ok: true, dry: false, sent: false, skipped: "not_due",
+      today, days, schedule: scheduleInfo,
+    });
+  }
   if (!env.BREVO_API_KEY) {
     return apiError("server_not_configured",
       "BREVO_API_KEY is not set on the Worker; cannot send the D1 daily email yet.", 503);
@@ -459,12 +714,50 @@ export async function handleRunDailyEmail(request, env, url) {
     return apiError("server_not_configured",
       "No report recipients are configured (admin list is empty and DAILY_EMAIL_TO is not set).", 503);
   }
+  const entries = await queryReport(env, today, days);
+  const message = renderDailyReport(env, entries, today, days);
   const sender = parseSender(env.DAILY_EMAIL_FROM || DEFAULT_FROM);
   const sent = await sendWithBrevo(env, message, sender, rinfo.recipients);
   if (!sent.ok) return apiError("email_failed", sent.detail, sent.status);
+  await recordReportSent(env, nowDate.toISOString(), env.STORE_TZ);
+  const updated = await readReportSettings(env);
+  const schedulerAuth = {
+    username: "daily-email-scheduler", display_name: "Daily email scheduler",
+    role: "system", device: "worker",
+  };
+  await logActivity(env, schedulerAuth, "send-report-email", {
+    target: "report",
+    detail: `daily scheduled report sent to ${rinfo.recipients.length} recipient(s): ${message.subject}`,
+  });
   return json({
     ok: true, dry: false, sent: true, today, days, count: entries.length,
     subject: message.subject, sent_to: rinfo.recipients.length,
-    recipients_source: rinfo.source, messageId: sent.messageId || "",
+    recipients: rinfo.recipients, recipients_source: rinfo.source,
+    messageId: sent.messageId || "", schedule: schedulePayload(updated, env),
   });
+}
+
+export async function handleRunDailyEmail(request, env, url, now = null) {
+  if (!env.CRON_SECRET) {
+    return apiError("server_not_configured", "CRON_SECRET is not set on the Worker.", 503);
+  }
+  const supplied = request.headers.get("Authorization") || "";
+  if (!timingSafeEqual(supplied, `Bearer ${env.CRON_SECRET}`)) {
+    return apiError("unauthorized", "Unauthorized.", 401);
+  }
+  return runDailyEmail(env, {
+    dry: url.searchParams.get("dry") === "1",
+    force: url.searchParams.get("force") === "1",
+    daysRaw: url.searchParams.get("days"),
+    now,
+  });
+}
+
+export async function runScheduledDailyEmail(env, now = null) {
+  try {
+    const res = await runDailyEmail(env, { dry: false, force: false, now });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, sent: false, error: "daily_email_failed", message: String(err && err.message ? err.message : err) };
+  }
 }

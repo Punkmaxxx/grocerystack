@@ -12,6 +12,8 @@ import {
 import {
   buildReportText, buildReportHtml, buildReportSubject, parseRecipients,
   isValidRecipient, resolveReportDays, renderDailyReport,
+  normalizeSendTime, normalizeFrequency, frequencyLabel, scheduleDue,
+  REPORT_FREQUENCY_OPTIONS,
 } from "../src/daily_email.js";
 
 const TODAY = "2026-12-16";
@@ -171,4 +173,58 @@ test("recipient parsing, validation and report days", () => {
   assert.equal(resolveReportDays({ REPORT_DAYS: "6" }, "3"), 3);
   assert.equal(resolveReportDays({ REPORT_DAYS: "6" }, "999"), 30);
   assert.equal(resolveReportDays({ REPORT_DAYS: "6" }, "not-a-number"), 6);
+});
+
+test("report schedule validation: send times and frequency labels", () => {
+  assert.equal(normalizeSendTime("7:05"), "07:05");
+  assert.equal(normalizeSendTime("23:59"), "23:59");
+  assert.throws(() => normalizeSendTime("24:00"), /HH:MM/);
+  assert.throws(() => normalizeSendTime("noon"), /HH:MM/);
+  assert.deepEqual(
+    REPORT_FREQUENCY_OPTIONS.map((o) => o.label),
+    ["2x a day", "1x a day", "1x 3 days", "1x week"],
+  );
+  assert.equal(normalizeFrequency("2x a day"), "twice_daily");
+  assert.equal(normalizeFrequency("1x a day"), "daily");
+  assert.equal(normalizeFrequency("1x 3 days"), "every_3_days");
+  assert.equal(normalizeFrequency("1x week"), "weekly");
+  assert.equal(frequencyLabel("every_3_days"), "1x 3 days");
+  assert.throws(() => normalizeFrequency("hourly"), /Frequency/);
+});
+
+test("scheduleDue handles 1x/day, 1x/3 days and 1x/week in store time", () => {
+  const tz = "UTC";
+  assert.equal(scheduleDue("2026-12-16T06:59:00Z", "07:00", "daily", "", tz), false);
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "daily", "", tz), true);
+  assert.equal(scheduleDue("2026-12-16T19:00:00Z", "07:00", "daily", "2026-12-16T07:00:10Z", tz), false);
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "daily", "2026-12-15T23:59:00Z", tz), true);
+
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "every_3_days", "2026-12-14T08:00:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "every_3_days", "2026-12-13T08:00:00Z", tz), true);
+  assert.equal(scheduleDue("2026-12-16T06:00:00Z", "07:00", "every_3_days", "", tz), false);
+
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "weekly", "2026-12-10T08:00:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "weekly", "2026-12-09T08:00:00Z", tz), true);
+
+  // America/New_York in December is UTC-5: 12:00Z is 07:00 local.
+  assert.equal(scheduleDue("2026-12-16T11:59:00Z", "07:00", "daily", "", "America/New_York"), false);
+  assert.equal(scheduleDue("2026-12-16T12:00:00Z", "07:00", "daily", "", "America/New_York"), true);
+});
+
+test("scheduleDue twice_daily sends two slots at chosen time and +12h", () => {
+  const tz = "UTC";
+  assert.equal(scheduleDue("2026-12-16T06:59:00Z", "07:00", "twice_daily", "", tz), false);
+  assert.equal(scheduleDue("2026-12-16T07:00:00Z", "07:00", "twice_daily", "", tz), true);
+  assert.equal(scheduleDue("2026-12-16T18:59:00Z", "07:00", "twice_daily", "2026-12-16T07:01:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-16T19:00:00Z", "07:00", "twice_daily", "2026-12-16T07:01:00Z", tz), true);
+  assert.equal(scheduleDue("2026-12-16T20:00:00Z", "07:00", "twice_daily", "2026-12-16T07:01:00Z", tz), true);
+  assert.equal(scheduleDue("2026-12-16T20:00:00Z", "07:00", "twice_daily", "2026-12-16T19:05:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-17T06:59:00Z", "07:00", "twice_daily", "2026-12-16T19:05:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-17T07:00:00Z", "07:00", "twice_daily", "2026-12-16T19:05:00Z", tz), true);
+  // Wrapping across midnight: 20:00 + 12h = 08:00.
+  assert.equal(scheduleDue("2026-12-16T07:59:00Z", "20:00", "twice_daily", "", tz), false);
+  assert.equal(scheduleDue("2026-12-16T08:00:00Z", "20:00", "twice_daily", "", tz), true);
+  assert.equal(scheduleDue("2026-12-16T19:00:00Z", "20:00", "twice_daily", "2026-12-16T08:05:00Z", tz), false);
+  assert.equal(scheduleDue("2026-12-16T20:00:00Z", "20:00", "twice_daily", "2026-12-16T08:05:00Z", tz), true);
+  assert.equal(scheduleDue("2026-12-16T08:00:00Z", "20:00", "twice_daily", "2026-12-16T07:00:00Z", tz), true);
 });

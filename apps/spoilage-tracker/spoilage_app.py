@@ -35,6 +35,7 @@ import json
 import queue
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -49,13 +50,18 @@ from spoilage_db import (APP_NAME, EXPORT_FIELDS, NOTE_MAX_LEN, REPORT_DAYS,
                          normalize_code, normalize_location, normalize_note,
                          parse_date_input, parse_quantity,
                          red_flag_items)
-from spoilage_mail import (DEFAULT_MAIL_CONFIG, daily_email_due,
-                           load_mail_config, save_mail_recipients,
-                           send_report_email)
+from spoilage_mail import (DEFAULT_MAIL_CONFIG, DEFAULT_DAILY_TIME,
+                           DEFAULT_FREQUENCY, REPORT_FREQUENCY_OPTIONS,
+                           daily_email_due, frequency_label, load_mail_config,
+                           normalize_frequency, parse_daily_time,
+                           save_mail_recipients, save_mail_settings,
+                           schedule_due, send_report_email)
 import workflow_client
 import workflow_ui
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
-                         load_sync_config, resolve_cloud, sync_now)
+                         fetch_report_settings_cloud, load_sync_config,
+                         mark_report_sent_cloud, resolve_cloud,
+                         save_report_settings_cloud, sync_now)
 from inventory_parity import sync_catalog_stock
 
 
@@ -1193,15 +1199,17 @@ class InventoryCheckDialog(tk.Toplevel):
 # ── Desktop email recipients dialog (running spoilage-mail.json list) ──
 
 class RecipientsDialog(tk.Toplevel):
-    """Edit the desktop SMTP report recipient list (to_addrs)."""
+    """Edit the desktop SMTP report recipient list + schedule."""
 
-    def __init__(self, parent, emails: list[str], on_save):
+    def __init__(self, parent, emails: list[str], on_save,
+                 daily_time: str = DEFAULT_DAILY_TIME,
+                 frequency: str = DEFAULT_FREQUENCY):
         super().__init__(parent)
         self.on_save = on_save
         self.result = None
-        self.title("Report email recipients")
+        self.title("Report email recipients & schedule")
         self.configure(bg=MAC["card"])
-        self.geometry("560x390")
+        self.geometry("620x560")
         self.resizable(False, False)
         self.transient(parent)
         fam = font_family("font")
@@ -1209,29 +1217,55 @@ class RecipientsDialog(tk.Toplevel):
 
         outer = tk.Frame(self, bg=MAC["card"], padx=22, pady=18)
         outer.pack(fill="both", expand=True)
-        tk.Label(outer, text="Report email recipients", font=(fam, 17, "bold"),
-                 fg=MAC["text"], bg=MAC["card"]).pack(anchor="w")
+        tk.Label(outer, text="Report email recipients & schedule",
+                 font=(fam, 17, "bold"), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w")
         tk.Label(outer,
-                 text=("Running list for the daily spoilage report sent from "
-                       "this desktop app (saved in spoilage-mail.json). "
-                       "One address per line or separated by commas. "
-                       "The web app's admin list controls cloud daily emails."),
+                 text=("Running list for the coming-week spoilage report "
+                       "(saved in spoilage-mail.json). Every address on this "
+                       "list receives both scheduled emails and manual Send "
+                       "email messages. One address per line or separated by "
+                       "commas. When cloud sync is connected, this schedule is "
+                       "saved to the cloud Worker so daily emails keep sending "
+                       "even when the desktop app is closed."),
                  font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"],
-                 justify="left", wraplength=500, anchor="w").pack(
+                 justify="left", wraplength=560, anchor="w").pack(
             anchor="w", pady=(4, 10))
-        self.text = tk.Text(outer, height=10, wrap="word", font=(mono, 11),
+        self.text = tk.Text(outer, height=8, wrap="word", font=(mono, 11),
                             bg=MAC["bg"], fg=MAC["text"], relief="flat",
                             padx=10, pady=8)
         self.text.pack(fill="both", expand=True)
         self.text.insert("1.0", "\n".join(emails or []))
+        sched = tk.Frame(outer, bg=MAC["card"])
+        sched.pack(fill="x", pady=(10, 0))
+        left = tk.Frame(sched, bg=MAC["card"])
+        left.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        tk.Label(left, text="Send time (24h, store time)",
+                 font=(fam, 11, "bold"), fg=MAC["text"],
+                 bg=MAC["card"], anchor="w").pack(anchor="w")
+        self.time_var = tk.StringVar(value=daily_time or DEFAULT_DAILY_TIME)
+        self.time_entry = tk.Entry(left, textvariable=self.time_var,
+                                   font=(mono, 12), bg=MAC["bg"], fg=MAC["text"],
+                                   relief="flat", width=10)
+        self.time_entry.pack(anchor="w", pady=(4, 0), ipady=5)
+        right = tk.Frame(sched, bg=MAC["card"])
+        right.pack(side="left", fill="x", expand=True)
+        tk.Label(right, text="Frequency", font=(fam, 11, "bold"),
+                 fg=MAC["text"], bg=MAC["card"], anchor="w").pack(anchor="w")
+        self.freq_var = tk.StringVar(value=frequency_label(frequency))
+        self.freq_box = ttk.Combobox(
+            right, textvariable=self.freq_var, state="readonly",
+            values=[label for _key, label in REPORT_FREQUENCY_OPTIONS],
+            font=(fam, 11))
+        self.freq_box.pack(anchor="w", fill="x", pady=(4, 0))
         self.err_var = tk.StringVar(value="")
         tk.Label(outer, textvariable=self.err_var, font=(fam, 11),
                  fg=MAC["red"], bg=MAC["card"], justify="left",
-                 wraplength=500, anchor="w").pack(anchor="w", pady=(8, 0))
+                 wraplength=560, anchor="w").pack(anchor="w", pady=(8, 0))
         btns = tk.Frame(outer, bg=MAC["card"])
         btns.pack(fill="x", pady=(10, 0))
-        ExpiryDialog._mac_button(btns, "Save recipients", self._submit,
-                                 primary=True).pack(side="right")
+        ExpiryDialog._mac_button(btns, "Save recipients & schedule",
+                                 self._submit, primary=True).pack(side="right")
         ExpiryDialog._mac_button(btns, "Cancel", self.destroy).pack(
             side="right", padx=(0, 8))
         self.bind("<Escape>", lambda e: self.destroy())
@@ -1239,7 +1273,21 @@ class RecipientsDialog(tk.Toplevel):
 
     def _submit(self, event=None):
         raw = self.text.get("1.0", "end").strip()
-        ok, payload = self.on_save(raw)
+        try:
+            hour, minute = parse_daily_time(self.time_var.get())
+        except ValueError as exc:
+            self.err_var.set(str(exc))
+            return "break"
+        labels = {label: key for key, label in REPORT_FREQUENCY_OPTIONS}
+        frequency = labels.get(self.freq_var.get().strip(),
+                               self.freq_var.get().strip())
+        try:
+            frequency = normalize_frequency(frequency)
+        except ValueError as exc:
+            self.err_var.set(str(exc))
+            return "break"
+        send_time = f"{hour:02d}:{minute:02d}"
+        ok, payload = self.on_save(raw, send_time, frequency)
         if not ok:
             self.err_var.set(str(payload))
             return "break"
@@ -2620,26 +2668,74 @@ class SpoilageApp:
         self._center_dialog(dlg)
 
     def _edit_recipients(self) -> None:
-        """Edit the desktop SMTP report recipient list (to_addrs)."""
+        """Edit the desktop SMTP report recipient list + shared cloud schedule."""
         if not self._workflow_perm("canManageRecipients", True):
             return
         try:
             cfg = load_mail_config()
             current = list(cfg.to_addrs)
+            send_time = cfg.daily_time
+            frequency = getattr(cfg, "frequency", DEFAULT_FREQUENCY)
         except Exception:
-            current = []
+            current, send_time, frequency = [], DEFAULT_DAILY_TIME, DEFAULT_FREQUENCY
 
-        def on_save(raw: str):
+        cloud_cfg = None
+        cloud_on = False
+        try:
+            cloud_cfg = load_sync_config()
+            cloud_on = cloud_configured(cloud_cfg)
+        except Exception:
+            cloud_on = False
+        if cloud_on:
             try:
-                emails = save_mail_recipients(raw)
-            except OSError as exc:
+                info = fetch_report_settings_cloud(config=cloud_cfg, timeout=10)
+                if isinstance(info, dict):
+                    effective = info.get("effective") or info.get("recipients") or info.get("fallback") or []
+                    if effective:
+                        current = list(effective)
+                    sch = info.get("schedule") or {}
+                    if sch.get("send_time"):
+                        send_time = str(sch["send_time"])
+                    if sch.get("frequency"):
+                        frequency = str(sch["frequency"])
+            except Exception as exc:
+                self._log(f"Could not load cloud report schedule (using local config): {exc}")
+
+        def on_save(raw: str, new_time: str, new_frequency: str):
+            try:
+                emails = save_mail_settings(
+                    raw, daily_time=new_time, frequency=new_frequency,
+                    daily_auto=True)
+            except (OSError, ValueError) as exc:
                 return False, f"Could not save recipients: {exc}"
+            if cloud_on:
+                try:
+                    res = save_report_settings_cloud(
+                        emails, new_time, new_frequency,
+                        config=cloud_cfg, timeout=10)
+                    if isinstance(res, dict) and res.get("schedule"):
+                        sch = res["schedule"]
+                        self._log("Cloud report schedule saved: "
+                                  f"{frequency_label(sch.get('frequency'))} at "
+                                  f"{sch.get('send_time')} — "
+                                  f"{len(emails)} recipient(s)")
+                    else:
+                        self._log("Cloud report schedule saved: "
+                                  f"{frequency_label(new_frequency)} at "
+                                  f"{new_time} — {len(emails)} recipient(s)")
+                except Exception as exc:
+                    return False, (
+                        "Saved locally, but cloud schedule update failed: "
+                        f"{exc}")
             self._log("Report recipients saved: "
-                      + (", ".join(emails) if emails else "(none)"))
-            return True, emails
+                      + (", ".join(emails) if emails else "(none)")
+                      + f" · {frequency_label(new_frequency)} at {new_time}")
+            return True, {"emails": emails, "send_time": new_time,
+                          "frequency": new_frequency}
 
         self._modal_open = True
-        dlg = RecipientsDialog(self.root, current, on_save)
+        dlg = RecipientsDialog(self.root, current, on_save,
+                               daily_time=send_time, frequency=frequency)
         self._center_dialog(dlg)
         try:
             dlg.grab_set()
@@ -2704,9 +2800,10 @@ class SpoilageApp:
         try:
             mcfg = load_mail_config()
             if mcfg.configured:
-                self._log(f"Daily email: on — {mcfg.daily_time} → "
+                freq = frequency_label(getattr(mcfg, "frequency", "daily"))
+                self._log(f"Daily email: on — {freq} at {mcfg.daily_time} → "
                           f"{', '.join(mcfg.to_addrs)} "
-                          "(button + automatic daily check)")
+                          "(cloud scheduler when connected, else local auto-check + button)")
             else:
                 self._log("Daily email: off — create spoilage-mail.json "
                           "(see spoilage-mail.example.json)")
@@ -2794,10 +2891,36 @@ class SpoilageApp:
                                    days_ahead=REPORT_DAYS)
 
         def work():
+            send_cfg = cfg
+            cloud_cfg = None
+            cloud_on = False
             try:
-                res = send_report_email(cfg, entries, today=today,
+                cloud_cfg = load_sync_config()
+                cloud_on = cloud_configured(cloud_cfg)
+            except Exception:
+                cloud_on = False
+            if cloud_on:
+                try:
+                    info = fetch_report_settings_cloud(config=cloud_cfg, timeout=10)
+                    if isinstance(info, dict):
+                        effective = info.get("effective") or info.get("recipients") or []
+                        if effective:
+                            send_cfg = replace(cfg, to_addrs=list(effective))
+                except Exception as exc:
+                    msg = f"Cloud recipient list unavailable, using local mail config: {exc}"
+                    self._ui(lambda m=msg: self._log(m))
+            try:
+                res = send_report_email(send_cfg, entries, today=today,
                                         days_ahead=REPORT_DAYS)
+                now_local = datetime.now()
                 self.store.set_meta("last_daily_email_date", today.isoformat())
+                self.store.set_meta("last_daily_email_at",
+                                    now_local.isoformat(timespec="seconds"))
+                if cloud_on:
+                    try:
+                        mark_report_sent_cloud(config=cloud_cfg, timeout=8)
+                    except Exception:
+                        pass
                 msg = (f"Email sent ({trigger}): {res['subject']} → "
                        f"{res['sent_to']}")
                 self._ui(lambda: self._log(msg))
@@ -2819,15 +2942,26 @@ class SpoilageApp:
         if self._email_busy:
             return
         try:
+            cloud_cfg = load_sync_config()
+            if cloud_configured(cloud_cfg):
+                # The Worker cron scheduler owns daily emails when cloud sync
+                # is connected, so the desktop app never sends duplicates.
+                return
+        except Exception:
+            pass
+        try:
             cfg = load_mail_config()
         except Exception:
             return
         if not cfg.configured or not getattr(cfg, "daily_auto", True):
             return
         now = datetime.now()
-        last = self.store.get_meta("last_daily_email_date", "") or ""
+        last = (self.store.get_meta("last_daily_email_at", "") or
+                self.store.get_meta("last_daily_email_date", "") or "")
         try:
-            due = daily_email_due(now, cfg.daily_time, last)
+            due = schedule_due(now, cfg.daily_time,
+                               getattr(cfg, "frequency", DEFAULT_FREQUENCY),
+                               last)
         except ValueError:
             return
         if due:
@@ -2835,7 +2969,8 @@ class SpoilageApp:
             # unaffected): don't hammer the server every tick.
             if time.monotonic() - self._last_email_attempt < 300.0:
                 return
-            self._log(f"Scheduled daily email due ({cfg.daily_time}) — "
+            freq = frequency_label(getattr(cfg, "frequency", "daily"))
+            self._log(f"Scheduled email due ({freq} at {cfg.daily_time}) — "
                       "sending report…")
             self._start_email_worker(trigger="scheduled")
 

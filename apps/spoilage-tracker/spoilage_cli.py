@@ -36,8 +36,8 @@ from spoilage_db import (EXPORT_FIELDS, REPORT_DAYS, ReferenceCatalog,
                          expiring_entries, export_rows, filter_entries,
                          group_entries, is_valid_gtin, normalize_code,
                          parse_date_input, parse_quantity)
-from spoilage_mail import (daily_email_due, load_mail_config,
-                           send_report_email)
+from spoilage_mail import (daily_email_due, frequency_label,
+                           load_mail_config, schedule_due, send_report_email)
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
                            load_sync_config, sync_now)
 
@@ -119,6 +119,7 @@ def _send_email_now(store, catalog, config_path=None) -> int:
         print(f"Email failed: {exc}")
         return 1
     store.set_meta("last_daily_email_date", today.isoformat())
+    store.set_meta("last_daily_email_at", datetime.now().isoformat(timespec="seconds"))
     print(f"Email sent: {res['subject']} → {res['sent_to']}")
     return 0
 
@@ -167,22 +168,23 @@ def daily_daemon(store, catalog) -> int:
     if problems:
         print("Email not configured: " + "; ".join(problems))
         return 1
-    print(f"Daily email daemon — sends at {cfg.daily_time} to "
-          f"{', '.join(cfg.to_addrs)}. Ctrl+C to stop.")
+    print(f"Daily email daemon — {frequency_label(cfg.frequency)} at "
+          f"{cfg.daily_time} to {', '.join(cfg.to_addrs)}. Ctrl+C to stop.")
     try:
         while True:
             cfg = load_mail_config()
             now = datetime.now()
-            last = store.get_meta("last_daily_email_date", "") or ""
+            last = (store.get_meta("last_daily_email_at", "") or
+                    store.get_meta("last_daily_email_date", "") or "")
             try:
-                due = cfg.configured and daily_email_due(
-                    now, cfg.daily_time, last)
+                due = cfg.configured and schedule_due(
+                    now, cfg.daily_time, cfg.frequency, last)
             except ValueError:
                 due = False
             if due:
                 rc = _send_email_now(store, catalog)
                 if rc == 0:
-                    print(f"[{now:%Y-%m-%d %H:%M}] daily email sent.")
+                    print(f"[{now:%Y-%m-%d %H:%M}] report email sent.")
             time.sleep(20)
     except KeyboardInterrupt:
         print("\nDaemon stopped.")

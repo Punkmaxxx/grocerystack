@@ -331,14 +331,31 @@
   <!-- Admin report recipients modal -->
   <div id="recipientsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recipientsTitle">
     <div class="modal-card card recipients-card">
-      <h2 id="recipientsTitle">Report email recipients</h2>
-      <p class="hint">Running list for the daily coming-week spoilage report sent from the cloud app. One address per line or comma-separated. Only admins can edit. When the saved list is empty, the Worker uses the configured fallback recipients.</p>
+      <h2 id="recipientsTitle">Report email recipients &amp; schedule</h2>
+      <p class="hint">Running list for the coming-week spoilage report sent from the cloud app. Every address on the list receives both scheduled emails and manual <strong>Send email</strong> messages. One address per line or comma-separated. Only admins can edit. When the saved list is empty, the Worker uses the configured fallback recipients.</p>
       <p id="recipientsSource" class="hint"></p>
-      <textarea id="recipientsList" rows="9" spellcheck="false" placeholder="name@example.com"></textarea>
+      <label class="recipients-label" for="recipientsList">Recipients</label>
+      <textarea id="recipientsList" rows="8" spellcheck="false" placeholder="name@example.com"></textarea>
+      <div class="schedule-row">
+        <div class="schedule-field">
+          <label for="reportTimeInput">Send time (24h, store time)</label>
+          <input id="reportTimeInput" type="time" step="60" value="07:00">
+        </div>
+        <div class="schedule-field">
+          <label for="reportFrequencySelect">Frequency</label>
+          <select id="reportFrequencySelect">
+            <option value="twice_daily">2x a day</option>
+            <option value="daily">1x a day</option>
+            <option value="every_3_days">1x 3 days</option>
+            <option value="weekly">1x week</option>
+          </select>
+        </div>
+      </div>
+      <p id="reportScheduleInfo" class="hint"></p>
       <div id="recipientsError" class="error" role="alert"></div>
       <div class="modal-buttons">
         <button id="recipientsCancelBtn" class="btn" type="button">Cancel</button>
-        <button id="recipientsSaveBtn" class="btn primary" type="button">Save list</button>
+        <button id="recipientsSaveBtn" class="btn primary" type="button">Save recipients &amp; schedule</button>
       </div>
     </div>
   </div>

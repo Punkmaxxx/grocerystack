@@ -39,6 +39,41 @@ from spoilage_db import (BASE_DIR, REPORT_DAYS, daily_report_text,
 
 DEFAULT_MAIL_CONFIG = BASE_DIR / "spoilage-mail.json"
 DEFAULT_DAILY_TIME = "07:00"
+DEFAULT_FREQUENCY = "daily"
+REPORT_FREQUENCY_OPTIONS = (
+    ("twice_daily", "2x a day"),
+    ("daily", "1x a day"),
+    ("every_3_days", "1x 3 days"),
+    ("weekly", "1x week"),
+)
+_FREQUENCY_ALIASES = {
+    "twice_daily": "twice_daily", "2x_a_day": "twice_daily",
+    "2x_daily": "twice_daily", "twice": "twice_daily", "2x": "twice_daily",
+    "daily": "daily", "1x_a_day": "daily", "1x_daily": "daily", "1x": "daily",
+    "every_3_days": "every_3_days", "1x_3_days": "every_3_days",
+    "3_days": "every_3_days", "every3days": "every_3_days",
+    "every_three_days": "every_3_days",
+    "weekly": "weekly", "week": "weekly", "1x_week": "weekly",
+    "1x_weekly": "weekly", "1x_a_week": "weekly",
+}
+
+
+def normalize_frequency(value) -> str:
+    """Validate the report email frequency value."""
+    key = re.sub(r"[\s-]+", "_", str(value or "").strip().lower())
+    out = _FREQUENCY_ALIASES.get(key)
+    if not out:
+        raise ValueError(
+            "frequency must be twice_daily, daily, every_3_days or weekly.")
+    return out
+
+
+def frequency_label(value) -> str:
+    try:
+        key = normalize_frequency(value)
+    except ValueError:
+        return str(value or "")
+    return dict(REPORT_FREQUENCY_OPTIONS).get(key, key)
 
 
 def _truthy(value) -> bool:
@@ -80,7 +115,8 @@ class MailConfig:
     from_addr: str = ""
     to_addrs: list[str] = field(default_factory=list)
     daily_time: str = DEFAULT_DAILY_TIME
-    daily_auto: bool = True          # GUI auto-send once a day at daily_time
+    daily_auto: bool = True          # GUI auto-send on the saved schedule
+    frequency: str = DEFAULT_FREQUENCY
     subject_prefix: str = "Spoilage report"
 
     @property
@@ -106,6 +142,10 @@ class MailConfig:
             parse_daily_time(self.daily_time)
         except ValueError as exc:
             out.append(str(exc))
+        try:
+            normalize_frequency(self.frequency)
+        except ValueError as exc:
+            out.append(str(exc))
         return out
 
 
@@ -127,6 +167,8 @@ def load_mail_config(path=None, env=None) -> MailConfig:
             cfg.to_addrs = split_recipients(data.get("to_addrs"))
             if data.get("daily_time"):
                 cfg.daily_time = str(data["daily_time"])
+            if data.get("frequency"):
+                cfg.frequency = str(data["frequency"])
             if "daily_auto" in data:
                 cfg.daily_auto = _truthy(data.get("daily_auto"))
             if data.get("subject_prefix"):
@@ -157,6 +199,8 @@ def load_mail_config(path=None, env=None) -> MailConfig:
         cfg.to_addrs = split_recipients(env["SPOILAGE_EMAIL_TO"])
     if env.get("SPOILAGE_DAILY_TIME"):
         cfg.daily_time = env["SPOILAGE_DAILY_TIME"].strip()
+    if env.get("SPOILAGE_EMAIL_FREQUENCY"):
+        cfg.frequency = env["SPOILAGE_EMAIL_FREQUENCY"].strip()
     if env.get("SPOILAGE_DAILY_AUTO"):
         cfg.daily_auto = _truthy(env.get("SPOILAGE_DAILY_AUTO"))
     if env.get("SPOILAGE_EMAIL_SUBJECT_PREFIX"):
@@ -164,13 +208,14 @@ def load_mail_config(path=None, env=None) -> MailConfig:
     return cfg
 
 
-def save_mail_recipients(emails, path=None) -> list[str]:
-    """Persist the running desktop report recipient list to spoilage-mail.json.
+def save_mail_settings(emails, daily_time=None, frequency=None,
+                       daily_auto=None, path=None) -> list[str]:
+    """Persist recipient list + schedule to spoilage-mail.json.
 
     Preserves all other config keys (SMTP server, credentials, time, etc.).
-    Returns the cleaned recipient list.  Never writes an empty list unless the
-    caller explicitly passed one (still allowed; send then reports missing
-    recipients via problems()).
+    Returns the cleaned recipient list. Never writes an empty list unless the
+    caller explicitly passed one (send then reports missing recipients via
+    problems()).
     """
     cfg_path = Path(path) if path else DEFAULT_MAIL_CONFIG
     cleaned = split_recipients(emails)
@@ -182,12 +227,24 @@ def save_mail_recipients(emails, path=None) -> list[str]:
     except (FileNotFoundError, OSError, ValueError, TypeError):
         data = {}
     data["to_addrs"] = cleaned
+    if daily_time is not None:
+        hour, minute = parse_daily_time(daily_time)
+        data["daily_time"] = f"{hour:02d}:{minute:02d}"
+    if frequency is not None:
+        data["frequency"] = normalize_frequency(frequency)
+    if daily_auto is not None:
+        data["daily_auto"] = bool(daily_auto)
     cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     try:
         cfg_path.chmod(0o600)
     except OSError:
         pass
     return cleaned
+
+
+def save_mail_recipients(emails, path=None) -> list[str]:
+    """Backward-compatible recipient-list save (preserves schedule keys)."""
+    return save_mail_settings(emails, path=path)
 
 
 # --------------------------------------------------------------------------
@@ -439,3 +496,51 @@ def daily_email_due(now: datetime, daily_time: str,
     hour, minute = parse_daily_time(daily_time)
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return now >= target and last_sent_date != now.date().isoformat()
+
+
+def _coerce_local_datetime(value) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    try:
+        if len(text) == 10 and text[4] == "-" and text[7] == "-":
+            day = date.fromisoformat(text)
+            return datetime(day.year, day.month, day.day, 0, 0)
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        return None
+
+
+def schedule_due(now: datetime, daily_time: str, frequency: str = DEFAULT_FREQUENCY,
+                 last_sent_at=None) -> bool:
+    """True when the schedule (time + frequency) is due at local time ``now``."""
+    frequency = normalize_frequency(frequency)
+    hour, minute = parse_daily_time(daily_time)
+    last = _coerce_local_datetime(last_sent_at)
+    target_minutes = hour * 60 + minute
+    now_minutes = now.hour * 60 + now.minute
+    if frequency == "twice_daily":
+        slots = sorted((target_minutes, (target_minutes + 720) % 1440))
+        passed = [m for m in slots if m <= now_minutes]
+        if passed:
+            slot_dt = now.replace(hour=passed[-1] // 60, minute=passed[-1] % 60,
+                                  second=0, microsecond=0)
+        else:
+            prev_day = now.date() - timedelta(days=1)
+            slot_dt = datetime(prev_day.year, prev_day.month, prev_day.day,
+                               slots[-1] // 60, slots[-1] % 60)
+        if last is None:
+            return bool(passed)
+        return last < slot_dt
+    if now_minutes < target_minutes:
+        return False
+    if last is None:
+        return True
+    days = (now.date() - last.date()).days
+    interval = {"daily": 1, "every_3_days": 3, "weekly": 7}.get(frequency, 1)
+    return days >= interval

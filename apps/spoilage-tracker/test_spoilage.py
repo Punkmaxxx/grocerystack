@@ -812,6 +812,74 @@ class TestMail(unittest.TestCase):
         self.assertFalse(due(datetime(2026, 12, 16, 7, 30), "07:00",
                              "2026-12-16"))
 
+    def test_frequency_schedule_and_save_settings(self):
+        self.assertEqual(sm.normalize_frequency("2x a day"), "twice_daily")
+        self.assertEqual(sm.normalize_frequency("1x a day"), "daily")
+        self.assertEqual(sm.normalize_frequency("1x 3 days"), "every_3_days")
+        self.assertEqual(sm.normalize_frequency("1x week"), "weekly")
+        self.assertEqual(sm.frequency_label("every_3_days"), "1x 3 days")
+        with self.assertRaises(ValueError):
+            sm.normalize_frequency("hourly")
+
+        due = sm.schedule_due
+        self.assertFalse(due(datetime(2026, 12, 16, 6, 59), "07:00", "daily", ""))
+        self.assertTrue(due(datetime(2026, 12, 16, 7, 0), "07:00", "daily", ""))
+        self.assertFalse(due(datetime(2026, 12, 16, 19, 0), "07:00", "daily",
+                             "2026-12-16T07:05:00"))
+        self.assertFalse(due(datetime(2026, 12, 16, 7, 0), "07:00",
+                             "every_3_days", "2026-12-14T08:00:00"))
+        self.assertTrue(due(datetime(2026, 12, 16, 7, 0), "07:00",
+                            "every_3_days", "2026-12-13T08:00:00"))
+        self.assertFalse(due(datetime(2026, 12, 16, 7, 0), "07:00",
+                             "weekly", "2026-12-10T08:00:00"))
+        self.assertTrue(due(datetime(2026, 12, 16, 7, 0), "07:00",
+                            "weekly", "2026-12-09T08:00:00"))
+        # 2x a day uses the chosen time and +12h (07:00 and 19:00).
+        self.assertFalse(due(datetime(2026, 12, 16, 6, 59), "07:00",
+                             "twice_daily", ""))
+        self.assertTrue(due(datetime(2026, 12, 16, 7, 0), "07:00",
+                            "twice_daily", ""))
+        self.assertFalse(due(datetime(2026, 12, 16, 18, 59), "07:00",
+                             "twice_daily", "2026-12-16T07:01:00"))
+        self.assertTrue(due(datetime(2026, 12, 16, 19, 0), "07:00",
+                            "twice_daily", "2026-12-16T07:01:00"))
+        self.assertFalse(due(datetime(2026, 12, 16, 20, 0), "07:00",
+                             "twice_daily", "2026-12-16T19:05:00"))
+
+        with tempfile.TemporaryDirectory(prefix="spoilage-mail-") as td:
+            path = Path(td) / "mail.json"
+            path.write_text(json.dumps({
+                "smtp_host": "smtp.example.com",
+                "smtp_port": 587,
+                "security": "starttls",
+                "username": "u@example.com",
+                "password": "secret",
+                "from_addr": "from@example.com",
+                "to_addrs": ["old@example.com"],
+                "daily_time": "07:00",
+                "daily_auto": False,
+                "subject_prefix": "Expiry",
+            }), encoding="utf-8")
+            emails = sm.save_mail_settings(
+                "a@example.com, b@example.com", daily_time="8:15",
+                frequency="1x 3 days", daily_auto=True, path=path)
+            self.assertEqual(emails, ["a@example.com", "b@example.com"])
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["smtp_host"], "smtp.example.com")
+            self.assertEqual(data["password"], "secret")
+            self.assertEqual(data["to_addrs"], ["a@example.com", "b@example.com"])
+            self.assertEqual(data["daily_time"], "08:15")
+            self.assertEqual(data["frequency"], "every_3_days")
+            self.assertTrue(data["daily_auto"])
+            cfg = sm.load_mail_config(path, env={})
+            self.assertEqual(cfg.frequency, "every_3_days")
+            self.assertEqual(cfg.daily_time, "08:15")
+            self.assertTrue(cfg.daily_auto)
+            cfg_env = sm.load_mail_config(path, env={
+                "SPOILAGE_EMAIL_FREQUENCY": "weekly"})
+            self.assertEqual(cfg_env.frequency, "weekly")
+            self.assertEqual(cfg_env.daily_time, "08:15")
+
     def test_build_email_plain_and_html(self):
         cfg = sm.MailConfig(smtp_host="h", from_addr="from@x.com",
                             to_addrs=["to@x.com"], subject_prefix="Spoilage report")
@@ -2160,6 +2228,49 @@ class TestDesktopWorkflow(TempDirCase):
         finally:
             con.close()
         self.assertEqual(stock_row, (2, 6, 8))
+
+    def test_recipients_dialog_edits_time_and_frequency(self):
+        captured = []
+
+        def on_save(raw, send_time, frequency):
+            captured.append((raw, send_time, frequency))
+            return True, {"emails": raw.split(), "send_time": send_time,
+                          "frequency": frequency}
+
+        dlg = self.spoilage_app.RecipientsDialog(
+            self.root, ["a@example.com", "b@example.com"], on_save,
+            daily_time="06:30", frequency="every_3_days")
+        try:
+            self.assertEqual(dlg.time_var.get(), "06:30")
+            self.assertEqual(dlg.freq_var.get(), "1x 3 days")
+            dlg.text.delete("1.0", "end")
+            dlg.text.insert("1.0", "one@example.com\ntwo@example.com")
+            dlg.time_var.set("9:15")
+            dlg.freq_var.set("2x a day")
+            self.assertEqual(dlg._submit(), "break")
+            self.assertEqual(captured,
+                             [("one@example.com\ntwo@example.com", "09:15", "twice_daily")])
+            self.assertEqual(dlg.result["frequency"], "twice_daily")
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+        bad = self.spoilage_app.RecipientsDialog(
+            self.root, [], on_save, daily_time="07:00", frequency="daily")
+        try:
+            bad.time_var.set("25:00")
+            self.assertEqual(bad._submit(), "break")
+            self.assertTrue(bad.err_var.get())
+            self.assertEqual(len(captured), 1)
+        finally:
+            try:
+                if bad.winfo_exists():
+                    bad.destroy()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

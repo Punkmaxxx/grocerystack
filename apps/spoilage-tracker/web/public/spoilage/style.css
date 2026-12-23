@@ -319,10 +319,20 @@ td.empty-title { color: #999; }
 }
 .check-lots:empty { display: none; }
 .check-left { justify-content: flex-start; }
-.recipients-card { width: min(560px, 100%); }
+.recipients-card { width: min(620px, 100%); }
 .recipients-card p.hint { margin: 4px 0 8px; }
+.recipients-label { display: block; margin: 8px 0 4px; font-size: 13px; font-weight: 600; color: var(--text); }
 #recipientsSource { min-height: 16px; color: var(--text); }
 #recipientsList { margin: 4px 0 0; font-family: var(--mono); }
+.schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+.schedule-field { display: flex; flex-direction: column; gap: 4px; }
+.schedule-field label { font-size: 13px; font-weight: 600; color: var(--text); }
+.schedule-field input, .schedule-field select { width: 100%; font-size: 15px; padding: 8px 10px; }
+#reportScheduleInfo { margin: 8px 0 0; color: var(--text); }
+@media (max-width: 560px) {
+  .schedule-row { grid-template-columns: 1fr; }
+  .schedule-field input, .schedule-field select { font-size: 16px; }
+}
 .throw-card { width: min(520px, 100%); }
 .throw-card label { display: block; font-size: 15px; font-weight: 600; margin: 4px 0 6px; }
 .throw-card input { width: 140px; font-size: 18px; }

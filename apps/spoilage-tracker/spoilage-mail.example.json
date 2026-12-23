@@ -8,5 +8,7 @@
   "from_addr": "you@gmail.com",
   "to_addrs": ["you@gmail.com"],
   "daily_time": "07:00",
+  "frequency": "daily",
+  "daily_auto": true,
   "subject_prefix": "Spoilage report"
 }

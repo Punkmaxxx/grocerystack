@@ -60,11 +60,11 @@ The **expiring report** covers the coming week (7 days: today + next 6) and
 flags large quantities expiring in 3-4 days so a sale can be planned; the
 daily email is the same week report in plain text + color-coded HTML.
 
-## Current status (2026-12-22)
+## Current status (2026-12-23)
 
-- Cloudflare Worker + D1 `spoilage-tracker-db` (migrations `0001`–`0017` applied, latest `0017_manually_populated.sql`; `0019_spoilage_entry_notes.sql` adds the `note` column via `d1 execute`); CoPOS uses a separate D1 `copos-tracker-db` (deployment IDs and store counts are omitted from this repo's docs).
-- Tests: web `npm test` **105/105**; desktop `test_spoilage` **55/55**; `barcode-inventory` **171/171**; `copos-bridge` **55/55** (+1 integration); `copos-sim` **42/42**.
-- Latest web/desktop changes: **merged shelf/backstock listing + Details + shared entry notes + admin-only Audit stock recount** (same product+date shelf/back lots combine into one row showing `S n · B n` and a note; multiple rows only for different date lots; Details… lists both locations with per-lot edit/throw/delete and shared note save; double-click works on desktop web too because row selection now updates in place instead of rebuilding the table; admin Audit stock replaces date lots without the wizard, preserves notes, mirrors Barcode Inventory and is undoable; CLI grouped list; web Worker `REDACTED-DEPLOYMENT-ID`, shell v51), **CoPOS Bridge Amend CoPOS DB tab** (web third tab: permanent cloud `copos_items` updates from ITEMS/XLSX, IPTMP pricing, movement and sale files; preview old→new, field groups, blank protection, ack + confirm, automatic cloud backup in `copos-tracker-db` migration `0018_copos_amend_backups.sql`, backups list + admin restore; desktop peer tab with local BackupLedger auto-backup/restore; shell v49), **Barcode Inventory audit inventory override dialog + Spoilage check deep link** (`/api/spoilage/stock?upc=…` dated stock lookup, `/spoilage/?inventory_check=…` prefilled inventory-check deep link and desktop `--inventory-check/--shelf/--backstock/--total` args), **inventory-check confirm dialog + absolute Barcode Inventory stock parity**, multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
+- Cloudflare Worker + D1 `spoilage-tracker-db` (migrations `0001`–`0017` applied, latest `0017_manually_populated.sql`; `0019_spoilage_entry_notes.sql` adds the `note` column and `0020_report_schedule.sql` adds `report_settings`, both applied via `d1 execute`); CoPOS uses a separate D1 `copos-tracker-db` (deployment IDs and store counts are omitted from this repo's docs).
+- Tests: web `npm test` **111/111**; desktop `test_spoilage` **57/57**; `barcode-inventory` **171/171**; `copos-bridge` **55/55** (+1 integration); `copos-sim` **42/42**.
+- Latest web/desktop changes: **Report email recipients + schedule reliability** (shared D1 `report_recipients` list now sends every saved address on both scheduled runs and manual **Send email**; every address on the list gets daily and manual messages, with fallback to `DAILY_EMAIL_TO` only when the saved list is empty. The recipient dialog now has **Send time** (24h, store time) and **Frequency** — 2x a day, 1x a day, 1x 3 days, 1x week. D1 `report_settings` stores the schedule and `last_sent_at`/`last_sent_date`; the Worker's native Cloudflare cron trigger `*/15 * * * *` calls `scheduled()`, which checks the saved schedule due gate; the GitHub workflow is an hourly backup + manual dispatch with force. Desktop `RecipientsDialog` edits local recipients/time/frequency and syncs the shared cloud list + schedule when cloud sync is connected; desktop manual SMTP sends refresh the cloud effective list and mark the shared schedule; desktop local auto-check skips while cloud sync is connected to avoid duplicates, and offline desktop/CLI honor the selected frequency. Web Worker `REDACTED-DEPLOYMENT-ID`, shell v52; production manual send verified delivered to both listed recipients), **merged shelf/backstock listing + Details + shared entry notes + admin-only Audit stock recount** (same product+date shelf/back lots combine into one row showing `S n · B n` and a note; multiple rows only for different date lots; Details… lists both locations with per-lot edit/throw/delete and shared note save; double-click works on desktop web too because row selection now updates in place instead of rebuilding the table; admin Audit stock replaces date lots without the wizard, preserves notes, mirrors Barcode Inventory and is undoable; CLI grouped list), **CoPOS Bridge Amend CoPOS DB tab** (web third tab: permanent cloud `copos_items` updates from ITEMS/XLSX, IPTMP pricing, movement and sale files; preview old→new, field groups, blank protection, ack + confirm, automatic cloud backup in `copos-tracker-db` migration `0018_copos_amend_backups.sql`, backups list + admin restore; desktop peer tab with local BackupLedger auto-backup/restore; shell v49), **Barcode Inventory audit inventory override dialog + Spoilage check deep link** (`/api/spoilage/stock?upc=…` dated stock lookup, `/spoilage/?inventory_check=…` prefilled inventory-check deep link and desktop `--inventory-check/--shelf/--backstock/--total` args), **inventory-check confirm dialog + absolute Barcode Inventory stock parity**, multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
 
 ## Features
 
@@ -209,12 +209,18 @@ daily email is the same week report in plain text + color-coded HTML.
 - **Export** the current list to CSV or JSON (includes enriched product
   fields + computed `days_until` / `status`).
 - **Email reports** — **Send email** sends the coming-week expiring report
-  immediately (plain text + color-coded HTML tables: today red, tomorrow
-  orange, in 2 days yellow, plus a red-flag banner), and the app checks the
-  configured `daily_time` every few seconds while open so it sends
-  automatically once per day (also available as CLI `--email` / `--daemon`).
-  **Email recipients…** edits the desktop running recipient list
-  (`to_addrs` in `spoilage-mail.json`, admin-editable web equivalent below).
+  immediately to every recipient on the list (plain text + color-coded HTML
+  tables: today red, tomorrow orange, in 2 days yellow, plus a red-flag
+  banner). **Email recipients…** (titled **Report email recipients &
+  schedule**) edits the running recipient list (`to_addrs` in
+  `spoilage-mail.json`), send time (24h store time) and frequency (2x a day,
+  1x a day, 1x 3 days, 1x week). When cloud sync is connected the dialog also
+  loads/saves the shared D1 list + schedule, desktop manual sends refresh the
+  cloud effective list and mark the shared schedule, and the desktop
+  auto-check stays out of the way while the Worker cron sends daily mail to
+  avoid duplicates. Without cloud sync the desktop app auto-sends on the
+  saved schedule while open; frequency also applies to CLI `--daemon`.
+  Every listed address receives both scheduled and manual emails.
 - **Two-way cloud sync + backup** — entries sync both ways with the D1 cloud
   app via `POST /api/sync/spoilage` (stable `client_key`s, per-field conflict
   checks, tombstones), and the spoilage database, reference snapshot and
@@ -223,18 +229,22 @@ daily email is the same week report in plain text + color-coded HTML.
   stays open) and once more just before the app exits. Stock-changing desktop
   syncs also return the affected UPCs so the local scanner databases mirror
   their stock; the server mirrors changed UPCs onto D1 `inventory_products`.
-- **Cloud daily email + admin recipient list** — the D1-backed Worker
-  endpoint (`/api/run-daily-email`, Brevo HTTP API) is the primary daily
-  sender with a GitHub Actions workflow in the data repo (no laptop needed);
-  it falls back to the older snapshot SMTP sender if the D1 endpoint is
-  unavailable or unconfigured. The report covers the coming 7 days with
-  color-coded HTML tables and red flags. Admins can open **Report
-  recipients…** in `/spoilage/` to maintain the shared running recipient list
-  in D1 (`report_recipients`; falls back to `DAILY_EMAIL_TO` when empty) and
-  press **Send email** to send the week report immediately. Brevo domain
-  authentication (`store.example.invalid`) is completed in production and the
-  Worker `BREVO_API_KEY` secret is installed. Can be triggered manually,
-  including dry-run previews.
+- **Cloud daily email + admin recipient list + schedule** — the D1-backed
+  Worker endpoint (`/api/run-daily-email`, Brevo HTTP API) sends on the saved
+  schedule and a native Cloudflare cron trigger (`*/15 * * * *`) checks due
+  slots every 15 minutes (no laptop needed); the GitHub Actions workflow is a
+  backup trigger (hourly + manual dispatch with force) and falls back to the
+  older snapshot SMTP sender only if the D1 endpoint is unavailable or
+  unconfigured. The report covers the coming 7 days with color-coded HTML
+  tables and red flags. Admins open **Report recipients & schedule** in
+  `/spoilage/` (or the desktop dialog) to maintain every recipient on the
+  shared D1 running list (`report_recipients`; falls back to `DAILY_EMAIL_TO`
+  only when empty) and choose send time + frequency (2x a day, 1x a day, 1x 3
+  days, 1x week; D1 `report_settings`); every address receives both scheduled
+  and manual **Send email** messages. Brevo domain authentication
+  (`store.example.invalid`) is completed in production and the Worker
+  `BREVO_API_KEY` secret is installed. Can be triggered manually, including
+  dry-run previews and `?force=1`.
 - **Separate spoilage store, linked inventory stock** — runtime expiration
   lots live in `spoilage.db` next to the scripts (git-ignored). The store is
   separate, but stock-changing Spoilage operations deliberately mirror their
@@ -382,10 +392,11 @@ writes queue in an outbox with idempotent `op_id`s and sync automatically when
 the connection returns. The inventory web app also persists its per-database
 lookup backlog in D1 (`inventory_lookup_queue`) and drains it while the page is
 open / when it is reopened, matching the desktop scanner's per-database queue.
-Pending lookups are also drained when no page is open: a free GitHub Actions
-workflow in the private data repo pings the Worker's protected
-`/api/run-cron` endpoint every 5 minutes with `CRON_SECRET` (a native
-Cloudflare cron trigger remains optional). The `spoilage-tracker` desktop app
+Pending lookups are also drained when no page is open: the Worker's native
+Cloudflare cron trigger runs `scheduled()` every 15 minutes (lookup drain,
+due price batches and the report email schedule), and the private data repo's
+GitHub Actions workflow remains a backup ping to the protected `/api/run-cron`
+endpoint with `CRON_SECRET`. The `spoilage-tracker` desktop app
 remains a local-first SQLite copy; the sibling `barcode-inventory` desktop app
 now has a background local-mode adapter (`cloud_agent.py`) that pulls the
 cloud change feed (`/api/sync/changes`) into its local SQLite databases and
@@ -711,17 +722,23 @@ Create a git-ignored `spoilage-sync.json` next to the scripts from
   `spoilage-sync.json` exists (or `enabled=false`), cloud sync is off and
   nothing leaves the laptop. D1 sync requires `web_url` plus a token.
 
-## Cloud daily email (D1 report + Brevo HTTP API, GitHub Actions scheduler)
+## Cloud daily email (D1 report + Brevo HTTP API, Cloudflare cron + GitHub fallback)
 
-The private data repo `YOUR-ORG/spoilage-tracker-data` runs
-`.github/workflows/daily-email.yml` every day at **11:00 UTC (6:00 AM EST)**
-and on manual dispatch. It first calls the production Worker's protected
-endpoint (source of truth = D1 `expirations` + `reference_products`):
+The Worker has a native Cloudflare cron trigger (`[triggers] crons =
+["*/15 * * * *"]` in `web/wrangler.toml`) that runs `scheduled()` every
+15 minutes: it drains the lookup queue, applies due price batches, and checks
+the saved report email schedule. The private data repo
+`YOUR-ORG/spoilage-tracker-data` also runs
+`.github/workflows/daily-email.yml` hourly as a backup trigger and on manual
+dispatch (with a `force` input that defaults true); scheduled GitHub runs
+call the same schedule-gated endpoint and skip (`sent:false,
+skipped:"not_due"`) instead of double-sending. The Worker endpoint:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
   https://store.example.invalid/api/run-daily-email
 # preview only (no email): add ?dry=1
+# bypass saved schedule/time (manual test): add ?force=1
 ```
 
 - Worker vars/secrets: `DAILY_EMAIL_FROM` (var, e.g.
@@ -733,14 +750,34 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
   subject/text/HTML/count plus `red_flags` and recipient config without
   sending; `?days=N` overrides the `REPORT_DAYS` window (default `6` = the
   coming 7-day week: today + next 6, `America/New_York`).
-- **Recipient running list (admin-editable):** D1 table `report_recipients`;
-  admins open **Report recipients…** in `/spoilage/` (`GET/PUT/POST
+- **Recipient running list + schedule (admin-editable):** D1 tables
+  `report_recipients` and `report_settings` (migration `0020_report_schedule.sql`;
+  default send time `07:00`, frequency `daily`, timezone `STORE_TZ`
+  (`America/New_York` in production); stores `last_sent_at`/`last_sent_date`).
+  Admins open **Report recipients & schedule** in `/spoilage/` (`GET/PUT/POST
   /api/report/recipients`) and **Send email** (`POST /api/report/send-email`).
-  When the saved list is non-empty it is used by both the daily cron endpoint
-  and the Send email button; when empty the Worker falls back to
-  `DAILY_EMAIL_TO`. Recipient changes and manual sends are written to the
-  activity log. `RED_FLAG_UNITS` (default `12`) controls the 3-4 day red-flag
-  threshold used in report/email/UI.
+  The dialog edits the recipient list (one per line/comma), send time (24h
+  store time) and frequency: **2x a day** (chosen time + 12 hours), **1x a
+  day**, **1x 3 days**, or **1x week** (interval anchored on the last sent
+  local date). GET returns `schedule:{send_time,frequency,frequency_label,timezone,last_sent_at,last_sent_date}`;
+  PUT accepts `{emails:[…], send_time:"HH:MM", frequency:"twice_daily"|"daily"|"every_3_days"|"weekly"}`
+  and validates everything before replacing the list. Every address on the
+  saved list receives both scheduled daily runs and manual **Send email**
+  messages; when the saved list is empty the Worker falls back to
+  `DAILY_EMAIL_TO`. Recipient/schedule changes, scheduled sends, manual sends
+  and desktop `POST /api/report/mark-sent` markers are written to the activity
+  log. `POST /api/run-daily-email` checks the schedule due gate before
+  sending (unless `?force=1`); a successful send records `last_sent_at` and
+  `last_sent_date` so repeated cron pings and manual sends do not duplicate.
+  The desktop **Report email recipients & schedule** dialog edits local
+  `spoilage-mail.json` (recipients, `daily_time`, `frequency`, `daily_auto`)
+  and syncs the same list/schedule to the cloud when cloud sync is connected;
+  desktop manual SMTP sends refresh the cloud effective list and mark the
+  shared schedule. Desktop `_check_scheduled_email` skips local auto-send while
+  cloud sync is connected (Worker cron owns delivery); offline/no-cloud
+  desktop auto-check and CLI `--daemon` honor the selected frequency.
+  `RED_FLAG_UNITS` (default `12`) controls the 3-4 day red-flag threshold used
+  in report/email/UI.
 - The email content mirrors the desktop week report: Today/Tomorrow/In N days
   for 7 days, color-coded HTML rows (today `#fee2e2` red, tomorrow `#ffedd5`
   orange, in 2 days `#fef9c3` yellow) with a color key, and a red-flag banner
@@ -795,21 +832,26 @@ of failing.
   and watch it with `gh run list -R YOUR-ORG/spoilage-tracker-data` /
   `gh run view <id> -R YOUR-ORG/spoilage-tracker-data`.
 - **Change the schedule:** edit the `cron:` line in
-  `.github/workflows/daily-email.yml` (UTC; `0 11 * * *` = 6 AM Eastern
-  Standard, 7 AM Eastern Daylight). GitHub Actions cron can start a few
-  minutes late.
+  `.github/workflows/daily-email.yml` (hourly backup; Cloudflare native cron
+  every 15 minutes is the primary trigger and reads the saved store-time
+  schedule/frequency). GitHub Actions cron can be delayed by load, so it only
+  sends when the Worker says the slot is due (`?force=1` for manual dispatch).
+  Production manual send via the Worker was verified delivered to both saved
+  recipients in Brevo event logs.
 - **What triggers the cloud copy being fresh:** the D1 path is always
   current (no desktop upload needed). The fallback snapshot is refreshed by
   the desktop app when changes happen / on exit. If the laptop is off and
   the fallback is active, it sends the last uploaded snapshot.
 - GitHub Actions includes 2,000 free minutes/month on private repos. The
-  daily email job itself uses only a few seconds per day, but the
+  daily email job itself uses only a few seconds per day; the
   `lookup-queue-drain.yml` workflow is scheduled every 5 minutes (GitHub's
   minimum, often delayed in practice) and each run bills at least 1 minute
   — if it fires every slot that is up to ~8,640 minutes/month, which can
-  exhaust the private-repo allowance. Watch usage, or replace/augment it with
-  a free external scheduler (e.g. cron-job.org) hitting `/api/run-cron` with
-  the same Bearer token. Scheduled workflows in *public* repos are
+  exhaust the private-repo allowance. The Worker's native Cloudflare cron
+  every 15 minutes handles scheduled report email + queue drain + due price
+  batches without GitHub minutes; keep the GitHub workflows as backup/manual
+  triggers or reduce their frequency if the private-repo allowance matters.
+  Scheduled workflows in *public* repos are
   auto-disabled after 60 days without repo activity — the data repo is
   private, and a manual `workflow_dispatch` re-runs it anytime.
 
@@ -955,7 +997,7 @@ name in barcode-inventory shows up here automatically.
 | `web/public/camera-scan.js` | Shared mobile camera scanner overlay: mobile detection, `getUserMedia`, viewfinder + torch/flip, native BarcodeDetector + ZXing WASM fallback, permission recovery |
 | `web/public/camera-scan.css` | Camera overlay + mobile-only app redesign (scan card, card tables, bottom action bar, bottom-sheet modals, safe areas) |
 | `web/public/vendor/` | Self-hosted barcode-detector IIFE + `zxing_reader.wasm` (+ third-party licenses) |
-| `web/tests/` | Node test suite (`npm test`, 105 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
+| `web/tests/` | Node test suite (`npm test`, 111 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries/schedule due-gates + handler delivery tests, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
 | `HANDOFF.md` | Handoff notes: cloud architecture, deploy/run, offline/sync, pitfalls, next steps |
 
 ## Tests

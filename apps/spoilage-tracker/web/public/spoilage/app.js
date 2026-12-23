@@ -2407,6 +2407,28 @@ function effectivePermissions() {
     return out;
   }
 
+  const REPORT_FREQUENCY_LABELS = {
+    twice_daily: "2x a day",
+    daily: "1x a day",
+    every_3_days: "1x 3 days",
+    weekly: "1x week",
+  };
+
+  function reportScheduleText(schedule) {
+    const sch = schedule || {};
+    const time = String(sch.send_time || "07:00").slice(0, 5);
+    const freq = REPORT_FREQUENCY_LABELS[sch.frequency] || sch.frequency || "1x a day";
+    const tz = sch.timezone || "store time";
+    let text = `${freq} at ${time} (${tz})`;
+    if (sch.last_sent_at || sch.last_sent_date) {
+      const lastDate = sch.last_sent_date || String(sch.last_sent_at || "").slice(0, 10);
+      text += ` · last sent ${lastDate}`;
+    } else {
+      text += " · not sent yet";
+    }
+    return text;
+  }
+
   async function openRecipientsModal() {
     const p = effectivePermissions();
     if (!p.canManageRecipients) {
@@ -2417,6 +2439,7 @@ function effectivePermissions() {
     el.recipientsError.textContent = "";
     el.recipientsSource.textContent = "Loading current list…";
     el.recipientsList.value = "";
+    el.reportScheduleInfo.textContent = "";
     el.recipientsSaveBtn.disabled = true;
     showModal(el.recipientsModal);
     try {
@@ -2428,6 +2451,10 @@ function effectivePermissions() {
       el.recipientsSource.textContent = data.source === "list" || state.recipients.length
         ? "Using the saved admin list below. Saving replaces the list; leave empty to fall back to the configured default."
         : `No saved admin list yet — showing configured fallback${fallback ? ` (${fallback})` : ""}. Saving these addresses creates the admin list.`;
+      const sch = data.schedule || {};
+      el.reportTimeInput.value = String(sch.send_time || "07:00").slice(0, 5);
+      el.reportFrequencySelect.value = REPORT_FREQUENCY_LABELS[sch.frequency] ? sch.frequency : "daily";
+      el.reportScheduleInfo.textContent = "Schedule: " + reportScheduleText(sch);
     } catch (err) {
       el.recipientsSource.textContent = "";
       el.recipientsList.value = (state.recipients || []).join("\n");
@@ -2441,14 +2468,27 @@ function effectivePermissions() {
     if (state.modal !== "recipients") return;
     const raw = el.recipientsList.value || "";
     const tokens = raw.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+    const rawTime = String(el.reportTimeInput.value || "").trim();
+    const m = /^(\d{1,2}):(\d{2})$/.exec(rawTime);
+    if (!m) {
+      el.recipientsError.textContent = "Choose a send time (HH:MM).";
+      return;
+    }
+    const sendTime = `${String(Number(m[1])).padStart(2, "0")}:${String(Number(m[2])).padStart(2, "0")}`;
+    const frequency = el.reportFrequencySelect.value || "daily";
     el.recipientsSaveBtn.disabled = true;
     el.recipientsError.textContent = "";
     try {
-      const res = await api("/api/report/recipients", { method: "PUT", body: { emails: tokens } });
+      const res = await api("/api/report/recipients", {
+        method: "PUT",
+        body: { emails: tokens, send_time: sendTime, frequency },
+      });
       state.recipients = res.recipients || [];
+      const sch = res.schedule || {};
       closeModal();
       notice(`Report recipients saved: ${state.recipients.length} address(es)` +
-        (state.recipients.length ? ` — ${state.recipients.join(", ")}` : " (using configured fallback)"));
+        (state.recipients.length ? ` — ${state.recipients.join(", ")}` : " (using configured fallback)") +
+        ` · ${reportScheduleText(sch)}`);
       scheduleActivityRefresh();
     } catch (err) {
       el.recipientsError.textContent = (err && err.message) || "Could not save recipients.";
@@ -2794,6 +2834,7 @@ function effectivePermissions() {
       "checkProgress", "checkDate", "checkQty", "checkRemoveBtn", "checkAddBtn",
       "checkLotsList", "checkError", "checkCancelBtn",
       "recipientsModal", "recipientsSource", "recipientsList",
+      "reportTimeInput", "reportFrequencySelect", "reportScheduleInfo",
       "recipientsError", "recipientsCancelBtn", "recipientsSaveBtn",
     ];
     for (const id of ids) el[id] = $(id);

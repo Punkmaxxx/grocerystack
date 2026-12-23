@@ -269,6 +269,91 @@ def _post_cloud_sync(url: str, token: str, payload: dict,
         raise SyncError(f"Cloud sync failed: {exc}")
 
 
+def _cloud_report_request(url: str, token: str, method: str = "GET",
+                          payload: dict | None = None,
+                          actor: str = "Desktop app", device: str = "Desktop app",
+                          timeout: float = 20) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "User-Agent": "SpoilageTracker/1.0",
+        "X-Actor": actor,
+        "X-Device": device,
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", "replace") or "{}")
+            detail = parsed.get("message") or parsed.get("error") or ""
+        except Exception:
+            detail = ""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        raise SyncError(
+            f"Cloud report settings HTTP {exc.code}"
+            + (f": {detail}" if detail else ""), code=exc.code)
+    except urllib.error.URLError as exc:
+        raise SyncError(f"Cloud report settings unavailable: {exc.reason}")
+    except Exception as exc:
+        raise SyncError(f"Cloud report settings failed: {exc}")
+
+
+def fetch_report_settings_cloud(config: SyncConfig | None = None,
+                                timeout: float = 20) -> dict | None:
+    """Read cloud recipient list + schedule when cloud sync is configured."""
+    cfg = config or load_sync_config()
+    if not cloud_configured(cfg):
+        return None
+    web_url, token, actor, device = resolve_cloud(cfg)
+    data = _cloud_report_request(
+        web_url.rstrip("/") + "/api/report/recipients", token, "GET",
+        None, actor, device, timeout)
+    return data if isinstance(data, dict) else None
+
+
+def save_report_settings_cloud(emails, send_time: str, frequency: str,
+                               config: SyncConfig | None = None,
+                               timeout: float = 25) -> dict | None:
+    """Persist recipient list + schedule to the shared cloud Worker."""
+    cfg = config or load_sync_config()
+    if not cloud_configured(cfg):
+        return None
+    web_url, token, actor, device = resolve_cloud(cfg)
+    payload = {
+        "emails": list(emails or []),
+        "send_time": send_time,
+        "frequency": frequency,
+    }
+    data = _cloud_report_request(
+        web_url.rstrip("/") + "/api/report/recipients", token, "PUT",
+        payload, actor, device, timeout)
+    return data if isinstance(data, dict) else None
+
+
+def mark_report_sent_cloud(config: SyncConfig | None = None,
+                           timeout: float = 20) -> dict | None:
+    """Record a desktop/CLI SMTP send in the cloud schedule (best effort)."""
+    cfg = config or load_sync_config()
+    if not cloud_configured(cfg):
+        return None
+    web_url, token, actor, device = resolve_cloud(cfg)
+    data = _cloud_report_request(
+        web_url.rstrip("/") + "/api/report/mark-sent", token, "POST",
+        {}, actor, device, timeout)
+    return data if isinstance(data, dict) else None
+
+
 def _cloud_base_fields(row: dict) -> dict | None:
     raw = row.get("cloud_base_json") or ""
     if not raw:
