@@ -30,3 +30,10 @@ test("inventory headers provide draggable column resize handles with persistence
   assert.match(css, /cursor: col-resize/);
   assert.match(css, /body\.col-resizing/);
 });
+
+test("inventory move and add-category state updates keep database units and selects fresh", () => {
+  assert.match(appJs, /const trackMoved = \(fromDb, p\) => \{/);
+  assert.match(appJs, /fromRec\.units = Math\.max\(0, Number\(fromRec\.units \|\| 0\) - qty\)/);
+  assert.match(appJs, /dest\.units = Number\(dest\.units \|\| 0\) \+ qty/);
+  assert.match(appJs, /state\.categories\.push\(res\.name\);[\s\S]{0,180}render\(\);/);
+});

@@ -3120,6 +3120,18 @@ function effectivePermissions() {
         if (discValue !== null && Number(p.discontinued || 0) !== discValue) {
           body.discontinued = discValue;
         }
+        const trackMoved = (fromDb, p) => {
+          const qty = Math.max(0, Number(p.quantity_on_hand || 0));
+          const fromRec = state.databases.find((d) => d.slug === fromDb);
+          if (fromRec) {
+            if (fromRec.count !== undefined) fromRec.count = Math.max(0, Number(fromRec.count || 0) - 1);
+            if (fromRec.units !== undefined) fromRec.units = Math.max(0, Number(fromRec.units || 0) - qty);
+          }
+          if (dest) {
+            if (dest.count !== undefined) dest.count = Number(dest.count || 0) + 1;
+            if (dest.units !== undefined) dest.units = Number(dest.units || 0) + qty;
+          }
+        };
         try {
           await api(path, { method: "POST", body });
           state.selectedUpcs.delete(p.upc);
@@ -3127,9 +3139,7 @@ function effectivePermissions() {
             state.selectedUpc = state.selectedUpcs.size ? [...state.selectedUpcs].pop() : null;
           }
           state.products = state.products.filter((x) => x.upc !== p.upc);
-          const fromRec = state.databases.find((d) => d.slug === fromDb);
-          if (fromRec && fromRec.count !== undefined) fromRec.count = Math.max(0, Number(fromRec.count || 0) - 1);
-          if (dest && dest.count !== undefined) dest.count = Number(dest.count || 0) + 1;
+          trackMoved(fromDb, p);
           updated += 1;
         } catch (err) {
           if (err && err.offline) {
@@ -3141,6 +3151,7 @@ function effectivePermissions() {
               state.selectedUpc = state.selectedUpcs.size ? [...state.selectedUpcs].pop() : null;
             }
             state.products = state.products.filter((x) => x.upc !== p.upc);
+            trackMoved(fromDb, p);
             updated += 1;
             offlineQueued += 1;
             continue;
@@ -4872,6 +4883,7 @@ function effectivePermissions() {
         if (!state.categories.some((c) => c.toLowerCase() === res.name.toLowerCase())) {
           state.categories.push(res.name);
           state.categories.sort((a, b) => a.localeCompare(b));
+          render();
         }
         closeModal();
         notice(`Added category "${res.name}".`);

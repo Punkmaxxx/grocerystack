@@ -2447,7 +2447,11 @@ class TestCoposAmend(unittest.TestCase):
         self.assertEqual((old["active"], old["taxable"]), ("Y", "Y2"))
         self.assertAlmostEqual(old["unit_srp"], 6.99); self.assertAlmostEqual(created["unit_srp"], 7.99)
         self.assertTrue(bk.BackupLedger(self.db).restore(res["backup_id"])["ok"])
-        self.assertIsNone(sqlite3.connect(self.db).execute("select code from items where code='099999999999'").fetchone())
+        con = sqlite3.connect(self.db)
+        try:
+            self.assertIsNone(con.execute("select code from items where code='099999999999'").fetchone())
+        finally:
+            con.close()
         variant = {"kind": "pricing", "label": "IPTMP price file", "source_file": "x.txt",
                    "rows": [{"code": "0012000161001", "fields": {"unit_srp": 5.99}}], "warnings": []}
         plan = amend.build_amend_plan(variant, amend.load_copos_target_items(self.db), groups=["pricing"])
