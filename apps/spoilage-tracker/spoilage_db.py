@@ -33,6 +33,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 APP_NAME = "Spoilage Tracker"
+NOTE_MAX_LEN = 1000
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_STORE_NAME = "spoilage.db"
 DEFAULT_DATABASE_LABEL = "default"
@@ -340,6 +341,24 @@ def parse_quantity(value) -> int:
     return qty
 
 
+def normalize_note(value) -> str:
+    """Trim and validate a shared worker/manager note on an entry."""
+    s = str(value if value is not None else "").replace("\r\n", "\n").strip()
+    if len(s) > NOTE_MAX_LEN:
+        raise ValueError(f"Note is too long (max {NOTE_MAX_LEN} characters).")
+    return s
+
+
+def combine_notes(values) -> str:
+    """Join distinct non-empty notes for a merged product/date entry."""
+    out = []
+    for value in values or []:
+        text = normalize_note(value) if value else ""
+        if text and text not in out:
+            out.append(text)
+    return " · ".join(out)
+
+
 def days_until(expiration_date: str, today: date | None = None) -> int:
     """Days from today until the ISO expiration date (negative = overdue)."""
     today = today or date.today()
@@ -381,6 +400,7 @@ CREATE TABLE IF NOT EXISTS expirations (
     location        TEXT NOT NULL DEFAULT 'backstock', -- shelf | backstock
     entry_mode      TEXT NOT NULL DEFAULT 'delivery',  -- delivery | inventory
     thrown_away     INTEGER NOT NULL DEFAULT 0, -- units thrown away/spoiled
+    note            TEXT NOT NULL DEFAULT '',   -- shared worker/manager note
     recorded_at     TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     client_key      TEXT,                       -- stable id for desktop<->D1 sync
@@ -445,7 +465,7 @@ def desktop_history_actor() -> str:
 EXPORT_FIELDS = ("upc", "title", "brand", "category", "size",
                  "location", "entry_mode", "thrown_away", "remaining_quantity",
                  "expiration_date", "days_until",
-                 "status", "quantity", "source_db",
+                 "status", "quantity", "source_db", "note",
                  "recorded_at", "updated_at", "id")
 
 
@@ -482,6 +502,7 @@ class SpoilageStore:
             ("location", "TEXT NOT NULL DEFAULT 'backstock'"),
             ("entry_mode", "TEXT NOT NULL DEFAULT 'delivery'"),
             ("thrown_away", "INTEGER NOT NULL DEFAULT 0"),
+            ("note", "TEXT NOT NULL DEFAULT ''"),
             ("client_key", "TEXT"),
             ("cloud_id", "INTEGER"),
             ("cloud_rev", "INTEGER NOT NULL DEFAULT 0"),
@@ -524,7 +545,7 @@ class SpoilageStore:
     HISTORY_MAX_KEEP = 20
     HISTORY_ENTRY_FIELDS = (
         "upc", "expiration_date", "quantity", "location", "entry_mode",
-        "thrown_away", "source_db",
+        "thrown_away", "source_db", "note",
     )
 
     def history_username(self) -> str:
@@ -559,6 +580,7 @@ class SpoilageStore:
             "expiration_date": "Expires", "quantity": "Units",
             "location": "Location", "thrown_away": "Thrown away",
             "entry_mode": "Mode", "source_db": "Source", "upc": "UPC",
+            "note": "Note",
         }.get(field, field)
 
     @staticmethod
@@ -585,7 +607,8 @@ class SpoilageStore:
         if after is None:
             return (f"Deleted entry #{entry_id}: UPC {upc} · expires "
                     f"{before.get('expiration_date', '')} · {before.get('quantity', 0)} unit(s)")
-        label = {"throw-away": "Thrown away", "edit": "Edit entry"}.get(kind, "Edit entry")
+        label = {"throw-away": "Thrown away", "edit": "Edit entry",
+                 "note-edit": "Note edited", "audit-stock": "Stock audit"}.get(kind, "Edit entry")
         return (f"{label} #{entry_id}: UPC {upc}" +
                 (" — " + ", ".join(bits) if bits else ""))
 
@@ -652,6 +675,22 @@ class SpoilageStore:
         return self.conn.execute(
             "SELECT * FROM expirations WHERE upc = ? AND location = ?",
             (upc, loc)).fetchall()
+
+    def _date_rows_locked(self, upc: str, expiration_date: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM expirations WHERE upc = ? AND expiration_date = ? "
+            "ORDER BY id ASC", (upc, expiration_date)).fetchall()
+
+    def _set_group_note_locked(self, upc: str, expiration_date: str, note: str) -> int:
+        """Write one shared note value to every lot in a product/date group."""
+        clean = normalize_note(note)
+        rows = self._date_rows_locked(upc, expiration_date)
+        now = now_iso()
+        for row in rows:
+            self.conn.execute(
+                "UPDATE expirations SET note = ?, updated_at = ? WHERE id = ?",
+                (clean, now, int(row["id"])))
+        return len(rows)
 
     def _row_signature(self, rows) -> str:
         items = []
@@ -731,17 +770,26 @@ class SpoilageStore:
             action = str(entry.get("action") or "")
             target = str(entry.get("target") or "")
 
-            if action == "inventory-check":
+            if action in ("inventory-check", "audit-stock"):
                 before_map = before if isinstance(before, dict) else {}
                 after_map = after if isinstance(after, dict) else {}
                 upc = str(before_map.get("upc") or after_map.get("upc") or target)
-                location = normalize_location(before_map.get("location") or after_map.get("location"))
+                exp_date = str(before_map.get("expiration_date")
+                               or after_map.get("expiration_date") or "")
+                location = normalize_location(before_map.get("location")
+                                              or after_map.get("location"))
                 before_rows = before_map.get("rows") if isinstance(before_map.get("rows"), list) else []
                 after_rows = after_map.get("rows") if isinstance(after_map.get("rows"), list) else []
-                current_rows = self._location_rows_locked(upc, location)
+                if exp_date:
+                    current_rows = self._date_rows_locked(upc, exp_date)
+                    rows_label = f"expires {exp_date}"
+                else:
+                    current_rows = self._location_rows_locked(upc, location)
+                    rows_label = location
+                kind_label = "inventory check" if action == "inventory-check" else "stock audit"
                 if self._row_signature(current_rows) != self._row_signature(after_rows):
-                    return False, (f"Cannot undo this inventory check: stock for UPC {upc} "
-                                   f"({location}) changed afterwards. Undo the newer edit(s) first.")
+                    return False, (f"Cannot undo this {kind_label}: stock for UPC {upc} "
+                                   f"({rows_label}) changed afterwards. Undo the newer edit(s) first.")
                 now = now_iso()
                 for cur in current_rows:
                     self._add_tombstone_locked(cur)
@@ -751,6 +799,27 @@ class SpoilageStore:
                     if isinstance(snap, dict):
                         self._restore_entry_snapshot_locked(
                             snap, mark_restore=bool(int(snap.get("cloud_id") or 0)))
+                self._mark_dirty_locked()
+                self.conn.commit()
+                msg = f"Undid: {entry.get('summary') or action}."
+            elif action == "note-edit":
+                before_map = before if isinstance(before, dict) else {}
+                after_map = after if isinstance(after, dict) else {}
+                upc = str(before_map.get("upc") or after_map.get("upc") or target)
+                exp_date = str(before_map.get("expiration_date")
+                               or after_map.get("expiration_date") or "")
+                if not upc or not exp_date:
+                    return False, "Cannot undo this note edit: history is missing the entry key."
+                before_note = normalize_note(before_map.get("note"))
+                after_note = normalize_note(after_map.get("note"))
+                rows = self._date_rows_locked(upc, exp_date)
+                current_note = combine_notes(r["note"] for r in rows)
+                if current_note != after_note:
+                    return False, ("Cannot undo this note edit: the note is now "
+                                   f"{self._history_value_text(current_note)} "
+                                   f"(was {self._history_value_text(after_note)}). "
+                                   "Undo the newer edit(s) first.")
+                self._set_group_note_locked(upc, exp_date, before_note)
                 self._mark_dirty_locked()
                 self.conn.commit()
                 msg = f"Undid: {entry.get('summary') or action}."
@@ -800,7 +869,8 @@ class SpoilageStore:
                     return False, (f"Cannot undo this edit: entry #{entry_id} is no longer "
                                    "in the store. Undo the newer deletion first.")
                 fields = [f for f in changes.keys()
-                          if f in ("expiration_date", "quantity", "location", "thrown_away")]
+                          if f in ("expiration_date", "quantity", "location",
+                                   "thrown_away", "note")]
                 if not fields:
                     return False, "This history entry has no reversible field changes."
                 conflicts = []
@@ -833,6 +903,7 @@ class SpoilageStore:
                             quantity=restore.get("quantity"),
                             location=restore.get("location"),
                             thrown_away=restore.get("thrown_away"),
+                            note=restore.get("note"),
                             history=False,
                         )
                     except ValueError as exc:
@@ -921,6 +992,7 @@ class SpoilageStore:
             "entry_mode": ("inventory" if (cloud.get("entry_mode") or "").lower() == "inventory"
                            else "delivery"),
             "thrown_away": int(cloud.get("thrown_away") or 0),
+            "note": normalize_note(cloud.get("note")),
             "recorded_at": str(cloud.get("recorded_at") or ""),
             "updated_at": str(cloud.get("updated_at") or ""),
         }
@@ -933,6 +1005,7 @@ class SpoilageStore:
             "entry_mode": fields["entry_mode"],
             "thrown_away": fields["thrown_away"],
             "source_db": fields["source_db"],
+            "note": fields["note"],
         }, sort_keys=True)
         now_local = now_iso()
         with self._lock:
@@ -959,13 +1032,13 @@ class SpoilageStore:
                       else str(row[f] or "")))
                     != (fields[f] if f != "location" else normalize_location(fields[f]))
                     for f in ("upc", "expiration_date", "quantity", "source_db",
-                              "location", "entry_mode", "thrown_away")
+                              "location", "entry_mode", "thrown_away", "note")
                 )
                 new_key = client_key or (row["client_key"] or f"cloud:{cloud_id}")
                 self.conn.execute(
                     """UPDATE expirations SET
                            upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
-                           location = ?, entry_mode = ?, thrown_away = ?,
+                           location = ?, entry_mode = ?, thrown_away = ?, note = ?,
                            recorded_at = ?, updated_at = ?,
                            client_key = ?, cloud_id = ?, cloud_rev = ?,
                            cloud_synced_at = ?, cloud_synced_local_at = ?,
@@ -973,7 +1046,8 @@ class SpoilageStore:
                        WHERE id = ?""",
                     (fields["upc"], fields["expiration_date"], fields["quantity"],
                      fields["source_db"], fields["location"], fields["entry_mode"],
-                     fields["thrown_away"], fields["recorded_at"], fields["updated_at"],
+                     fields["thrown_away"], fields["note"],
+                     fields["recorded_at"], fields["updated_at"],
                      new_key, cloud_id if cloud_id > 0 else row["cloud_id"],
                      cloud_rev, fields["updated_at"] or now_local, now_local,
                      base_json, local_id))
@@ -983,13 +1057,14 @@ class SpoilageStore:
             cur = self.conn.execute(
                 """INSERT INTO expirations
                    (upc, expiration_date, quantity, source_db, location,
-                    entry_mode, thrown_away, recorded_at, updated_at,
+                    entry_mode, thrown_away, note, recorded_at, updated_at,
                     client_key, cloud_id, cloud_rev, cloud_synced_at,
                     cloud_synced_local_at, cloud_base_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (fields["upc"], fields["expiration_date"], fields["quantity"],
                  fields["source_db"], fields["location"], fields["entry_mode"],
-                 fields["thrown_away"], fields["recorded_at"] or now_local,
+                 fields["thrown_away"], fields["note"],
+                 fields["recorded_at"] or now_local,
                  fields["updated_at"] or now_local, new_key,
                  cloud_id if cloud_id > 0 else None, cloud_rev,
                  fields["updated_at"] or now_local, now_local, base_json))
@@ -1035,7 +1110,8 @@ class SpoilageStore:
     def add_entry(self, upc: str, expiration_date: str, quantity,
                   source_db: str = "", today: date | None = None,
                   location: str = DEFAULT_LOCATION,
-                  entry_mode: str = "delivery", history: bool = True) -> dict:
+                  entry_mode: str = "delivery", note: str = "",
+                  history: bool = True) -> dict:
         """Record one delivery/incoming batch: expiration date + units.
 
         Delivery mode automatically adds this quantity to the product's
@@ -1046,6 +1122,7 @@ class SpoilageStore:
         exp = parse_date_input(expiration_date, today=today)
         qty = parse_quantity(quantity)
         loc = normalize_location(location)
+        clean_note = normalize_note(note)
         mode = str(entry_mode or "delivery").strip().lower()
         if mode not in ENTRY_MODES:
             mode = "delivery"
@@ -1054,10 +1131,10 @@ class SpoilageStore:
             cur = self.conn.execute(
                 """INSERT INTO expirations
                    (upc, expiration_date, quantity, source_db, location,
-                    entry_mode, client_key, recorded_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    entry_mode, note, client_key, recorded_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (upc, exp, qty, (source_db or "").strip(), loc, mode,
-                 f"desk-{uuid.uuid4().hex}", now, now))
+                 clean_note, f"desk-{uuid.uuid4().hex}", now, now))
             self._mark_dirty_locked()
             self.conn.commit()
             entry_id = cur.lastrowid
@@ -1073,7 +1150,7 @@ class SpoilageStore:
 
     def update_entry(self, entry_id: int, expiration_date=None,
                      quantity=None, today: date | None = None,
-                     location=None, thrown_away=None,
+                     location=None, thrown_away=None, note=None,
                      history: bool = True) -> dict | None:
         """Change date, stock, location and/or thrown-away units of an entry.
 
@@ -1098,6 +1175,8 @@ class SpoilageStore:
                 updates["location"] = normalize_location(location)
             if thrown_away is not None:
                 updates["thrown_away"] = parse_quantity(thrown_away)
+            if note is not None:
+                updates["note"] = normalize_note(note)
             next_qty = updates.get("quantity", int(row["quantity"] or 0))
             next_thrown = updates.get(
                 "thrown_away", int(row["thrown_away"] or 0))
@@ -1122,9 +1201,13 @@ class SpoilageStore:
                             before, after,
                             [k for k in updates if k != "updated_at"])
                         if changes:
-                            action = ("throw-away"
-                                      if set(changes.keys()) == {"thrown_away"}
-                                      else "edit")
+                            changed_keys = set(changes.keys())
+                            if changed_keys == {"thrown_away"}:
+                                action = "throw-away"
+                            elif changed_keys == {"note"}:
+                                action = "note-edit"
+                            else:
+                                action = "edit"
                             self._record_history_locked(
                                 action, entry_id,
                                 self._spoilage_history_summary(
@@ -1162,6 +1245,11 @@ class SpoilageStore:
                 "SELECT * FROM expirations WHERE upc = ? AND location = ?",
                 (upc, loc)).fetchall()
             before_rows = [self._entry_snapshot(r) for r in rows]
+            notes_by_date = {}
+            for row in rows:
+                exp_key = str(row["expiration_date"] or "")
+                notes_by_date[exp_key] = combine_notes(
+                    [notes_by_date.get(exp_key, ""), row["note"]])
             for row in rows:
                 self._add_tombstone_locked(row)
             if loc == "backstock":
@@ -1177,9 +1265,10 @@ class SpoilageStore:
                 self.conn.execute(
                     """INSERT INTO expirations
                        (upc, expiration_date, quantity, source_db, location,
-                        entry_mode, client_key, recorded_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, 'inventory', ?, ?, ?)""",
+                        entry_mode, note, client_key, recorded_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'inventory', ?, ?, ?, ?)""",
                     (upc, exp, qty, (source_db or "").strip(), loc,
+                     notes_by_date.get(exp, ""),
                      f"desk-{uuid.uuid4().hex}", now, now))
             self._mark_dirty_locked()
             after_rows = [self._entry_snapshot(r) for r in self._location_rows_locked(upc, loc)]
@@ -1200,6 +1289,118 @@ class SpoilageStore:
                     },
                 )
         return [r for r in self.list_entries() if r["upc"] == upc]
+
+    def set_entry_note(self, upc: str, expiration_date: str, note,
+                       today: date | None = None,
+                       history: bool = True) -> list[dict]:
+        """Set the shared worker/manager note for a product + expiration lot."""
+        upc = self._check_upc(upc)
+        exp = parse_date_input(expiration_date, today=today)
+        clean = normalize_note(note)
+        with self._lock:
+            rows = self._date_rows_locked(upc, exp)
+            if not rows:
+                return []
+            before_rows = [self._entry_snapshot(r) for r in rows]
+            before_note = combine_notes(r["note"] for r in rows)
+            if before_note == clean:
+                return before_rows
+            self._set_group_note_locked(upc, exp, clean)
+            self._mark_dirty_locked()
+            self.conn.commit()
+            after_rows = [self._entry_snapshot(r)
+                          for r in self._date_rows_locked(upc, exp)]
+            if history:
+                target = f"{upc}|{exp}"
+                summary = (f"Note edited on UPC {upc} (expires {exp}): "
+                           f"{self._history_value_text(before_note)} → "
+                           f"{self._history_value_text(clean)}")
+                before = {"upc": upc, "expiration_date": exp,
+                          "note": before_note, "rows": before_rows}
+                after = {"upc": upc, "expiration_date": exp,
+                         "note": clean, "rows": after_rows}
+                self._record_history_locked(
+                    "note-edit", target, summary, before, after,
+                    {"note": {"before": before_note, "after": clean}})
+        return after_rows
+
+    @staticmethod
+    def _stock_totals_from_rows(rows) -> dict:
+        out = {"shelf": 0, "backstock": 0, "total": 0}
+        for row in rows or []:
+            qty = max(0, int(row.get("quantity") or 0)
+                      - int(row.get("thrown_away") or 0))
+            loc = normalize_location(row.get("location"))
+            out[loc] += qty
+            out["total"] += qty
+        return out
+
+    def audit_stock(self, upc: str, expiration_date: str, shelf, backstock,
+                    source_db: str = "", today: date | None = None,
+                    history: bool = True) -> list[dict]:
+        """Quick admin recount for one product/expiration date (no wizard).
+
+        Replaces every shelf/backstock lot for that date with the entered
+        remaining counts, preserving the shared note and marking the change
+        with an ``audit-stock`` history entry (undoable).
+        """
+        upc = self._check_upc(upc)
+        exp = parse_date_input(expiration_date, today=today)
+        shelf_qty = parse_quantity(shelf)
+        back_qty = parse_quantity(backstock)
+        now = now_iso()
+        with self._lock:
+            rows = self._date_rows_locked(upc, exp)
+            before_rows = [self._entry_snapshot(r) for r in rows]
+            before_totals = self._stock_totals_from_rows(before_rows)
+            group_note = combine_notes(r["note"] for r in rows)
+            if not source_db:
+                for row in rows:
+                    if row["source_db"]:
+                        source_db = str(row["source_db"])
+                        break
+            for row in rows:
+                self._add_tombstone_locked(row)
+            self.conn.execute(
+                "DELETE FROM expirations WHERE upc = ? AND expiration_date = ?",
+                (upc, exp))
+            for loc, qty in (("shelf", shelf_qty), ("backstock", back_qty)):
+                if qty <= 0:
+                    continue
+                self.conn.execute(
+                    """INSERT INTO expirations
+                       (upc, expiration_date, quantity, source_db, location,
+                        entry_mode, thrown_away, note, client_key,
+                        recorded_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, ?, ?)""",
+                    (upc, exp, qty, (source_db or "").strip(), loc,
+                     group_note, f"desk-{uuid.uuid4().hex}", now, now))
+            self._mark_dirty_locked()
+            self.conn.commit()
+            after_rows = [self._entry_snapshot(r)
+                          for r in self._date_rows_locked(upc, exp)]
+            after_totals = self._stock_totals_from_rows(after_rows)
+            if history:
+                target = f"{upc}|{exp}"
+                summary = (
+                    f"Stock audit (expires {exp}) · UPC {upc} — "
+                    f"Shelf {before_totals['shelf']} → {shelf_qty} · "
+                    f"Backstock {before_totals['backstock']} → {back_qty} "
+                    f"(total {before_totals['total']} → "
+                    f"{shelf_qty + back_qty} units)")
+                before = {"upc": upc, "expiration_date": exp,
+                          "note": group_note, "rows": before_rows}
+                after = {"upc": upc, "expiration_date": exp,
+                         "note": group_note, "rows": after_rows}
+                self._record_history_locked(
+                    "audit-stock", target, summary, before, after,
+                    {
+                        "shelf": {"before": before_totals["shelf"], "after": shelf_qty},
+                        "backstock": {"before": before_totals["backstock"], "after": back_qty},
+                        "total": {"before": before_totals["total"],
+                                  "after": shelf_qty + back_qty},
+                    })
+        return after_rows
 
     def delete_entry(self, entry_id, history: bool = True) -> bool:
         with self._lock:
@@ -1368,9 +1569,89 @@ def enrich_entry(row: dict, catalog: ReferenceCatalog | None,
         "days_until": days_until(row["expiration_date"], today),
         "status": label,
         "level": level,
+        "note": normalize_note(row.get("note")),
         "recorded_at": row.get("recorded_at") or "",
         "updated_at": row.get("updated_at") or "",
     }
+
+
+def group_entries(rows: list[dict]) -> list[dict]:
+    """Merge enriched rows by (UPC, expiration date) for the status list.
+
+    Shelf and backstock lots for the same product/date become one listing row
+    with both split quantities.  Different expiration dates stay separate so
+    a product only shows multiple entries when it has multiple date lots.
+    ``lots`` keeps the underlying shelf/backstock rows for details + actions.
+    """
+    groups: dict[str, dict] = {}
+    for row in rows or []:
+        upc = str(row.get("upc") or "")
+        exp = str(row.get("expiration_date") or "")
+        key = f"{upc}|{exp}"
+        g = groups.get(key)
+        if g is None:
+            g = {
+                "key": key,
+                "id": int(row.get("id") or 0),
+                "ids": [],
+                "upc": upc,
+                "expiration_date": exp,
+                "title": row.get("title") or "",
+                "brand": row.get("brand") or "",
+                "category": row.get("category") or "",
+                "size": row.get("size") or "",
+                "source_db": row.get("source_db") or "",
+                "status": row.get("status") or "",
+                "level": row.get("level") or "ok",
+                "days_until": row.get("days_until"),
+                "lots": [],
+                "shelf_rows": [],
+                "backstock_rows": [],
+                "shelf_quantity": 0, "shelf_thrown": 0, "shelf_remaining": 0,
+                "backstock_quantity": 0, "backstock_thrown": 0, "backstock_remaining": 0,
+                "quantity": 0, "thrown_away": 0, "remaining_quantity": 0,
+                "recorded_at": "", "updated_at": "",
+                "_note_parts": [],
+            }
+            groups[key] = g
+        for field in ("title", "brand", "category", "size", "source_db"):
+            if not g.get(field) and row.get(field):
+                g[field] = row[field]
+        if not g.get("title") and row.get("title"):
+            g["title"] = row["title"]
+        if row.get("recorded_at") and str(row["recorded_at"]) > str(g.get("recorded_at") or ""):
+            g["recorded_at"] = row["recorded_at"]
+        if row.get("updated_at") and str(row["updated_at"]) > str(g.get("updated_at") or ""):
+            g["updated_at"] = row["updated_at"]
+        qty = int(row.get("quantity") or 0)
+        thrown = int(row.get("thrown_away") or 0)
+        remaining = max(0, int(row.get("remaining_quantity", qty - thrown) or 0))
+        loc = normalize_location(row.get("location"))
+        g["ids"].append(int(row.get("id") or 0))
+        g["lots"].append(row)
+        g[f"{loc}_rows"].append(row)
+        g[f"{loc}_quantity"] += qty
+        g[f"{loc}_thrown"] += thrown
+        g[f"{loc}_remaining"] += remaining
+        g["quantity"] += qty
+        g["thrown_away"] += thrown
+        g["remaining_quantity"] += remaining
+        text = normalize_note(row.get("note"))
+        if text and text not in g["_note_parts"]:
+            g["_note_parts"].append(text)
+    out = []
+    for g in groups.values():
+        parts = g.pop("_note_parts", [])
+        g["notes"] = parts
+        g["note"] = " · ".join(parts)
+        g["locations"] = [
+            loc for loc in LOCATIONS if g.get(f"{loc}_rows")
+        ]
+        g["lots"].sort(key=lambda r: (
+            LOCATIONS.index(normalize_location(r.get("location"))),
+            int(r.get("id") or 0)))
+        out.append(g)
+    return out
 
 
 def build_entries(store: SpoilageStore, catalog: ReferenceCatalog | None,
@@ -1387,7 +1668,7 @@ def filter_entries(rows: list[dict], query: str) -> list[dict]:
     q = (query or "").strip().lower()
     if not q:
         return list(rows)
-    keys = ("upc", "title", "brand", "category", "source_db")
+    keys = ("upc", "title", "brand", "category", "source_db", "note")
     return [r for r in rows
             if any(q in str(r.get(k) or "").lower() for k in keys)]
 

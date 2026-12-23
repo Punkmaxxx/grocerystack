@@ -188,6 +188,16 @@ async function handleApi(request, env, url, ctx) {
     if (!auth.permissions.canWriteSpoilage) return forbid();
     return spoilage.handleInventoryCheck(request, env, auth);
   }
+  if (path === "/api/expirations/note" && method === "POST") {
+    if (!auth.permissions.canWriteSpoilage) return forbid();
+    return spoilage.handleSetEntryNote(request, env, auth);
+  }
+  if (path === "/api/expirations/audit-stock" && method === "POST") {
+    if (!auth.permissions.canAuditStock) {
+      return forbid("Admin permission is required to audit stock.");
+    }
+    return spoilage.handleAuditStock(request, env, auth);
+  }
   if (path === "/api/sync/spoilage" && method === "POST") {
     if (!auth.permissions.canWriteSpoilage) return forbid();
     return spoilage.handleSyncSpoilage(request, env, auth);

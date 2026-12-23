@@ -34,8 +34,8 @@ from datetime import date, datetime
 from spoilage_db import (EXPORT_FIELDS, REPORT_DAYS, ReferenceCatalog,
                          SpoilageStore, build_entries, daily_report_text,
                          expiring_entries, export_rows, filter_entries,
-                         is_valid_gtin, normalize_code, parse_date_input,
-                         parse_quantity)
+                         group_entries, is_valid_gtin, normalize_code,
+                         parse_date_input, parse_quantity)
 from spoilage_mail import (daily_email_due, load_mail_config,
                            send_report_email)
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
@@ -56,21 +56,27 @@ def _fmt_table_row(entry: dict) -> str:
 def _print_list(store, catalog, search="", source_db=None):
     rows = build_entries(store, catalog, source_db=source_db)
     rows = filter_entries(rows, search)
-    rows.sort(key=lambda r: (r["expiration_date"], r["id"]))
-    if not rows:
+    groups = group_entries(rows)
+    groups.sort(key=lambda r: (r.get("expiration_date") or "",
+                               r.get("upc") or "", r.get("key") or ""))
+    if not groups:
         print("No expiration entries.")
         return
-    print(f"{'id':<5} {'expires':<10} {'status':<15} {'stock':>5}  "
-          f"{'location':<9} {'upc':<14} product")
-    for e in rows:
-        stock = int(e.get("remaining_quantity", e.get("quantity", 0)))
-        thrown = int(e.get("thrown_away") or 0)
+    print(f"{'expires':<10} {'status':<15} {'stock':>5}  "
+          f"{'shelf/back':<12} {'upc':<14} product")
+    for g in groups:
+        stock = int(g.get("remaining_quantity", g.get("quantity", 0)) or 0)
+        thrown = int(g.get("thrown_away") or 0)
         stock_text = str(stock) + (f"(-{thrown})" if thrown else "")
-        print(f"{e['id']:<5} {e['expiration_date']:<10} {e['status']:<15} "
-              f"{stock_text:>8}  {e.get('location', 'backstock'):<9} "
-              f"{e['upc']:<14} "
-              f"{e['title'] or '(unknown product)'}"
-              + (f" [{e['source_db']}]" if e["source_db"] else ""))
+        shelf = int(g.get("shelf_remaining") or 0)
+        back = int(g.get("backstock_remaining") or 0)
+        note = " ".join(str(g.get("note") or "").split())
+        print(f"{g.get('expiration_date', ''):<10} {g.get('status', ''):<15} "
+              f"{stock_text:>8}  {f'S {shelf} B {back}':<12} "
+              f"{g.get('upc', ''):<14} "
+              f"{g.get('title') or '(unknown product)'}"
+              + (f" [{g['source_db']}]" if g.get("source_db") else "")
+              + (f" · Note: {note}" if note else ""))
 
 
 def _print_stats(store, days_ahead):

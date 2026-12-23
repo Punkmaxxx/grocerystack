@@ -31,6 +31,24 @@ Spoiled stock can be **marked thrown away**: selecting an entry and pressing
 confirm the row stays visible with **strikethrough**, stock/report quantities
 subtract the thrown units, and fully thrown entries drop out of reports.
 
+**Merged shelf/backstock list + Details + shared notes.** Shelf and backstock
+lots for the same product and expiration date are shown as **one listing row**
+(Stock column shows remaining units, Shelf / Back column shows `S n · B n`);
+multiple entries only appear when the same product has **different expiration
+dates**. Select a row and press **Details…** (or double-click) to see every
+shelf/backstock lot for that date, edit/throw away/delete individual lots, and
+edit a **shared note** (shown on the row and synced to D1) to tell other
+workers or managers what action is needed. Desktop edits/throws/deletes on a
+merged multi-lot row open Details so the right lot can be chosen; the CLI
+`--list` prints grouped rows with `S n B n` and notes.
+
+**Admin-only Audit stock…** is a quick recount path for admins (no inventory
+check wizard): select a row, enter the new shelf and backstock counts, and
+save. It replaces that product/date's lots, keeps the shared note, mirrors
+Barcode Inventory shelf/backstock/total stock, logs an `audit-stock` history
+entry and is undoable. Non-admin accounts see the button disabled and the web
+endpoint rejects them with 403.
+
 Each entry goes into a spoilage store and shows up in an **expiration status
 list** (Expired / Today / Tomorrow / In N days). Spoilage is an extension of
 the scanner inventory: every stock-changing operation (delivery check-in,
@@ -43,13 +61,15 @@ daily email is the same week report in plain text + color-coded HTML.
 
 ## Current status (2026-12-22)
 
-- Cloudflare Worker + D1 `spoilage-tracker-db` (migrations `0001`–`0017` applied, latest `0017_manually_populated.sql`); CoPOS uses a separate D1 `copos-tracker-db` (deployment IDs and store counts are omitted from this repo's docs).
-- Tests: web `npm test` **100/100**; desktop `test_spoilage` **47/47**; `barcode-inventory` **171/171**; `copos-bridge` **55/55** (+1 integration); `copos-sim` **42/42**.
-- Latest web/desktop changes: **CoPOS Bridge Amend CoPOS DB tab** (web third tab: permanent cloud `copos_items` updates from ITEMS/XLSX, IPTMP pricing, movement and sale files; preview old→new, field groups, blank protection, ack + confirm, automatic cloud backup in `copos-tracker-db` migration `0018_copos_amend_backups.sql`, backups list + admin restore; desktop peer tab with local BackupLedger auto-backup/restore; Worker `REDACTED-DEPLOYMENT-ID`, shell v49), **Barcode Inventory audit inventory override dialog + Spoilage check deep link** (`/api/spoilage/stock?upc=…` dated stock lookup, `/spoilage/?inventory_check=…` prefilled inventory-check deep link and desktop `--inventory-check/--shelf/--backstock/--total` args; web Worker `REDACTED-DEPLOYMENT-ID`, shell v48), **inventory-check confirm dialog + absolute Barcode Inventory stock parity**, multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
+- Cloudflare Worker + D1 `spoilage-tracker-db` (migrations `0001`–`0017` applied, latest `0017_manually_populated.sql`; `0019_spoilage_entry_notes.sql` adds the `note` column via `d1 execute`); CoPOS uses a separate D1 `copos-tracker-db` (deployment IDs and store counts are omitted from this repo's docs).
+- Tests: web `npm test` **105/105**; desktop `test_spoilage` **55/55**; `barcode-inventory` **171/171**; `copos-bridge` **55/55** (+1 integration); `copos-sim` **42/42**.
+- Latest web/desktop changes: **merged shelf/backstock listing + Details + shared entry notes + admin-only Audit stock recount** (same product+date shelf/back lots combine into one row showing `S n · B n` and a note; multiple rows only for different date lots; Details… lists both locations with per-lot edit/throw/delete and shared note save; admin Audit stock replaces date lots without the wizard, preserves notes, mirrors Barcode Inventory and is undoable; CLI grouped list; web Worker `REDACTED-DEPLOYMENT-ID`, shell v50), **CoPOS Bridge Amend CoPOS DB tab** (web third tab: permanent cloud `copos_items` updates from ITEMS/XLSX, IPTMP pricing, movement and sale files; preview old→new, field groups, blank protection, ack + confirm, automatic cloud backup in `copos-tracker-db` migration `0018_copos_amend_backups.sql`, backups list + admin restore; desktop peer tab with local BackupLedger auto-backup/restore; shell v49), **Barcode Inventory audit inventory override dialog + Spoilage check deep link** (`/api/spoilage/stock?upc=…` dated stock lookup, `/spoilage/?inventory_check=…` prefilled inventory-check deep link and desktop `--inventory-check/--shelf/--backstock/--total` args), **inventory-check confirm dialog + absolute Barcode Inventory stock parity**, multi-user workflow (Finished tasks, Aisle reset label, Inbox read/clear fixes), price batches with auto-detect aisle add-line, category parity/approval layer + responsive audit modal (web/desktop parity), inventory table SRP/Cost/Vendor compact fixed columns and wider layout, CoPOS Bridge scope-driven target + Write selected databases + Deselect all + single-target source bar + new-item safety defaults/confirmation.
 
 ## Features
 
 - **Desktop spoilage log** — scan-to-log expiration dates and incoming stock with delivery and inventory-check modes, including the final **“Confirm this is all the stock”** step before an inventory check saves.
+- **Merged shelf/backstock listing + Details + shared notes** — same product and expiration date lots combine into one row (Stock remaining; Shelf / Back `S n · B n`); multiple rows only for distinct date lots. Details… lists every shelf and backstock lot, allows per-lot Edit / Throw away / Delete, and edits a shared up-to-1000-character note shown on the row to flag action needed for workers/managers. Notes are saved to every lot in the date group, sync desktop↔D1, appear in exports/search/CLI list and are preserved by inventory checks and stock audits.
+- **Admin-only Audit stock…** — quick shelf/backstock recount without the wizard: admin selects a listing row, enters new shelf and backstock totals, and saves. Replaces that date's lots, preserves the shared note, mirrors Barcode Inventory shelf/backstock/total stock, logs `audit-stock` edit history and supports Undo. Permission `canAuditStock` is admin-only in web/desktop UI and enforced server-side (`POST /api/expirations/audit-stock` returns 403 for non-admins).
 - **Cloud CoPOS database amendment** — `/co-pos/bridge/` has a third **Amend CoPOS DB** tab that permanently applies CoPOS export files (items/XLSX, IPTMP pricing, movement report, sale file) to `COPOS_DB` (`copos-tracker-db`) with a preview of old → new values, field-group selection, blank-value protection, acknowledgement + confirmation, automatic pre-write cloud backup/restore, and matching desktop `copos-bridge` parity (automatic BackupLedger snapshot + Backups restore).
 - **Barcode Inventory audit override link** — Barcode Inventory's Audit inventory mode now shows an Override stock count dialog; when the confirmed total conflicts with Spoilage Tracker dated stock it prompts a Spoilage check and links directly to this app's Inventory check with the item/totals prefilled (web opens `/spoilage/?inventory_check=UPC&shelf=S&backstock=B&total=N`; desktop launches `spoilage_app.py --inventory-check UPC --shelf S --backstock B --total N`). The web Worker also exposes `GET /api/spoilage/stock?upc=…` for that dated-stock comparison.
 - **Barcode Inventory absolute stock parity** — Spoilage Tracker is an extension of the barcode scanner inventory. Confirmed inventory checks replace the location's lots, then set the matching Barcode Inventory product to the exact same shelf stock, backstock and total quantity on hand (`shelf_stock`, `back_stock`, `quantity_on_hand`). Delivery check-ins, edits, thrown-away marks, deletes, undos and desktop cloud syncs mirror the resulting remaining totals too. On desktop this writes the matching local `barcode-inventory/databases/<aisle>.db` product row directly and lets the next spoilage cloud sync update D1; on web the Worker updates `inventory_products` in D1 with optimistic revision CAS and per-field metadata. If the inventory row is missing/deleted the check still reports it clearly instead of silently claiming parity.
@@ -69,7 +89,7 @@ daily email is the same week report in plain text + color-coded HTML.
 - **CoPOS Bridge new-item safety** — **Do not create new items** is checked by default on web; if unchecked, hitting Apply import asks "Are you sure you want to write X new items?" (X = new CoPOS codes × target databases; Cancel writes nothing). Desktop **Create new items** defaults off and confirms the count when enabled.
 - **CoPOS Bridge item import targeting** — web Import ← CoPOS Target dropdown follows the checked **Databases to update / scope**: each checked DB individually, **Write selected databases (N)** when >1 are checked (matched rows updated in every checked DB containing the UPC; new items created in each checked DB unless Do not create new items is on), plus New database label…; **Deselect all databases** clears scope; counts/export share the checked scope. Desktop Import tab has a **Database / source** bar (Folder… / DB file… / Barcode DBs / Reload), defaults to the barcode-inventory databases folder (sim DB only fallback), and shows all aisle scopes/targets.
 - **Inventory web table columns** — `/inventory/` shows sortable **SRP, Cost, Vendor** columns compactly at the right of Size (vendor after cost) with fixed compact column widths (Size 92px, SRP/Cost 52px, Vendor 76px; Product takes remaining width); desktop layout up to 1600px, fits 1280/1440 without horizontal scroll; mobile cards keep the 3-row essentials (SRP/Cost/Qty; vendor in mobile Table mode).
-- **Resizable inventory table columns (web)** — drag the right edge of any `/inventory/` header (`.col-resizer`, visible accent line on hover) to resize that column; column widths persist per browser in `localStorage` (`inventory_column_widths_v1`) and exact pixel table width keeps all columns stable while Product absorbs compact-column deltas. Double-click a handle to reset that column to its default; header sorting still works (resize clicks are guarded and labels live in `.th-label` so handles survive re-renders). Tested in `tests/inventory-columns.test.mjs` (web **89/89**); production Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v49`.
+- **Resizable inventory table columns (web)** — drag the right edge of any `/inventory/` header (`.col-resizer`, visible accent line on hover) to resize that column; column widths persist per browser in `localStorage` (`inventory_column_widths_v1`) and exact pixel table width keeps all columns stable while Product absorbs compact-column deltas. Double-click a handle to reset that column to its default; header sorting still works (resize clicks are guarded and labels live in `.th-label` so handles survive re-renders). Tested in `tests/inventory-columns.test.mjs` (web **105/105**); production Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v50`.
 - **Cloud apps at `store.example.invalid`** — `/spoilage/`, `/inventory/` and the `/co-pos/` area (blue-screen CoPOS simulator + inventory ↔ CoPOS bridge) share one login, D1 database and reference catalogue. The clean CoPOS adapter contract (field mappings, header templates, synthetic fixture packs, reversible pre-write backup/ledger/restore contract) is owned by [`copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 - **Inventory product fields** — SRP, Cost, Vendor, Shelf stock, Back stock and a **Discontinued / no longer available** flag (kept in the database for reference; web inventory shows it in product details and as a row badge), with an edit-window recount warning when shelf + back does not equal quantity on hand.
 - **Multi-select bulk actions & category management** — desktop and web inventory apply `+1`/`−1` quantity, category changes, discontinued toggles, delete, re-lookup and **Move to:** another aisle database (with optional discontinued status) across selected rows; both have a **Manage categories…** dialog to rename a category across every database or delete it when unused (desktop updates all local DBs and syncs a single category op; web uses admin `PATCH`/`DELETE /api/inventory/categories`).
@@ -113,14 +133,36 @@ daily email is the same week report in plain text + color-coded HTML.
   B totals when the location is chosen (defaults 0 if absent). The desktop CLI
   accepts `--inventory-check UPC --shelf S --backstock B --total N` and does
   the same on startup.
-- **Expiration status list** — every entry with Status, Expires, UPC/EAN,
-  Product, Brand, Category, Stock, Location, Source and Logged columns.
-  Color codes: **today red, tomorrow orange, in 2 days yellow** (expired dark
-  red), sorted by expiration date by default, and **sortable by any heading**
-  (click for ascending ▲, click again for descending ▼). Live search across
-  product/brand/UPC/category/source; **Reference database** dropdown filters by
-  aisle. A header red-flag notice appears when a product has ≥12 units expiring
-  in days 3-4.
+- **Expiration status list** — shelf and backstock lots for the same product
+  and expiration date render as **one merged row** with Status, Expires,
+  UPC/EAN, Product, Brand, Category, Stock (total remaining), **Shelf / Back**
+  (`S n · B n`), **Note**, Source and Logged columns. Different expiration
+  dates remain separate rows. Color codes: **today red, tomorrow orange, in 2
+  days yellow** (expired dark red), sorted by expiration date by default, and
+  **sortable by any heading** (click for ascending ▲, click again for
+  descending ▼). Live search across product/brand/UPC/category/source/note;
+  **Reference database** dropdown filters by aisle. A header red-flag notice
+  appears when a product has ≥12 units expiring in days 3-4.
+- **Details… (merged entry details + shared note)** — toolbar **Details…** or
+  double-click opens `EntryDetailsDialog`: product/UPC/date summary, total
+  remaining, shelf/backstock splits, and a per-lot list identifying each
+  Shelf/Backstock lot, quantity, remaining/thrown units, entry mode and logged
+  time. Each lot has **Edit lot… / Throw away… / Delete lot** buttons (honoring
+  role permissions and `canDeleteSpoilage`), and the dialog edits the shared
+  **Note** (max 1000 characters) shown on the listing row; saving writes that
+  note to every lot in the product/date group, logs `note-edit` history and
+  supports undo. Web parity: `#detailsModal` in `/spoilage/`.
+- **Audit stock… (admin-only quick recount)** — admin-only `canAuditStock`
+  toolbar button (also disabled without a selected row) opens
+  `StockAuditDialog` prefilled with that date's current shelf/backstock
+  totals. Confirming whole-number counts without the inventory-check wizard
+  atomically replaces that product/date's lots (zero clears them), preserves
+  the shared note, logs `audit-stock` history/undo, and mirrors Barcode
+  Inventory shelf/backstock/total (`shelf_stock`, `back_stock`,
+  `quantity_on_hand`) on desktop and web; audit recap warns if the Barcode
+  Inventory row is missing. Non-admins are blocked in UI and web returns 403.
+- **Mark thrown away** — select an entry and press **Thrown away…**; a merged
+  multi-lot listing opens Details so a specific lot can be chosen.
 - **Undo changes… (per-user recent edits)** — the toolbar has an **Undo
   changes…** button (web: `/spoilage/` toolbar) that opens a query window
   listing the last 10 edits by the signed-in user (desktop: OS login unless
@@ -135,7 +177,8 @@ daily email is the same week report in plain text + color-coded HTML.
   `restore` flag in the desktop↔D1 sync payload so an undone delete resurrects
   the tombstoned D1 entry (rows awaiting restore are protected from the deleted
   list until acknowledged).
-- **Mark thrown away** — select an entry and press **Thrown away…**; a popup
+- **Mark thrown away** — select an entry and press **Thrown away…**; a merged
+  multi-lot listing opens Details so a specific lot can be chosen. A popup
   asks **How many units were thrown away?** (prefilled with the full entry
   quantity when unmarked, or the current thrown amount when already marked;
   enter 0 to clear the mark). Confirm writes `thrown_away` (cannot exceed the
@@ -865,6 +908,7 @@ CREATE TABLE expirations (
     location        TEXT NOT NULL DEFAULT 'backstock', -- shelf | backstock
     entry_mode      TEXT NOT NULL DEFAULT 'delivery',  -- delivery | inventory
     thrown_away     INTEGER NOT NULL DEFAULT 0, -- units thrown away/spoiled
+    note            TEXT NOT NULL DEFAULT '',   -- shared note for the upc+expiration_date group (max 1000)
     recorded_at     TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     client_key      TEXT,                       -- stable desktop<->D1 sync key
@@ -896,9 +940,9 @@ name in barcode-inventory shows up here automatically.
 
 | File | Purpose |
 |---|---|
-| `spoilage_app.py` | Tkinter GUI: scanner-burst detection, mode selector, status table (color + strikethrough thrown tags), `ExpiryDialog` (delivery date + units + location + current stock), `InventoryCheckDialog` (location → total → lot loop), `ThrowawayDialog` (units thrown away), `RecipientsDialog`, `ReportDialog`, export, reference filter |
+| `spoilage_app.py` | Tkinter GUI: scanner-burst detection, mode selector, status table (merged shelf/backstock rows, Shelf / Back split, shared note column, color + strikethrough thrown tags), `ExpiryDialog`, `InventoryCheckDialog` (location → total → lot loop), `EntryDetailsDialog` (per-lot list + shared note), `StockAuditDialog` (admin quick recount), `ThrowawayDialog`, `RecipientsDialog`, `ReportDialog`, export, reference filter |
 | `spoilage_cli.py` | Terminal CLI: interactive scan/expiry prompting plus `throw <id> <units>`, `--report` / `--list` / `--stats` / `--export`, `--email`, `--daemon`, `--sync` |
-| `spoilage_db.py` | Reference catalogue reader (dir or JSON snapshot), spoilage SQLite store + `meta`, date/quantity validation, location/inventory-check replacement, thrown-away tracking + remaining quantity, current stock, status rules, red-flag grouping, daily report text, export rows |
+| `spoilage_db.py` | Reference catalogue reader (dir or JSON snapshot), spoilage SQLite store + `meta`, date/quantity validation, location/inventory-check replacement, thrown-away tracking + remaining quantity, `group_entries` merged shelf/backstock grouping + shared `note`/`combine_notes`, `audit_stock` quick recount, current stock, status rules, red-flag grouping, daily report text, export rows |
 | `spoilage_mail.py` | SMTP config (`spoilage-mail.json`/env), plain+HTML report email, send, daily-schedule helpers |
 | `spoilage_sync.py` | D1 two-way sync (`cloud_sync_now`/`resolve_cloud`, per-field base merge, tombstones) + GitHub Contents backup (`sync_now`/`build_bundle`); config/token resolution |
 | `spoilage-mail.example.json` | Template for git-ignored `spoilage-mail.json` |
@@ -910,14 +954,14 @@ name in barcode-inventory shows up here automatically.
 | `web/public/camera-scan.js` | Shared mobile camera scanner overlay: mobile detection, `getUserMedia`, viewfinder + torch/flip, native BarcodeDetector + ZXing WASM fallback, permission recovery |
 | `web/public/camera-scan.css` | Camera overlay + mobile-only app redesign (scan card, card tables, bottom action bar, bottom-sheet modals, safe areas) |
 | `web/public/vendor/` | Self-hosted barcode-detector IIFE + `zxing_reader.wasm` (+ third-party licenses) |
-| `web/tests/` | Node test suite (`npm test`, 89 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log (page-load/login logging, merged change feed, filters, 403/token denial) |
+| `web/tests/` | Node test suite (`npm test`, 105 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
 | `HANDOFF.md` | Handoff notes: cloud architecture, deploy/run, offline/sync, pitfalls, next steps |
 
 ## Tests
 
 ```bash
-xvfb-run -a python3 -m unittest test_spoilage -v   # 39 tests (36 headless + 3 Xvfb workflow GUI tests; skips GUI without DISPLAY)
-cd web && npm test                     # 86 Node tests (all web suites incl. bridge, price batches, category changes, workflow)
+xvfb-run -a python3 -m unittest test_spoilage -v   # 55 tests (including Xvfb workflow GUI tests; skips GUI without DISPLAY)
+cd web && npm test                     # 105 Node tests (all web suites incl. merge/notes/audit stock, bridge, price batches, category changes, workflow)
 ```
 
 ## Notes & limits
@@ -925,8 +969,10 @@ cd web && npm test                     # 86 Node tests (all web suites incl. bri
 - This app is for **existing products**: create/identify products with the
   barcode-inventory scanner app first; then scan them here to log expiration
   dates and incoming stock.
-- Multiple entries per UPC are allowed (different expiration dates/batches
-  from different deliveries) — each scan adds a new batch row.
+- Shelf and backstock lots for the same UPC + expiration date are shown as one
+  merged listing row; multiple rows per UPC appear when expiration dates
+  differ (each distinct date lot stays separate). Raw rows remain one lot per
+  location/entry so stock parity and per-lot Details actions stay exact.
 - Anomaly detection (repeatedly spoiled cases, etc.) is planned for a later
   iteration; the entry log (upc, date, stock, timestamp, source) is the base
   data for it.

@@ -176,7 +176,7 @@ SIBLING_CLOUD_CONFIGS = (
     BASE_DIR / "cloud-sync.json",
 )
 SYNC_DATA_FIELDS = ("expiration_date", "quantity", "location", "entry_mode",
-                    "thrown_away", "source_db")
+                    "thrown_away", "source_db", "note")
 
 
 def resolve_cloud(cfg: SyncConfig, env=None, allow_sibling: bool = True):
@@ -337,6 +337,7 @@ def cloud_sync_now(config: SyncConfig | None = None,
                 "entry_mode": str(row.get("entry_mode") or "delivery"),
                 "thrown_away": int(row.get("thrown_away") or 0),
                 "source_db": str(row.get("source_db") or ""),
+                "note": str(row.get("note") or ""),
                 "recorded_at": str(row.get("recorded_at") or ""),
                 "updated_at": str(row.get("updated_at") or ""),
             }

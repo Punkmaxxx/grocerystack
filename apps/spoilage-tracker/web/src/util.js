@@ -273,6 +273,7 @@ export function permissionsFor(role) {
     canAuditInventory: writes,
     canWriteSpoilage: writes,
     canDeleteSpoilage: isAdmin || isManager,
+    canAuditStock: isAdmin,
     canManageRecipients: isAdmin,
     canSendReportEmail: isAdmin,
     canManageTasks: isAdmin || isManager,

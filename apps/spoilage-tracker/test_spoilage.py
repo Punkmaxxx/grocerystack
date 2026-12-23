@@ -470,6 +470,186 @@ class TestEnrichedViewsAndReport(TempDirCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
 
+class TestMergedListingsNotesAudit(TempDirCase):
+    def setUp(self):
+        super().setUp()
+        self.store = sd.SpoilageStore(self.tmp / "merged.db")
+        self.upc = "036000291452"
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        finally:
+            super().tearDown()
+
+    def test_group_entries_merges_shelf_backstock_same_date_and_keeps_date_lots(self):
+        a = self.store.add_entry(self.upc, "2027-01-10", 4, "Dairy",
+                                 today=TODAY, location="shelf")
+        b = self.store.add_entry(self.upc, "2027-01-10", 3, "Dairy",
+                                 today=TODAY, location="backstock")
+        self.store.add_entry(self.upc, "2027-01-10", 2, "Dairy",
+                             today=TODAY, location="shelf")
+        self.store.add_entry(self.upc, "2027-02-10", 5, "Dairy",
+                             today=TODAY, location="backstock")
+        self.store.update_entry(b["id"], thrown_away=1)
+        self.store.set_entry_note(self.upc, "2027-01-10", "  Check dates  ")
+        groups = sd.group_entries(
+            sd.build_entries(self.store, None, today=TODAY))
+        self.assertEqual(len(groups), 2)
+        first = groups[0]
+        self.assertEqual(first["key"], f"{self.upc}|2027-01-10")
+        self.assertEqual(first["expiration_date"], "2027-01-10")
+        self.assertEqual(first["shelf_quantity"], 6)
+        self.assertEqual(first["shelf_remaining"], 6)
+        self.assertEqual(first["backstock_quantity"], 3)
+        self.assertEqual(first["backstock_remaining"], 2)
+        self.assertEqual(first["quantity"], 9)
+        self.assertEqual(first["remaining_quantity"], 8)
+        self.assertEqual(first["thrown_away"], 1)
+        self.assertEqual(first["note"], "Check dates")
+        self.assertEqual([r["location"] for r in first["lots"]],
+                         ["shelf", "shelf", "backstock"])
+        second = groups[1]
+        self.assertEqual(second["expiration_date"], "2027-02-10")
+        self.assertEqual(second["remaining_quantity"], 5)
+        self.assertEqual(second["shelf_remaining"], 0)
+        self.assertEqual(second["backstock_remaining"], 5)
+        # Export rows now include the shared note.
+        exported = sd.export_rows(sd.build_entries(self.store, None, today=TODAY))
+        self.assertIn("note", exported[0])
+        self.assertTrue(any(r["note"] == "Check dates" for r in exported))
+
+    def test_set_entry_note_updates_all_group_lots_and_undoes(self):
+        a = self.store.add_entry(self.upc, "2027-01-10", 4, "Dairy",
+                                 today=TODAY, location="shelf")
+        b = self.store.add_entry(self.upc, "2027-01-10", 3, "Dairy",
+                                 today=TODAY, location="backstock")
+        other = self.store.add_entry(self.upc, "2027-02-10", 2, "Dairy",
+                                     today=TODAY, location="shelf")
+        rows = self.store.set_entry_note(self.upc, "2027-01-10", " Rotate first ")
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["note"] == "Rotate first" for r in rows))
+        self.assertEqual(self.store.get_entry(other["id"])["note"], "")
+        edit = self.store.recent_edits(4)[0]
+        self.assertEqual(edit["action"], "note-edit")
+        self.assertIn("Note edited", edit["summary"])
+        self.store.set_entry_note(self.upc, "2027-01-10", "Second note")
+        second_edit = self.store.recent_edits(4)[0]
+        ok, msg = self.store.undo_history_entry(second_edit["id"])
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.store.get_entry(a["id"])["note"], "Rotate first")
+        self.assertEqual(self.store.get_entry(b["id"])["note"], "Rotate first")
+        self.assertEqual(self.store.set_entry_note(self.upc, "2027-09-09", "x"), [])
+        with self.assertRaises(ValueError):
+            self.store.set_entry_note(self.upc, "2027-01-10", "x" * (sd.NOTE_MAX_LEN + 1))
+
+    def test_audit_stock_replaces_date_lots_preserves_note_and_undoes(self):
+        a = self.store.add_entry(self.upc, "2027-01-10", 5, "Dairy",
+                                 today=TODAY, location="shelf")
+        b = self.store.add_entry(self.upc, "2027-01-10", 3, "Dairy",
+                                 today=TODAY, location="backstock")
+        other = self.store.add_entry(self.upc, "2027-02-10", 4, "Dairy",
+                                     today=TODAY, location="shelf")
+        self.store.update_entry(a["id"], thrown_away=1)
+        self.store.set_entry_note(self.upc, "2027-01-10", "Rotate")
+        after = self.store.audit_stock(self.upc, "2027-01-10", 2, 6,
+                                       source_db="Dairy", today=TODAY)
+        self.assertEqual(
+            [(r["location"], r["quantity"], r["thrown_away"], r["note"],
+              r["entry_mode"]) for r in after],
+            [("shelf", 2, 0, "Rotate", "inventory"),
+             ("backstock", 6, 0, "Rotate", "inventory")])
+        untouched = self.store.get_entry(other["id"])
+        self.assertEqual((untouched["quantity"], untouched["note"]), (4, ""))
+        edit = self.store.recent_edits(4)[0]
+        self.assertEqual(edit["action"], "audit-stock")
+        self.assertIn("Shelf 4 → 2", edit["summary"])
+        self.assertIn("Backstock 3 → 6", edit["summary"])
+        ok, msg = self.store.undo_history_entry(edit["id"])
+        self.assertTrue(ok, msg)
+        restored = sorted(
+            (r["location"], r["quantity"], r["thrown_away"], r["note"])
+            for r in self.store.list_entries()
+            if r["upc"] == self.upc and r["expiration_date"] == "2027-01-10")
+        self.assertEqual(restored, [
+            ("backstock", 3, 0, "Rotate"),
+            ("shelf", 5, 1, "Rotate"),
+        ])
+        # A zero audit clears that date's lots.
+        self.store.audit_stock(self.upc, "2027-01-10", 0, 0,
+                               source_db="Dairy", today=TODAY)
+        gone = [r for r in self.store.list_entries()
+                if r["upc"] == self.upc and r["expiration_date"] == "2027-01-10"]
+        self.assertEqual(gone, [])
+        with self.assertRaises(ValueError):
+            self.store.audit_stock(self.upc, "2027-01-10", "many", 2)
+
+    def test_cloud_sync_carries_shared_note_both_ways(self):
+        entry = self.store.add_entry(self.upc, "2027-01-10", 3, "Dairy",
+                                     today=TODAY, location="shelf")
+        self.store.set_entry_note(self.upc, "2027-01-10", "First note")
+        cfg = ss.SyncConfig(enabled=True, repo="o/r",
+                            web_url="https://example.test", web_token="tok",
+                            actor="Desktop", device="Front PC")
+        seen = []
+
+        def cloud_from(row, rev=5, updated_at="2026-12-18T06:00:00Z", **over):
+            data = {
+                "id": 1, "client_key": row["client_key"], "upc": row["upc"],
+                "expiration_date": row["expiration_date"],
+                "quantity": int(row["quantity"]), "source_db": row["source_db"],
+                "location": row["location"], "entry_mode": row["entry_mode"],
+                "thrown_away": int(row.get("thrown_away") or 0),
+                "note": str(row.get("note") or ""),
+                "remaining_quantity": int(row["quantity"]) - int(row.get("thrown_away") or 0),
+                "recorded_at": row["recorded_at"], "updated_at": updated_at,
+                "rev": rev, "title": "x", "brand": "", "category": "",
+                "size": "", "field_updates": {},
+            }
+            data.update(over)
+            return data
+
+        def poster(url, token, payload, actor, device):
+            seen.append(payload)
+            row = payload["entries"][0]
+            return {"ok": True, "server_time": "2026-12-18T06:00:00Z",
+                    "entries": [cloud_from(row)], "deleted": [],
+                    "applied": {"created": 0, "updated": 0, "unchanged": 1,
+                                "deleted": 0, "conflicts": 0},
+                    "conflicts": [], "errors": []}
+
+        res = ss.cloud_sync_now(config=cfg, store=self.store, poster=poster)
+        self.assertEqual(res["errors"], [])
+        sent = seen[0]["entries"][0]
+        self.assertEqual(sent["note"], "First note")
+        row = self.store.get_entry(entry["id"])
+        self.assertEqual(row["note"], "First note")
+        self.assertIn("note", json.loads(row["cloud_base_json"]))
+
+        self.store.set_entry_note(self.upc, "2027-01-10", "Local note")
+
+        def poster2(url, token, payload, actor, device):
+            seen.append(payload)
+            local = payload["entries"][0]
+            self.assertEqual(local["base_fields"]["note"], "First note")
+            self.assertEqual(local["note"], "Local note")
+            return {"ok": True, "server_time": "2026-12-18T06:05:00Z",
+                    "entries": [cloud_from(local, rev=9,
+                                           updated_at="2026-12-18T06:05:00Z",
+                                           note="Cloud note")],
+                    "deleted": [],
+                    "applied": {"created": 0, "updated": 0, "unchanged": 1,
+                                "deleted": 0, "conflicts": 1},
+                    "conflicts": [{"field": "note", "label": "Note",
+                                   "local_value": "Local note",
+                                   "cloud_value": "Cloud note"}],
+                    "errors": []}
+
+        res2 = ss.cloud_sync_now(config=cfg, store=self.store, poster=poster2)
+        self.assertEqual(res2["conflicts"][0]["field"], "note")
+        self.assertEqual(self.store.get_entry(entry["id"])["note"], "Cloud note")
+
+
 class TestCLI(TempDirCase):
     def test_report_json_and_list(self):
         ref = self.tmp / "ref"
@@ -1753,6 +1933,233 @@ class TestDesktopWorkflow(TempDirCase):
         finally:
             con.close()
         self.assertEqual(row, (5, 0, 5))
+
+    def test_desktop_grouped_list_merges_shelf_backstock_same_date(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app._refresh_source_choices()
+        upc = "036000291452"
+        self.app.store.add_entry(upc, "2027-01-10", 4, "Dairy", location="shelf")
+        back = self.app.store.add_entry(upc, "2027-01-10", 3, "Dairy",
+                                        location="backstock")
+        self.app.store.update_entry(back["id"], thrown_away=1)
+        self.app.store.add_entry(upc, "2027-02-10", 2, "Dairy", location="shelf")
+        self.app.store.set_entry_note(upc, "2027-01-10", "Rotate now")
+        self.app.refresh_list()
+        self.root.update()
+        children = self.app.tree.get_children()
+        self.assertEqual(len(children), 2)
+        by_exp = {self.app.tree.item(k, "values")[1]: k for k in children}
+        first = self.app.tree.item(by_exp["2027-01-10"], "values")
+        self.assertEqual(first[2], upc)
+        self.assertEqual(first[3], "Whole Milk")
+        self.assertEqual(first[6], "6 (-1)")
+        self.assertEqual(first[7], "S 4 · B 2")
+        self.assertEqual(first[8], "Rotate now")
+        second = self.app.tree.item(by_exp["2027-02-10"], "values")
+        self.assertEqual(second[6], "2")
+        self.assertEqual(second[7], "S 2 · B 0")
+        # Selecting the merged row gives the group with both underlying lots.
+        self.app.tree.selection_set(by_exp["2027-01-10"])
+        self.root.update()
+        group = self.app._selected_group()
+        self.assertEqual(group["expiration_date"], "2027-01-10")
+        self.assertEqual(len(group["lots"]), 2)
+
+    def test_entry_details_dialog_lists_lots_and_saves_shared_note(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app._refresh_source_choices()
+        upc = "036000291452"
+        self.app.store.add_entry(upc, "2027-01-10", 4, "Dairy", location="shelf")
+        self.app.store.add_entry(upc, "2027-01-10", 3, "Dairy", location="backstock")
+        self.app.refresh_list()
+        self.root.update()
+        group = self.app._filtered_rows()[0]
+        product = self.app.catalog.lookup(upc)
+        calls = []
+
+        def on_note(note):
+            calls.append(note)
+            return True, note
+
+        dlg = self.spoilage_app.EntryDetailsDialog(
+            self.root, group, product=product, on_save_note=on_note,
+            can_write=True, can_delete=True)
+        try:
+            self.root.update()
+            kids = dlg.lots_tree.get_children()
+            self.assertEqual(len(kids), 2)
+            locations = [dlg.lots_tree.item(k, "values")[0] for k in kids]
+            self.assertEqual(locations, ["Shelf", "Backstock"])
+            dlg.note_text.delete("1.0", "end")
+            dlg.note_text.insert("1.0", "  Check dates  ")
+            dlg._save_note()
+            self.assertEqual(calls, ["Check dates"])
+            self.assertTrue(dlg.note_dirty)
+            self.assertIn("saved", dlg.note_status_var.get().lower())
+            dlg.lots_tree.selection_set(kids[1])
+            dlg._update_lot_buttons()
+            self.assertEqual(str(dlg.edit_lot_btn.cget("state")), "normal")
+            target_id = int(group["lots"][1]["id"])
+            dlg._choose_lot_action("throw")
+            self.assertEqual(dlg.action, ("throw", target_id))
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+        readonly = self.spoilage_app.EntryDetailsDialog(
+            self.root, group, product=product, on_save_note=None,
+            can_write=False, can_delete=False)
+        try:
+            self.root.update()
+            self.assertEqual(str(readonly.note_text.cget("state")), "disabled")
+            self.assertEqual(str(readonly.save_note_btn.cget("state")), "disabled")
+            self.assertEqual(str(readonly.edit_lot_btn.cget("state")), "disabled")
+            self.assertEqual(str(readonly.throw_lot_btn.cget("state")), "disabled")
+            self.assertEqual(str(readonly.delete_lot_btn.cget("state")), "disabled")
+        finally:
+            try:
+                if readonly.winfo_exists():
+                    readonly.destroy()
+            except Exception:
+                pass
+
+    def test_audit_stock_dialog_fields_and_validation(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        upc = "036000291452"
+        self.app.store.add_entry(upc, "2027-01-10", 4, "Dairy", location="shelf")
+        self.app.store.add_entry(upc, "2027-01-10", 3, "Dairy", location="backstock")
+        self.app.refresh_list()
+        self.root.update()
+        group = self.app._filtered_rows()[0]
+        product = self.app.catalog.lookup(upc)
+        calls = []
+
+        def on_save(shelf, back):
+            calls.append((shelf, back))
+            return True, {"shelf": shelf, "backstock": back}
+
+        dlg = self.spoilage_app.StockAuditDialog(self.root, product, group, on_save)
+        try:
+            self.root.update()
+            self.assertEqual(dlg.shelf_var.get(), "4")
+            self.assertEqual(dlg.back_var.get(), "3")
+            dlg.shelf_var.set("many")
+            self.assertEqual(dlg._submit(), "break")
+            self.assertTrue(dlg.err_var.get())
+            self.assertEqual(calls, [])
+            dlg.shelf_var.set("2")
+            dlg.back_var.set("6")
+            self.assertEqual(dlg._submit(), "break")
+            self.assertEqual(calls, [(2, 6)])
+            self.assertEqual(dlg.result, {"shelf": 2, "backstock": 6})
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+    def test_desktop_audit_stock_admin_only_and_updates_local_inventory(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app._refresh_source_choices()
+        upc = "036000291452"
+        self.app.store.add_entry(upc, "2027-01-10", 4, "Dairy", location="shelf")
+        self.app.store.add_entry(upc, "2027-01-10", 3, "Dairy", location="backstock")
+        self.app.refresh_list()
+        self.root.update()
+        key = self.app.tree.get_children()[0]
+        self.app.tree.selection_set(key)
+        self.root.update()
+
+        self.app.workflow_identity = {
+            "user": {"id": 2, "username": "mgr1", "display_name": "Manager One", "role": "manager"},
+            "permissions": {"canWriteSpoilage": True, "canDeleteSpoilage": True,
+                            "canManageRecipients": False, "canSendReportEmail": False,
+                            "canSyncWrite": False},
+            "aisles_restricted": False, "aisles": [], "must_change_password": False,
+        }
+        self.app._apply_workflow_permissions()
+        self.root.update()
+        self.assertEqual(str(self.app.audit_btn.cget("state")), "disabled")
+        orig_log = self.app._log
+        logs = []
+        self.app._log = logs.append
+        try:
+            self.app._audit_stock_selected()
+        finally:
+            self.app._log = orig_log
+        self.assertTrue(any("only admin" in m for m in logs))
+        self.assertEqual(self.app.store.list_entries()[0]["quantity"], 4)
+
+        self.app.workflow_identity = {
+            "user": {"id": 1, "username": "admin", "display_name": "Admin", "role": "admin"},
+            "permissions": {"canWriteSpoilage": True, "canDeleteSpoilage": True,
+                            "canManageRecipients": True, "canSendReportEmail": True,
+                            "canSyncWrite": True},
+            "aisles_restricted": False, "aisles": [], "must_change_password": False,
+        }
+        self.app._apply_workflow_permissions()
+        self.root.update()
+        self.assertEqual(str(self.app.audit_btn.cget("state")), "normal")
+
+        captured = {}
+        orig_dialog = self.spoilage_app.StockAuditDialog
+
+        class StubDialog:
+            def __init__(self, parent, product, group, on_save):
+                captured["product"] = product
+                captured["group"] = group
+                captured["on_save"] = on_save
+                self.result = None
+
+            def update_idletasks(self): pass
+            def winfo_width(self): return 560
+            def winfo_height(self): return 390
+            def winfo_rootx(self): return 0
+            def winfo_rooty(self): return 0
+            def geometry(self, *a, **k): pass
+            def grab_set(self): pass
+
+            def wait_window(self):
+                ok, payload = captured["on_save"](2, 6)
+                self.result = payload if ok else None
+
+        self.spoilage_app.StockAuditDialog = StubDialog
+        try:
+            self.app._audit_stock_selected()
+        finally:
+            self.spoilage_app.StockAuditDialog = orig_dialog
+        self.root.update()
+        rows = sorted(
+            (r["location"], r["quantity"], r["entry_mode"])
+            for r in self.app.store.list_entries()
+            if r["upc"] == upc and r["expiration_date"] == "2027-01-10")
+        self.assertEqual(rows, [("backstock", 6, "inventory"),
+                                ("shelf", 2, "inventory")])
+        self.assertEqual(self.app.store.recent_edits(4)[0]["action"], "audit-stock")
+        con = sqlite3.connect(Path(self.ref_dir) / "dairy.db")
+        try:
+            stock_row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand FROM products WHERE upc = ?",
+                (upc,)).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(stock_row, (2, 6, 8))
 
 
 if __name__ == "__main__":

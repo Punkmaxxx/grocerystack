@@ -6,6 +6,7 @@ import {
 } from "../src/fields.js";
 import {
   DEFAULT_REPORT_DAYS, RED_FLAG_DAYS, mapEntry, normalizeLocation,
+  groupEntries, normalizeNote, combineNotes,
   redFlagItems, redFlagLines,
 } from "../src/spoilage.js";
 import {
@@ -125,6 +126,36 @@ test("mapEntry exposes thrown, remaining and cloud client_key parity fields", ()
   assert.equal(mapped.remaining_quantity, 6);
   assert.equal(mapped.client_key, "desk-1");
   assert.equal(mapped.rev, 12);
+  assert.equal(mapped.note, "");
+});
+
+test("groupEntries merges shelf/backstock same-date lots and keeps date lots separate", () => {
+  assert.equal(normalizeNote("  Check \r\n dates  "), "Check \n dates");
+  assert.equal(combineNotes(["A", "A", "B"]), "A · B");
+  assert.throws(() => normalizeNote("x".repeat(1001)), /too long/);
+  const groups = groupEntries([
+    { ...entry("036000291452", "Whole Milk", 2, 4), id: 1, location: "shelf", note: "Check dates" },
+    { ...entry("036000291452", "Whole Milk", 2, 3), id: 2, location: "backstock", note: "Check dates", thrown_away: 1 },
+    { ...entry("036000291452", "Whole Milk", 2, 2), id: 3, location: "shelf" },
+    { ...entry("036000291452", "Whole Milk", 5, 7), id: 4, location: "backstock" },
+  ]);
+  assert.equal(groups.length, 2);
+  const first = groups.find((g) => g.expiration_date === off(2));
+  assert.equal(first.key, `036000291452|${off(2)}`);
+  assert.deepEqual(first.ids, [1, 2, 3]);
+  assert.equal(first.shelf_quantity, 6);
+  assert.equal(first.shelf_remaining, 6);
+  assert.equal(first.backstock_quantity, 3);
+  assert.equal(first.backstock_remaining, 2);
+  assert.equal(first.quantity, 9);
+  assert.equal(first.remaining_quantity, 8);
+  assert.equal(first.thrown_away, 1);
+  assert.equal(first.note, "Check dates");
+  assert.deepEqual(first.lots.map((r) => r.location), ["shelf", "shelf", "backstock"]);
+  const second = groups.find((g) => g.expiration_date === off(5));
+  assert.equal(second.remaining_quantity, 7);
+  assert.equal(second.shelf_remaining, 0);
+  assert.equal(second.backstock_remaining, 7);
 });
 
 test("recipient parsing, validation and report days", () => {

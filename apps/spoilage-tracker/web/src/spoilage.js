@@ -17,6 +17,85 @@ export const DEFAULT_REPORT_DAYS = 6; // today + next 6 = 7-day coming week
 export const RED_FLAG_DAYS = [3, 4];
 export const DEFAULT_RED_FLAG_UNITS = 12;
 export const LOCATIONS = ["shelf", "backstock"];
+export const NOTE_MAX_LEN = 1000;
+
+export function normalizeNote(value) {
+  const s = String(value ?? "").replace(/\r\n/g, "\n").trim();
+  if (s.length > NOTE_MAX_LEN) {
+    throw new Error(`Note is too long (max ${NOTE_MAX_LEN} characters).`);
+  }
+  return s;
+}
+
+export function combineNotes(values) {
+  const out = [];
+  for (const value of values || []) {
+    const text = value ? normalizeNote(value) : "";
+    if (text && !out.includes(text)) out.push(text);
+  }
+  return out.join(" · ");
+}
+
+export function groupEntries(rows) {
+  const groups = new Map();
+  for (const row of rows || []) {
+    const upc = String(row.upc ?? "");
+    const exp = String(row.expiration_date ?? "");
+    const key = `${upc}|${exp}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        key, id: Number(row.id ?? 0), ids: [],
+        upc, expiration_date: exp,
+        title: row.title || "", brand: row.brand || "",
+        category: row.category || "", size: row.size || "",
+        source_db: row.source_db || "",
+        lots: [], shelf_rows: [], backstock_rows: [],
+        shelf_quantity: 0, shelf_thrown: 0, shelf_remaining: 0,
+        backstock_quantity: 0, backstock_thrown: 0, backstock_remaining: 0,
+        quantity: 0, thrown_away: 0, remaining_quantity: 0,
+        recorded_at: "", updated_at: "", _notes: [],
+      };
+      groups.set(key, g);
+    }
+    for (const field of ["title", "brand", "category", "size", "source_db"]) {
+      if (!g[field] && row[field]) g[field] = row[field];
+    }
+    if (row.recorded_at && String(row.recorded_at) > String(g.recorded_at || "")) {
+      g.recorded_at = row.recorded_at;
+    }
+    if (row.updated_at && String(row.updated_at) > String(g.updated_at || "")) {
+      g.updated_at = row.updated_at;
+    }
+    const qty = Number(row.quantity || 0);
+    const thrown = Number(row.thrown_away || 0);
+    const remaining = Math.max(0, Number(row.remaining_quantity != null
+      ? row.remaining_quantity : qty - thrown) || 0);
+    const loc = normalizeLocation(row.location || "backstock");
+    g.ids.push(Number(row.id ?? 0));
+    g.lots.push(row);
+    g[`${loc}_rows`].push(row);
+    g[`${loc}_quantity`] += qty;
+    g[`${loc}_thrown`] += thrown;
+    g[`${loc}_remaining`] += remaining;
+    g.quantity += qty;
+    g.thrown_away += thrown;
+    g.remaining_quantity += remaining;
+    const note = row.note ? normalizeNote(row.note) : "";
+    if (note && !g._notes.includes(note)) g._notes.push(note);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    g.notes = g._notes; delete g._notes;
+    g.note = g.notes.join(" · ");
+    g.locations = LOCATIONS.filter((loc) => g[`${loc}_rows`].length > 0);
+    g.lots.sort((a, b) => LOCATIONS.indexOf(normalizeLocation(a.location || "backstock"))
+      - LOCATIONS.indexOf(normalizeLocation(b.location || "backstock"))
+      || Number(a.id || 0) - Number(b.id || 0));
+    out.push(g);
+  }
+  return out;
+}
 
 async function syncInventoryStock(env, upc, sourceDb, auth) {
   try {
@@ -126,6 +205,7 @@ export function mapEntry(row) {
     remaining_quantity: Math.max(0, quantity - thrownAway),
     expiration_date: row.expiration_date,
     quantity,
+    note: row.note ? String(row.note) : "",
     recorded_at: row.recorded_at || "",
     updated_at: row.updated_at || "",
     rev: Number(row.rev || 0),
@@ -165,6 +245,7 @@ function entrySnapshot(row) {
     location: normalizeLocation(row.location || "backstock"),
     entry_mode: row.entry_mode === "inventory" ? "inventory" : "delivery",
     thrown_away: Number(row.thrown_away ?? 0),
+    note: String(row.note ?? ""),
     recorded_at: String(row.recorded_at ?? ""),
     updated_at: String(row.updated_at ?? ""),
     client_key: String(row.client_key ?? ""),
@@ -204,7 +285,9 @@ function spoilageSummary(kind, before, after, changes, target) {
     return `Deleted entry #${target}: ${title} · expires ${before.expiration_date} · qty ${before.quantity}`;
   }
   const label = kind === "throw-away" ? "Thrown away"
-    : (kind === "inventory-check" ? "Inventory check" : "Edit entry");
+    : (kind === "inventory-check" ? "Inventory check"
+      : (kind === "audit-stock" ? "Stock audit"
+        : (kind === "note-edit" ? "Note edited" : "Edit entry")));
   return `${label} #${target}: ${title}` + (bits.length ? ` — ${bits.join(", ")}` : "");
 }
 
@@ -217,7 +300,7 @@ async function recordSpoilageEdit(env, { auth, action, id, summary, before, afte
 
 const HISTORY_ENTRY_FIELDS = [
   "upc", "expiration_date", "quantity", "location", "entry_mode",
-  "thrown_away", "source_db",
+  "thrown_away", "source_db", "note",
 ];
 
 async function locationRowsRaw(env, upc, location, includeDeleted = false) {
@@ -232,11 +315,18 @@ async function locationRowsRaw(env, upc, location, includeDeleted = false) {
   return (res.results || []).map((r) => ({ ...r }));
 }
 
+async function dateRowsRaw(env, upc, expirationDate, includeDeleted = false) {
+  const res = await env.DB.prepare(
+    `SELECT * FROM expirations WHERE upc = ? AND expiration_date = ?${includeDeleted ? "" : " AND deleted = 0"} ORDER BY id ASC`
+  ).bind(upc, expirationDate).all();
+  return (res.results || []).map((r) => ({ ...r }));
+}
+
 function rowSignature(rows) {
   return rows.map((r) => [
     String(r.upc ?? ""), String(r.expiration_date ?? ""), Number(r.quantity ?? 0),
     normalizeLocation(r.location || "backstock"), String(r.entry_mode || "delivery"),
-    Number(r.thrown_away ?? 0), String(r.source_db ?? ""),
+    Number(r.thrown_away ?? 0), String(r.source_db ?? ""), String(r.note ?? ""),
   ].join("|")).sort().join("||");
 }
 
@@ -313,13 +403,14 @@ export async function handleCreateEntry(request, env, auth = null) {
     return apiError("not_in_reference", "UPC/EAN is not in the reference database.", 404);
   }
   const today = todayInTZ(env.STORE_TZ);
-  let expDate, qty, location, thrownAway;
+  let expDate, qty, location, thrownAway, note;
   try {
     expDate = normalizeDateInput(body.expiration_date, today);
     qty = parseQuantity(body.quantity);
     location = normalizeLocation(body.location);
     thrownAway = body.thrown_away !== undefined && body.thrown_away !== null
       ? parseQuantity(body.thrown_away) : 0;
+    note = normalizeNote(body.note);
     if (thrownAway > qty) throw new Error(`Thrown away units cannot exceed the entry's units (${qty}).`);
   } catch (err) {
     return apiError("bad_input", err.message, 400);
@@ -329,11 +420,11 @@ export async function handleCreateEntry(request, env, auth = null) {
   const actor = actorLabel(auth);
   const result = await env.DB.prepare(
     `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                              entry_mode, thrown_away, recorded_at, updated_at, client_key,
+                              entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
                               rev, deleted, created_by, updated_by)
-     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, NULL, ?, 0, ?, ?)`)
+     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?, NULL, ?, 0, ?, ?)`)
     .bind(upc, expDate, qty, product.source || "", location, thrownAway,
-      now, now, rev, actor, actor).run();
+      note, now, now, rev, actor, actor).run();
   const id = result.meta?.last_row_id;
   const entry = await getEntry(env, id);
   const rawAfter = await getEntryRaw(env, id, false);
@@ -399,6 +490,11 @@ export async function handleInventoryCheck(request, env, auth = null) {
   const rev = await nextRev(env);
   const actor = actorLabel(auth);
   const beforeRows = await locationRowsRaw(env, upc, location, false);
+  const notesByDate = new Map();
+  for (const row of beforeRows) {
+    const key = String(row.expiration_date || "");
+    notesByDate.set(key, combineNotes([notesByDate.get(key) || "", row.note || ""]));
+  }
   const stmts = [
     env.DB.prepare(
       `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
@@ -410,10 +506,11 @@ export async function handleInventoryCheck(request, env, auth = null) {
     stmts.push(
       env.DB.prepare(
         `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                                entry_mode, thrown_away, recorded_at, updated_at, client_key, rev,
+                                entry_mode, thrown_away, note, recorded_at, updated_at, client_key, rev,
                                 deleted, created_by, updated_by, field_updates)
-        VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, NULL, ?, 0, ?, ?, '{}')`
+        VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, ?, NULL, ?, 0, ?, ?, '{}')`
         ).bind(upc, lot.expiration_date, lot.quantity, product.source || "", location,
+        notesByDate.get(lot.expiration_date) || "",
         now, now, rev, actor, actor),
     );
   }
@@ -479,6 +576,7 @@ export async function handleUpdateEntry(request, env, id, auth = null) {
     if (body.quantity !== undefined) updates.quantity = parseQuantity(body.quantity);
     if (body.location !== undefined) updates.location = normalizeLocation(body.location);
     if (body.thrown_away !== undefined) updates.thrown_away = parseQuantity(body.thrown_away);
+    if (body.note !== undefined) updates.note = normalizeNote(body.note);
   } catch (err) {
     return apiError("bad_input", err.message, 400);
   }
@@ -586,7 +684,8 @@ export async function handleUpdateEntry(request, env, id, auth = null) {
   const notices = (!force && hasBaseRev)
     ? otherFieldNotices(existing.field_updates, baseRev, metaKeys) : [];
   const onlyThrown = metaKeys.length === 1 && metaKeys[0] === "thrown_away";
-  const action = onlyThrown ? "throw-away" : "edit-checkin";
+  const onlyNote = metaKeys.length === 1 && metaKeys[0] === "note";
+  const action = onlyThrown ? "throw-away" : (onlyNote ? "note-edit" : "edit-checkin");
   if (applied && appliedChanges.length) {
     const rawAfter = await getEntryRaw(env, id, false) || entrySnapshot(entry);
     const beforeSnap = appliedBefore ? entrySnapshot(appliedBefore) : null;
@@ -686,7 +785,7 @@ export async function handleDeleteEntry(request, env, id, auth = null) {
   return json(resp);
 }
 
-const SYNC_FIELDS = ["expiration_date", "quantity", "location", "entry_mode", "thrown_away", "source_db"];
+const SYNC_FIELDS = ["expiration_date", "quantity", "location", "entry_mode", "thrown_away", "source_db", "note"];
 
 function syncTime(value) {
   const n = Date.parse(String(value || ""));
@@ -711,6 +810,7 @@ function normalizeSyncFields(raw, today, now) {
   }
   if (raw.thrown_away !== undefined) fields.thrown_away = parseQuantity(raw.thrown_away);
   if (raw.source_db !== undefined) fields.source_db = String(raw.source_db ?? "").trim();
+  if (raw.note !== undefined) fields.note = normalizeNote(raw.note);
   if (raw.recorded_at !== undefined) fields.recorded_at = String(raw.recorded_at ?? "").trim() || now;
   if (raw.updated_at !== undefined) fields.updated_at = String(raw.updated_at ?? "").trim() || now;
   if (fields.thrown_away !== undefined && fields.quantity !== undefined
@@ -807,7 +907,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
             const now = nowIso();
             const res = await env.DB.prepare(
               `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?,
-                      source_db = ?, location = ?, entry_mode = ?, thrown_away = ?,
+                      source_db = ?, location = ?, entry_mode = ?, thrown_away = ?, note = ?,
                       recorded_at = ?, updated_at = ?, deleted = 0, rev = ?,
                       updated_by = ?, client_key = ?
                 WHERE id = ? AND deleted = 1 AND rev = ?`
@@ -815,6 +915,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
               upcVal, expDate, qty,
               fields.source_db !== undefined ? fields.source_db : (live.source_db || ""),
               locVal, modeVal, thrown,
+              fields.note !== undefined ? fields.note : (live.note || ""),
               fields.recorded_at || live.recorded_at || now, now, rev,
               actor, clientKey, Number(live.id), Number(live.rev || 0),
             ).run();
@@ -846,13 +947,14 @@ export async function handleSyncSpoilage(request, env, auth = null) {
         if (existingKey) throw new Error(`client_key ${key} already exists on another entry.`);
         await env.DB.prepare(
           `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                                    entry_mode, thrown_away, recorded_at, updated_at, client_key,
+                                    entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
                                     rev, deleted, created_by, updated_by, field_updates)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`
         ).bind(
           fields.upc, fields.expiration_date, fields.quantity,
           fields.source_db ?? "", fields.location ?? "backstock",
           fields.entry_mode ?? "delivery", fields.thrown_away ?? 0,
+          fields.note ?? "",
           fields.recorded_at ?? now, now, key, rev, actor, actor
         ).run();
         touchedUpcs.add(String(fields.upc || ""));
@@ -1077,6 +1179,7 @@ async function restoreEntrySnapshot(env, snapshot, auth) {
     location: normalizeLocation(snapshot.location || "backstock"),
     entry_mode: snapshot.entry_mode === "inventory" ? "inventory" : "delivery",
     thrown_away: Number(snapshot.thrown_away || 0),
+    note: normalizeNote(snapshot.note || ""),
     recorded_at: String(snapshot.recorded_at || now),
     client_key: snapshot.client_key ? String(snapshot.client_key) : null,
     created_by: String(snapshot.created_by || actor),
@@ -1090,29 +1193,206 @@ async function restoreEntrySnapshot(env, snapshot, auth) {
   if (existing) {
     await env.DB.prepare(
       `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
-              location = ?, entry_mode = ?, thrown_away = ?, recorded_at = ?, updated_at = ?,
+              location = ?, entry_mode = ?, thrown_away = ?, note = ?, recorded_at = ?, updated_at = ?,
               deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?,
               field_updates = ?
         WHERE id = ?`
     ).bind(
       fields.upc, fields.expiration_date, fields.quantity, fields.source_db,
-      fields.location, fields.entry_mode, fields.thrown_away, fields.recorded_at, now,
+      fields.location, fields.entry_mode, fields.thrown_away, fields.note, fields.recorded_at, now,
       rev, fields.client_key, fields.created_by, actor, fields.field_updates, id,
     ).run();
   } else {
     await env.DB.prepare(
       `INSERT INTO expirations
          (id, upc, expiration_date, quantity, source_db, location, entry_mode,
-          thrown_away, recorded_at, updated_at, client_key, rev, deleted,
+          thrown_away, note, recorded_at, updated_at, client_key, rev, deleted,
           created_by, updated_by, field_updates)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
     ).bind(
       id, fields.upc, fields.expiration_date, fields.quantity, fields.source_db,
-      fields.location, fields.entry_mode, fields.thrown_away, fields.recorded_at,
+      fields.location, fields.entry_mode, fields.thrown_away, fields.note, fields.recorded_at,
       now, fields.client_key, rev, fields.created_by, actor, fields.field_updates,
     ).run();
   }
   return getEntryRaw(env, id, false);
+}
+
+async function updateGroupNote(env, upc, expirationDate, note, auth) {
+  const clean = normalizeNote(note);
+  const actor = actorLabel(auth);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const rows = await dateRowsRaw(env, upc, expirationDate, false);
+    if (!rows.length) return [];
+    const rev = await nextRev(env);
+    const now = nowIso();
+    const stmts = [];
+    for (const row of rows) {
+      const fu = mergeFieldMeta(
+        row.field_updates || "{}",
+        changedUpdateFields(row, { note: clean }),
+        actor, now, rev,
+      );
+      stmts.push(env.DB.prepare(
+        `UPDATE expirations SET note = ?, updated_at = ?, updated_by = ?, rev = ?, field_updates = ?
+          WHERE id = ? AND deleted = 0 AND rev = ?`
+      ).bind(clean, now, actor, rev, fu, Number(row.id), Number(row.rev || 0)));
+    }
+    const results = await env.DB.batch(stmts);
+    if ((results || []).every((r) => Number(r?.meta?.changes || 0) > 0)) {
+      return await dateRowsRaw(env, upc, expirationDate, false);
+    }
+  }
+  throw new Error("Entry changed on another device while saving the note; try again.");
+}
+
+function totalsFromRows(rows) {
+  const out = { shelf: 0, backstock: 0, total: 0 };
+  for (const row of rows || []) {
+    const qty = Math.max(0, Number(row.quantity || 0) - Number(row.thrown_away || 0));
+    const loc = normalizeLocation(row.location || "backstock");
+    out[loc] += qty;
+    out.total += qty;
+  }
+  return out;
+}
+
+async function entriesForUpc(env, upc) {
+  const res = await env.DB.prepare(
+    `${ENTRY_SELECT} WHERE e.upc = ? AND e.deleted = 0 ORDER BY e.expiration_date ASC, e.id ASC`
+  ).bind(upc).all();
+  return (res.results || []).map(mapEntry);
+}
+
+/** POST /api/expirations/note — shared note on a merged product/date entry. */
+export async function handleSetEntryNote(request, env, auth = null) {
+  if (!auth || !auth.permissions?.canWriteSpoilage) {
+    return apiError("forbidden", "Your permission level cannot edit spoilage notes.", 403);
+  }
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const upc = String(body.upc ?? "").trim();
+  if (!upc || !/^\d+$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must contain digits only.", 400);
+  }
+  const today = todayInTZ(env.STORE_TZ);
+  let expDate, note;
+  try {
+    expDate = normalizeDateInput(body.expiration_date, today);
+    note = normalizeNote(body.note);
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  const beforeRows = await dateRowsRaw(env, upc, expDate, false);
+  if (!beforeRows.length) {
+    return apiError("not_found", "No active entries for that product/expiration date.", 404);
+  }
+  const beforeNote = combineNotes(beforeRows.map((r) => r.note || ""));
+  let afterRows = beforeRows;
+  const updated = beforeNote !== note;
+  if (updated) {
+    afterRows = await updateGroupNote(env, upc, expDate, note, auth);
+    const beforeSnaps = beforeRows.map(entrySnapshot);
+    const afterSnaps = afterRows.map(entrySnapshot);
+    await recordSpoilageEdit(env, {
+      auth, action: "note-edit", id: `${upc}|${expDate}`,
+      summary: `Note edited on UPC ${upc} (expires ${expDate}): ${historyValue(beforeNote)} → ${historyValue(note)}`,
+      before: { upc, expiration_date: expDate, note: beforeNote, rows: beforeSnaps },
+      after: { upc, expiration_date: expDate, note, rows: afterSnaps },
+      changes: { note: { before: beforeNote, after: note } },
+    });
+    await logActivity(env, auth, "note-update", {
+      target: upc,
+      detail: `note on entry expiring ${expDate}: ${historyValue(note)}`,
+    });
+  }
+  const resp = { ok: true, upc, expiration_date: expDate, note, updated };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+/** POST /api/expirations/audit-stock — admin-only quick shelf/backstock audit. */
+export async function handleAuditStock(request, env, auth = null) {
+  if (!auth || !auth.permissions?.canAuditStock) {
+    return apiError("forbidden", "Admin permission is required to audit stock.", 403);
+  }
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const upc = String(body.upc ?? "").trim();
+  if (!upc || !/^\d+$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must contain digits only.", 400);
+  }
+  const today = todayInTZ(env.STORE_TZ);
+  let expDate, shelf, backstock;
+  try {
+    expDate = normalizeDateInput(body.expiration_date, today);
+    shelf = parseQuantity(body.shelf);
+    backstock = parseQuantity(body.backstock);
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  const product = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
+  ).bind(upc).first();
+  const beforeRows = await dateRowsRaw(env, upc, expDate, false);
+  const beforeSnaps = beforeRows.map(entrySnapshot);
+  const beforeTotals = totalsFromRows(beforeRows);
+  const groupNote = combineNotes(beforeRows.map((r) => r.note || ""));
+  let sourceDb = String((product && product.source) || "");
+  if (!sourceDb) {
+    const withSource = beforeRows.find((r) => String(r.source_db || "").trim());
+    if (withSource) sourceDb = String(withSource.source_db).trim();
+  }
+  const now = nowIso();
+  const rev = await nextRev(env);
+  const actor = actorLabel(auth);
+  const targetKey = `${upc}|${expDate}`;
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+        WHERE upc = ? AND expiration_date = ? AND deleted = 0`
+    ).bind(rev, now, actor, upc, expDate),
+  ];
+  for (const [loc, qty] of [["shelf", shelf], ["backstock", backstock]]) {
+    if (qty <= 0) continue;
+    stmts.push(env.DB.prepare(
+      `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
+                                entry_mode, thrown_away, note, recorded_at, updated_at,
+                                client_key, rev, deleted, created_by, updated_by, field_updates)
+       VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, ?, NULL, ?, 0, ?, ?, '{}')`
+    ).bind(upc, expDate, qty, sourceDb, loc, groupNote, now, now, rev, actor, actor));
+  }
+  await env.DB.batch(stmts);
+  const afterRows = await dateRowsRaw(env, upc, expDate, false);
+  const afterSnaps = afterRows.map(entrySnapshot);
+  await recordSpoilageEdit(env, {
+    auth, action: "audit-stock", id: targetKey,
+    summary: `Stock audit (expires ${expDate}) · UPC ${upc} — Shelf ${beforeTotals.shelf} → ${shelf} · Backstock ${beforeTotals.backstock} → ${backstock} (total ${beforeTotals.total} → ${shelf + backstock} units)`,
+    before: { upc, expiration_date: expDate, note: groupNote, rows: beforeSnaps },
+    after: { upc, expiration_date: expDate, note: groupNote, rows: afterSnaps },
+    changes: {
+      shelf: { before: beforeTotals.shelf, after: shelf },
+      backstock: { before: beforeTotals.backstock, after: backstock },
+      total: { before: beforeTotals.total, after: shelf + backstock },
+    },
+  });
+  const inventory = await syncInventoryStock(env, upc, sourceDb, auth);
+  await logActivity(env, auth, "audit-stock", {
+    target: upc,
+    detail: `stock audit expires ${expDate}: ${(product && product.title) || upc} · Shelf ${shelf} · Backstock ${backstock} · Total ${shelf + backstock} unit(s)`,
+  });
+  const resp = {
+    ok: true, upc, expiration_date: expDate, shelf, backstock,
+    entries: await entriesForUpc(env, upc), inventory,
+  };
+  await rememberOp(env, opId, resp);
+  return json(resp);
 }
 
 export async function handleUndoSpoilage(request, env, auth = null) {
@@ -1140,33 +1420,44 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   let resultDeleted = false;
   let undoUpc = "";
 
-  if (edit.action === "inventory-check") {
+  if (edit.action === "inventory-check" || edit.action === "audit-stock") {
     const before = edit.before || {};
     const after = edit.after || {};
     const upc = String(before.upc || after.upc || edit.target || "");
-    if (!upc) return apiError("bad_input", "Inventory check history is missing its UPC.", 400);
+    if (!upc) return apiError("bad_input", "Stock audit history is missing its UPC.", 400);
     undoUpc = upc;
+    const expDate = String(before.expiration_date || after.expiration_date || "");
     const location = normalizeLocation(before.location || after.location || "backstock");
     const beforeRows = Array.isArray(before.rows) ? before.rows : [];
     const afterRows = Array.isArray(after.rows) ? after.rows : [];
-    const current = await locationRowsRaw(env, upc, location, false);
+    const kindLabel = edit.action === "audit-stock" ? "stock audit" : "inventory check";
+    const scopeLabel = expDate ? `expires ${expDate}` : location;
+    const fetchScope = async () => expDate
+      ? await dateRowsRaw(env, upc, expDate, false)
+      : await locationRowsRaw(env, upc, location, false);
+    const current = await fetchScope();
     if (rowSignature(current) !== rowSignature(afterRows)) {
-      return conflict(`Cannot undo this inventory check: stock for UPC ${upc} (${location}) changed afterwards. Undo the newer edit(s) first.`);
+      return conflict(`Cannot undo this ${kindLabel}: stock for UPC ${upc} (${scopeLabel}) changed afterwards. Undo the newer edit(s) first.`);
     }
     let applied = false;
     for (let attempt = 0; attempt < 3 && !applied; attempt += 1) {
-      const live = await locationRowsRaw(env, upc, location, false);
+      const live = await fetchScope();
       if (rowSignature(live) !== rowSignature(afterRows)) {
-        return conflict(`Cannot undo this inventory check: stock for UPC ${upc} (${location}) changed meanwhile.`);
+        return conflict(`Cannot undo this ${kindLabel}: stock for UPC ${upc} (${scopeLabel}) changed meanwhile.`);
       }
       const rev = await nextRev(env);
       const now = nowIso();
       const stmts = [];
-      stmts.push(env.DB.prepare(
-        `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
-          WHERE upc = ? AND deleted = 0
-            AND (location = ? OR (location = '' AND ? = 'backstock'))`
-      ).bind(rev, now, actor, upc, location, location));
+      stmts.push(expDate
+        ? env.DB.prepare(
+          `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+            WHERE upc = ? AND expiration_date = ? AND deleted = 0`
+        ).bind(rev, now, actor, upc, expDate)
+        : env.DB.prepare(
+          `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+            WHERE upc = ? AND deleted = 0
+              AND (location = ? OR (location = '' AND ? = 'backstock'))`
+        ).bind(rev, now, actor, upc, location, location));
       for (const snap of beforeRows) {
         const locVal = normalizeLocation(snap.location || location);
         const modeVal = snap.entry_mode === "inventory" ? "inventory" : "delivery";
@@ -1175,12 +1466,13 @@ export async function handleUndoSpoilage(request, env, auth = null) {
           : JSON.stringify(snap.field_updates && typeof snap.field_updates === "object" ? snap.field_updates : {});
         stmts.push(env.DB.prepare(
           `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
-                  location = ?, entry_mode = ?, thrown_away = ?, recorded_at = ?, updated_at = ?,
+                  location = ?, entry_mode = ?, thrown_away = ?, note = ?, recorded_at = ?, updated_at = ?,
                   deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?, field_updates = ?
             WHERE id = ?`
         ).bind(
           String(snap.upc || upc), String(snap.expiration_date || ""), Number(snap.quantity || 0),
           String(snap.source_db || ""), locVal, modeVal, Number(snap.thrown_away || 0),
+          String(snap.note || ""),
           String(snap.recorded_at || now), now, rev,
           snap.client_key ? String(snap.client_key) : null, String(snap.created_by || actor),
           actor, fu, Number(snap.id),
@@ -1194,15 +1486,29 @@ export async function handleUndoSpoilage(request, env, auth = null) {
           && maxKeyResults.length === beforeRows.length
           && maxKeyResults.every((n) => n > 0)) {
         applied = true;
-        actionTaken = "undo-inventory-check";
+        actionTaken = edit.action === "audit-stock" ? "undo-audit-stock" : "undo-inventory-check";
         break;
       }
     }
-    if (!applied) return conflict("Cannot undo this inventory check: the entries changed on another device. Reload and try again.");
-    const res = await env.DB.prepare(
-      `${ENTRY_SELECT} WHERE e.upc = ? AND e.deleted = 0 ORDER BY e.expiration_date ASC, e.id ASC`
-    ).bind(upc).all();
-    resultEntry = (res.results || []).map(mapEntry);
+    if (!applied) return conflict(`Cannot undo this ${kindLabel}: the entries changed on another device. Reload and try again.`);
+    resultEntry = await entriesForUpc(env, upc);
+  } else if (edit.action === "note-edit") {
+    const before = edit.before || {};
+    const after = edit.after || {};
+    const upc = String(before.upc || after.upc || "");
+    const expDate = String(before.expiration_date || after.expiration_date || "");
+    if (!upc || !expDate) return apiError("bad_input", "Note edit history is missing its entry key.", 400);
+    undoUpc = upc;
+    const beforeNote = normalizeNote(before.note ?? "");
+    const afterNote = normalizeNote(after.note ?? "");
+    const currentRows = await dateRowsRaw(env, upc, expDate, false);
+    const currentNote = combineNotes(currentRows.map((r) => r.note || ""));
+    if (currentNote !== afterNote) {
+      return conflict(`Cannot undo this note edit: the note is now ${historyValue(currentNote)} (was ${historyValue(afterNote)}). Undo the newer edit(s) first.`);
+    }
+    await updateGroupNote(env, upc, expDate, beforeNote, auth);
+    actionTaken = "undo-note-edit";
+    resultEntry = await entriesForUpc(env, upc);
   } else if (!edit.before) {
     // Undo adding a delivery entry: soft-delete the entry.
     const after = edit.after || {};
@@ -1250,7 +1556,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   } else {
     const changes = edit.changes && typeof edit.changes === "object" ? edit.changes : {};
     const fields = Object.keys(changes).filter((f) =>
-      ["expiration_date", "quantity", "location", "thrown_away"].includes(f));
+      ["expiration_date", "quantity", "location", "thrown_away", "note"].includes(f));
     if (!fields.length) return apiError("bad_input", "This history entry has no reversible field changes.", 400);
     const id = Number(edit.target);
     let applied = false;

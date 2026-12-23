@@ -70,8 +70,10 @@
       </div>
       <div class="toolbar-actions">
         <button id="editBtn" class="btn" type="button" disabled>Edit entry…</button>
+        <button id="detailsBtn" class="btn" type="button" disabled>Details…</button>
         <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
         <button id="throwBtn" class="btn" type="button" disabled>Thrown away…</button>
+        <button id="auditBtn" class="btn" type="button" disabled title="Admin only — quick shelf/backstock recount">Audit stock…</button>
         <button id="undoBtn" class="btn undo-btn" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
         <button id="reportBtn" class="btn" type="button">Expiring report…</button>
         <button id="sendEmailBtn" class="btn" type="button">Send email</button>
@@ -273,6 +275,55 @@
       <div id="checkError" class="error" role="alert"></div>
       <div class="modal-buttons">
         <button id="checkCancelBtn" class="btn" type="button">Cancel check</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Entry details modal: merged shelf/backstock lots + shared note -->
+  <div id="detailsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="detailsTitle">
+    <div class="modal-card card details-card">
+      <h2 id="detailsTitle">Entry details</h2>
+      <div id="detailsProduct" class="product-line"></div>
+      <div id="detailsUpc" class="upc mono"></div>
+      <div id="detailsSummary" class="stock-info"></div>
+      <label>All lots for this expiration date</label>
+      <div id="detailsLots" class="details-lots"></div>
+      <div class="details-note-wrap">
+        <label for="detailsNote">Note for workers / managers (action needed)</label>
+        <textarea id="detailsNote" rows="4" maxlength="1000" placeholder="Tell other workers/managers what action is needed for this entry…"></textarea>
+        <div class="details-note-row">
+          <span id="detailsNoteStatus" class="hint"></span>
+          <button id="detailsNoteSaveBtn" class="btn primary" type="button">Save note</button>
+        </div>
+      </div>
+      <div class="modal-buttons">
+        <button id="detailsCloseBtn" class="btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin quick stock audit modal -->
+  <div id="auditModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auditTitle">
+    <div class="modal-card card audit-card">
+      <h2 id="auditTitle">Audit stock</h2>
+      <div id="auditProduct" class="product-line"></div>
+      <div id="auditUpc" class="upc mono"></div>
+      <div id="auditCurrent" class="stock-info"></div>
+      <div class="rule"></div>
+      <p class="hint">Quick recount without the inventory check wizard. Replaces this date's shelf and backstock lots and updates Barcode Inventory stock to match.</p>
+      <div class="field-row">
+        <label for="auditShelfInput">Shelf stock count</label>
+        <input id="auditShelfInput" type="number" min="0" step="1" inputmode="numeric">
+      </div>
+      <div class="field-row">
+        <label for="auditBackstockInput">Backstock count</label>
+        <input id="auditBackstockInput" type="number" min="0" step="1" inputmode="numeric">
+      </div>
+      <div id="auditResult" class="stock-info"></div>
+      <div id="auditError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="auditCancelBtn" class="btn" type="button">Cancel</button>
+        <button id="auditSaveBtn" class="btn primary" type="button">Save audit</button>
       </div>
     </div>
   </div>

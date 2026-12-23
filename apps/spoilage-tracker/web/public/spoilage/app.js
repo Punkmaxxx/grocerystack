@@ -9,14 +9,15 @@
     { key: "brand", label: "Brand" },
     { key: "category", label: "Category" },
     { key: "stock", label: "Stock", numeric: true },
-    { key: "location", label: "Location" },
+    { key: "shelfback", label: "Shelf / Back" },
+    { key: "note", label: "Note" },
     { key: "source", label: "Source" },
     { key: "logged", label: "Logged" },
   ];
   const EXPORT_FIELDS = ["upc", "title", "brand", "category", "size",
     "location", "entry_mode", "thrown_away", "remaining_quantity",
     "expiration_date", "days_until", "status",
-    "quantity", "source_db", "recorded_at", "updated_at", "id"];
+    "quantity", "source_db", "note", "recorded_at", "updated_at", "id"];
 
   const state = {
     authed: false,
@@ -44,6 +45,8 @@
       catch (_) { return "delivery"; }
     })(),
     check: null,
+    details: null,
+    audit: null,
     recipients: [],
   };
   const el = {};
@@ -103,6 +106,7 @@
       canWriteInventory: w, canAmendInventory: w,
       canAuditCatalog: true, canAuditInventory: w,
       canWriteSpoilage: w, canDeleteSpoilage: r === "admin" || r === "manager",
+      canAuditStock: r === "admin",
       canManageRecipients: r === "admin", canSendReportEmail: r === "admin",
       canManageTasks: r === "admin" || r === "manager", canUseWorkflow: true,
     };
@@ -137,7 +141,7 @@ function effectivePermissions() {
     if (access === "read" || access === "none") {
       return { ...base, canWriteInventory: false, canAmendInventory: false, canEditProductMetadata: false,
         canDeleteInventory: false, canRelookup: false, canAuditInventory: false,
-        canWriteSpoilage: false, canDeleteSpoilage: false };
+        canWriteSpoilage: false, canDeleteSpoilage: false, canAuditStock: false };
     }
     return base;
   }
@@ -170,7 +174,14 @@ function effectivePermissions() {
         ? "List your last 10 spoilage edits and selectively undo one"
         : "Your permission level cannot undo spoilage changes";
     }
+    if (el.auditBtn) {
+      el.auditBtn.disabled = !p.canAuditStock || !selectedGroupForState();
+      el.auditBtn.title = p.canAuditStock
+        ? "Quick admin shelf/backstock recount (no wizard)"
+        : "Admin permission is required to audit stock";
+    }
     updateModeButtons();
+    if (el.editBtn) updateActionButtons();
   }
 
   function updateModeButtons() {
@@ -477,9 +488,73 @@ function effectivePermissions() {
       _thrown: thrown, _remaining: remaining };
   }
 
+  function groupEntries(rows) {
+    const groups = new Map();
+    for (const row of rows || []) {
+      const upc = String(row.upc ?? "");
+      const exp = String(row.expiration_date ?? "");
+      const key = `${upc}|${exp}`;
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          ...row, key, id: Number(row.id ?? 0), ids: [],
+          upc, expiration_date: exp,
+          title: row.title || "", brand: row.brand || "",
+          category: row.category || "", size: row.size || "",
+          source_db: row.source_db || "",
+          lots: [], shelf_rows: [], backstock_rows: [],
+          shelf_quantity: 0, shelf_thrown: 0, shelf_remaining: 0,
+          backstock_quantity: 0, backstock_thrown: 0, backstock_remaining: 0,
+          quantity: 0, thrown_away: 0, remaining_quantity: 0,
+          recorded_at: "", updated_at: "", _notes: [],
+        };
+        groups.set(key, g);
+      }
+      for (const field of ["title", "brand", "category", "size", "source_db"]) {
+        if (!g[field] && row[field]) g[field] = row[field];
+      }
+      if (row.recorded_at && String(row.recorded_at) > String(g.recorded_at || "")) {
+        g.recorded_at = row.recorded_at;
+      }
+      if (row.updated_at && String(row.updated_at) > String(g.updated_at || "")) {
+        g.updated_at = row.updated_at;
+      }
+      const qty = Number(row.quantity || 0);
+      const thrown = Number(row._thrown != null ? row._thrown : row.thrown_away || 0) || 0;
+      const remaining = Math.max(0, Number(row._remaining != null
+        ? row._remaining : qty - thrown) || 0);
+      const loc = (row.location || "backstock") === "shelf" ? "shelf" : "backstock";
+      g.ids.push(Number(row.id ?? 0));
+      g.lots.push(row);
+      g[`${loc}_rows`].push(row);
+      g[`${loc}_quantity`] += qty;
+      g[`${loc}_thrown`] += thrown;
+      g[`${loc}_remaining`] += remaining;
+      g.quantity += qty;
+      g.thrown_away += thrown;
+      g.remaining_quantity += remaining;
+      const noteText = String(row.note || "").replace(/\r\n/g, "\n").trim();
+      if (noteText && !g._notes.includes(noteText)) g._notes.push(noteText);
+    }
+    const out = [];
+    for (const g of groups.values()) {
+      g.notes = g._notes;
+      delete g._notes;
+      g.note = g.notes.join(" · ");
+      g.locations = ["shelf", "backstock"].filter((loc) => g[`${loc}_rows`].length > 0);
+      g.lots.sort((a, b) => (a.location === "shelf" ? 0 : 1)
+        - (b.location === "shelf" ? 0 : 1) || Number(a.id || 0) - Number(b.id || 0));
+      g._remaining = g.remaining_quantity;
+      g._thrown = g.thrown_away;
+      g._quantity = g.quantity;
+      out.push(g);
+    }
+    return out;
+  }
+
   function matchesQuery(e, q) {
     if (!q) return true;
-    const hay = [e.upc, e.title, e.brand, e.category, e.source_db]
+    const hay = [e.upc, e.title, e.brand, e.category, e.source_db, e.note]
       .map((x) => String(x || "").toLowerCase());
     return hay.some((x) => x.includes(q));
   }
@@ -492,17 +567,23 @@ function effectivePermissions() {
     brand: (e) => (e.brand || "").toLowerCase(),
     category: (e) => (e.category || "").toLowerCase(),
     stock: (e) => e._remaining != null ? e._remaining : Number(e.quantity || 0),
+    shelfback: (e) => (Number(e.shelf_remaining || 0) * 1000000000)
+      + Number(e.backstock_remaining || 0),
     location: (e) => (e.location || "backstock").toLowerCase(),
+    note: (e) => (e.note || "").toLowerCase(),
     source: (e) => (e.source_db || "").toLowerCase(),
     logged: (e) => e.recorded_at || "",
   };
 
-  function filteredRows() {
+  function baseFilteredEntries() {
     const q = state.query.trim().toLowerCase();
-    const rows = state.entries
+    return state.entries
       .map(computeEntry)
       .filter((e) => !state.source || e.source_db === state.source)
       .filter((e) => matchesQuery(e, q));
+  }
+
+  function sortDisplayRows(rows) {
     const keyFn = SORT_KEYS[state.sortCol] || SORT_KEYS.expires;
     rows.sort((a, b) => {
       const ka = keyFn(a);
@@ -511,9 +592,29 @@ function effectivePermissions() {
       if (typeof ka === "number" && typeof kb === "number") cmp = ka - kb;
       else cmp = String(ka).localeCompare(String(kb));
       if (cmp !== 0) return state.sortDesc ? -cmp : cmp;
+      if (a.key || b.key) return String(a.key || "").localeCompare(String(b.key || ""));
       return a.id - b.id;
     });
     return rows;
+  }
+
+  function filteredRows() {
+    return sortDisplayRows(baseFilteredEntries());
+  }
+
+  function filteredGroups() {
+    return sortDisplayRows(groupEntries(baseFilteredEntries()));
+  }
+
+  function selectedGroupForState() {
+    if (state.selectedId == null) return null;
+    const groups = groupEntries(state.entries.map(computeEntry));
+    return groups.find((g) => (g.ids || []).includes(Number(state.selectedId))) || null;
+  }
+
+  function groupFromState(upc, expirationDate) {
+    const groups = groupEntries(state.entries.map(computeEntry));
+    return groups.find((g) => g.upc === upc && g.expiration_date === expirationDate) || null;
   }
 
   function buildHeader() {
@@ -574,14 +675,16 @@ function effectivePermissions() {
   function updateStats() {
     let units = 0, expiring = 0, expired = 0;
     const reportDays = state.meta.report_days ?? 6;
-    for (const e of state.entries) {
-      const d = daysUntil(e.expiration_date, state.today);
-      units += Math.max(0, Number(e.quantity || 0) - Number(e.thrown_away || 0));
+    const groups = groupEntries(state.entries.map(computeEntry));
+    for (const g of groups) {
+      const d = daysUntil(g.expiration_date, state.today);
+      units += Math.max(0, Number(g.remaining_quantity || 0));
       if (d < 0) expired += 1;
       if (d >= 0 && d <= reportDays) expiring += 1;
     }
+    const n = groups.length;
     el.stats.textContent =
-      `${state.entries.length} ${state.entries.length === 1 ? "entry" : "entries"} · ${units} ${units === 1 ? "unit" : "units"} · ` +
+      `${n} ${n === 1 ? "entry" : "entries"} · ${units} ${units === 1 ? "unit" : "units"} · ` +
       `${expiring} expiring in next ${reportDays + 1} days · ${expired} expired`;
   }
 
@@ -617,14 +720,18 @@ function effectivePermissions() {
     for (const e of rows) {
       const tr = document.createElement("tr");
       tr.dataset.id = String(e.id);
+      tr.dataset.key = e.key;
       const thrown = Number(e._thrown || 0);
+      const isSelected = (e.ids || [e.id]).includes(Number(state.selectedId));
       tr.className = `level-${e._level}`
-        + (e.id === state.selectedId ? " selected" : "")
+        + (isSelected ? " selected" : "")
         + (thrown > 0 ? " thrown" : "");
       const remaining = Number(e._remaining != null
         ? e._remaining : Math.max(0, Number(e.quantity || 0) - thrown));
       const stockText = thrown > 0
         ? `${remaining} (${thrown} thrown)` : String(e.quantity ?? 0);
+      const shelf = Number(e.shelf_remaining || 0);
+      const back = Number(e.backstock_remaining || 0);
       const cells = [
         { text: e._status, className: "status-cell", label: "" },
         { text: e.expiration_date, label: "" },
@@ -633,7 +740,8 @@ function effectivePermissions() {
         { text: e.brand || "", label: "" },
         { text: e.category || "", label: "" },
         { text: stockText, className: "stock", label: "Stock" },
-        { text: e.location || "backstock", label: "Location" },
+        { text: `S ${shelf} · B ${back}`, className: "shelfback", label: "Shelf / Back" },
+        { text: e.note || "", className: "note-cell", label: "Note" },
         { text: e.source_db || "", label: "Source" },
         { text: formatLogged(e.recorded_at), label: "Logged" },
       ];
@@ -645,26 +753,36 @@ function effectivePermissions() {
         tr.appendChild(td);
       }
       tr.addEventListener("click", () => selectEntry(e.id));
-      tr.addEventListener("dblclick", () => editEntry(e.id));
+      tr.addEventListener("dblclick", () => openEntryDetails(e, e.id));
       el.entriesBody.appendChild(tr);
     }
     el.emptyState.classList.toggle("hidden", rows.length > 0);
   }
 
   function updateActionButtons() {
-    const exists = state.entries.some((e) => e.id === state.selectedId);
+    const group = selectedGroupForState();
+    const exists = Boolean(group);
     const p = effectivePermissions();
     el.editBtn.disabled = !exists || !p.canWriteSpoilage;
+    if (el.detailsBtn) el.detailsBtn.disabled = !exists;
     el.deleteBtn.disabled = !exists || !p.canDeleteSpoilage;
     if (el.throwBtn) el.throwBtn.disabled = !exists || !p.canWriteSpoilage;
     el.editBtn.title = p.canWriteSpoilage ? "" : "Your permission level cannot edit entries";
+    if (el.detailsBtn) el.detailsBtn.title = exists
+      ? "Show shelf / backstock lots and the shared note" : "Select an entry first";
     el.deleteBtn.title = p.canDeleteSpoilage ? "" : "Admin permission required to delete";
     if (el.throwBtn) el.throwBtn.title = p.canWriteSpoilage ? "Mark selected entry thrown away (asks how many units)" : "Your permission level cannot mark entries thrown away";
+    if (el.auditBtn) {
+      el.auditBtn.disabled = !exists || !p.canAuditStock;
+      el.auditBtn.title = p.canAuditStock
+        ? "Quick admin shelf/backstock recount (no wizard)"
+        : "Admin permission is required to audit stock";
+    }
   }
 
   function render() {
     updateHeader();
-    renderTable(filteredRows());
+    renderTable(filteredGroups());
     updateStats();
     updateRedFlags();
     updateActionButtons();
@@ -880,7 +998,8 @@ function effectivePermissions() {
 
   function closeModal() {
     [el.entryModal, el.reportModal, el.passwordModal, el.checkModal,
-      el.recipientsModal, el.throwModal, el.undoModal].forEach((modal) => {
+      el.recipientsModal, el.throwModal, el.undoModal, el.detailsModal,
+      el.auditModal].forEach((modal) => {
       if (modal) modal.classList.add("hidden");
     });
     undoBusy = false;
@@ -888,6 +1007,8 @@ function effectivePermissions() {
     state.editing = null;
     state.product = null;
     state.check = null;
+    state.details = null;
+    state.audit = null;
     document.body.classList.remove("modal-open");
   }
 
@@ -1065,6 +1186,256 @@ function effectivePermissions() {
       hint = `  →  after this entry: ${after} units`;
     }
     el.entryStockInfo.textContent = `Current stock: ${st.total} units total (Shelf ${st.shelf} · Backstock ${st.backstock})${hint}`;
+  }
+
+  function renderEntryDetails(group) {
+    if (!el.detailsModal || !group) return;
+    const bits = [group.title || "(unknown product)", group.brand, group.category,
+      group.size, group.source_db].filter(Boolean);
+    el.detailsTitle.textContent = "Entry details";
+    el.detailsProduct.textContent = bits.join(" · ");
+    el.detailsUpc.textContent =
+      `UPC/EAN  ${group.upc}  ·  Expires ${group.expiration_date}  ·  ${group._status || ""}`;
+    const thrown = Number(group.thrown_away || 0);
+    el.detailsSummary.textContent =
+      `Total remaining: ${Number(group.remaining_quantity || 0)} unit(s) · ` +
+      `Shelf ${Number(group.shelf_remaining || 0)} · ` +
+      `Backstock ${Number(group.backstock_remaining || 0)} · ` +
+      `Total qty ${Number(group.quantity || 0)} unit(s)` +
+      (thrown ? ` · ${thrown} thrown away` : "");
+    el.detailsLots.textContent = "";
+    const perms = effectivePermissions();
+    for (const lot of group.lots || []) {
+      const wrap = document.createElement("div");
+      wrap.className = "details-lot";
+      const info = document.createElement("div");
+      info.className = "details-lot-info";
+      const loc = (lot.location || "backstock") === "shelf" ? "Shelf" : "Backstock";
+      const parts = [
+        loc, `entry #${lot.id}`,
+        `${Number(lot.quantity || 0)} unit(s)`,
+        `${Number(lot._remaining != null ? lot._remaining : lot.remaining_quantity || 0)} remaining`,
+      ];
+      if (Number(lot.thrown_away || 0) > 0) parts.push(`${Number(lot.thrown_away)} thrown away`);
+      parts.push(lot.entry_mode || "delivery");
+      parts.push(`logged ${formatLogged(lot.recorded_at)}`);
+      info.textContent = parts.join(" · ");
+      wrap.appendChild(info);
+      const buttons = document.createElement("div");
+      buttons.className = "details-lot-buttons";
+      const addBtn = (label, handler, disabled) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.textContent = label;
+        btn.disabled = Boolean(disabled);
+        btn.addEventListener("click", handler);
+        buttons.appendChild(btn);
+      };
+      addBtn("Edit lot…", () => {
+        state.selectedId = lot.id;
+        closeModal();
+        editEntry(lot.id);
+      }, !perms.canWriteSpoilage);
+      addBtn("Throw away…", () => {
+        state.selectedId = lot.id;
+        closeModal();
+        openThrowForEntry(lot.id);
+      }, !perms.canWriteSpoilage);
+      addBtn("Delete lot", () => {
+        state.selectedId = lot.id;
+        closeModal();
+        deleteEntryById(lot.id);
+      }, !perms.canDeleteSpoilage);
+      wrap.appendChild(buttons);
+      el.detailsLots.appendChild(wrap);
+    }
+  }
+
+  function openEntryDetails(group) {
+    if (!group) return;
+    const perms = effectivePermissions();
+    state.modal = "details";
+    state.details = { upc: group.upc, expiration_date: group.expiration_date, key: group.key };
+    el.detailsNote.value = group.note || "";
+    el.detailsNote.disabled = !perms.canWriteSpoilage;
+    el.detailsNoteSaveBtn.disabled = !perms.canWriteSpoilage;
+    el.detailsNoteStatus.textContent = "";
+    el.detailsNote.setAttribute("maxlength", "1000");
+    renderEntryDetails(group);
+    showModal(el.detailsModal);
+  }
+
+  function openDetailsSelected() {
+    const group = selectedGroupForState();
+    if (!group) {
+      notice("Select an expiration entry first to see its details.", true);
+      return;
+    }
+    openEntryDetails(group);
+  }
+
+  async function saveDetailsNote() {
+    const d = state.details;
+    if (!d) return;
+    const perms = effectivePermissions();
+    if (!perms.canWriteSpoilage) {
+      el.detailsNoteStatus.textContent = "Your permission level cannot edit notes.";
+      return;
+    }
+    const note = String(el.detailsNote.value || "").replace(/\r\n/g, "\n").trim();
+    if (note.length > 1000) {
+      el.detailsNoteStatus.textContent = "Note is too long (max 1000 characters).";
+      return;
+    }
+    const group = groupFromState(d.upc, d.expiration_date);
+    if (!group) {
+      el.detailsNoteStatus.textContent = "This entry no longer exists.";
+      return;
+    }
+    if ((group.note || "") === note) {
+      el.detailsNoteStatus.textContent = "No changes to save.";
+      return;
+    }
+    el.detailsNoteSaveBtn.disabled = true;
+    const applyLocalNote = (savedNote) => {
+      for (const e of state.entries) {
+        if (e.upc === d.upc && e.expiration_date === d.expiration_date) e.note = savedNote;
+      }
+      cacheState();
+      const refreshed = groupFromState(d.upc, d.expiration_date);
+      if (refreshed) renderEntryDetails(refreshed);
+      el.detailsNote.value = savedNote;
+      render();
+    };
+    try {
+      const res = await api("/api/expirations/note", {
+        method: "POST",
+        body: { upc: d.upc, expiration_date: d.expiration_date, note, op_id: opId() },
+      });
+      const savedNote = res && res.note != null ? String(res.note) : note;
+      applyLocalNote(savedNote);
+      el.detailsNoteStatus.textContent = res && res.updated === false
+        ? "No changes to save." : "Note saved ✓";
+      notice(`Note saved: ${(group.title || d.upc)} — expires ${d.expiration_date}.`);
+      scheduleActivityRefresh();
+    } catch (err) {
+      if (err && err.offline) {
+        applyLocalNote(note);
+        queueOp("POST", "/api/expirations/note", {
+          upc: d.upc, expiration_date: d.expiration_date, note,
+        });
+        el.detailsNoteStatus.textContent = "Saved offline — will sync.";
+        notice("Note saved offline — queued for sync.");
+      } else {
+        el.detailsNoteStatus.textContent = (err && err.message) || "Could not save the note.";
+      }
+    } finally {
+      el.detailsNoteSaveBtn.disabled = !perms.canWriteSpoilage;
+    }
+  }
+
+  function updateAuditResult() {
+    if (!el.auditResult) return;
+    const s = String(el.auditShelfInput.value || "").trim();
+    const b = String(el.auditBackstockInput.value || "").trim();
+    if (/^\d+$/.test(s) && /^\d+$/.test(b)) {
+      el.auditResult.textContent =
+        `Barcode Inventory stock will update to match: Shelf ${Number(s)} · ` +
+        `Backstock ${Number(b)} · Total ${Number(s) + Number(b)} units`;
+    } else {
+      el.auditResult.textContent = "Enter whole-number counts for shelf and backstock.";
+    }
+  }
+
+  function openAuditStock() {
+    const perms = effectivePermissions();
+    if (!perms.canAuditStock) {
+      notice("Admin permission is required to audit stock.", true);
+      return;
+    }
+    const group = selectedGroupForState();
+    if (!group) {
+      notice("Select an expiration entry first, then use Audit stock.", true);
+      return;
+    }
+    if (state.offlineMode || navigator.onLine === false) {
+      notice("Audit stock requires a connection.", true);
+      return;
+    }
+    state.modal = "audit";
+    state.audit = {
+      upc: group.upc, expiration_date: group.expiration_date,
+      title: group.title || "", key: group.key,
+    };
+    const bits = [group.title || "(unknown product)", group.brand, group.category,
+      group.size, group.source_db].filter(Boolean);
+    el.auditTitle.textContent = "Audit stock";
+    el.auditProduct.textContent = bits.join(" · ");
+    el.auditUpc.textContent = `UPC/EAN  ${group.upc}  ·  Expires ${group.expiration_date}`;
+    el.auditCurrent.textContent =
+      `On record for this date: Shelf ${Number(group.shelf_remaining || 0)} · ` +
+      `Backstock ${Number(group.backstock_remaining || 0)} · ` +
+      `Total ${Number(group.remaining_quantity || 0)} unit(s).`;
+    el.auditShelfInput.value = String(Number(group.shelf_remaining || 0));
+    el.auditBackstockInput.value = String(Number(group.backstock_remaining || 0));
+    el.auditError.textContent = "";
+    updateAuditResult();
+    showModal(el.auditModal);
+    setTimeout(() => el.auditShelfInput.focus(), 30);
+  }
+
+  async function submitAuditStock() {
+    if (state.modal !== "audit" || !state.audit) return;
+    const audit = state.audit;
+    el.auditError.textContent = "";
+    const sRaw = String(el.auditShelfInput.value || "").trim();
+    const bRaw = String(el.auditBackstockInput.value || "").trim();
+    if (!/^\d+$/.test(sRaw) || !/^\d+$/.test(bRaw)) {
+      el.auditError.textContent = "Shelf and backstock counts must be whole numbers (0 or more).";
+      return;
+    }
+    const shelf = Number(sRaw);
+    const backstock = Number(bRaw);
+    if (!Number.isSafeInteger(shelf) || !Number.isSafeInteger(backstock)) {
+      el.auditError.textContent = "Stock / inventory is too large.";
+      return;
+    }
+    el.auditSaveBtn.disabled = true;
+    try {
+      const res = await api("/api/expirations/audit-stock", {
+        method: "POST",
+        body: {
+          upc: audit.upc, expiration_date: audit.expiration_date,
+          shelf, backstock, op_id: opId(),
+        },
+      });
+      let stockMsg = "";
+      if (res.inventory) {
+        const inv = res.inventory;
+        if (inv.error) {
+          stockMsg = ` Barcode Inventory stock update failed: ${inv.error}`;
+        } else if (inv.found === false) {
+          stockMsg = " Barcode Inventory row not found — stock was not updated.";
+        } else {
+          stockMsg = ` Barcode Inventory stock ${inv.updated ? "updated" : "in sync"}:` +
+            ` Shelf ${inv.shelf_stock} · Backstock ${inv.back_stock} · Total ${inv.quantity_on_hand}.`;
+        }
+      }
+      closeModal();
+      await loadData();
+      notice(`Stock audit saved: ${audit.title || audit.upc} — expires ${audit.expiration_date} · ` +
+        `Shelf ${shelf} · Backstock ${backstock} · Total ${shelf + backstock} unit(s).${stockMsg}`);
+      scheduleActivityRefresh();
+    } catch (err) {
+      if (err && err.offline) {
+        el.auditError.textContent = "Audit stock requires a connection.";
+        return;
+      }
+      el.auditError.textContent = (err && err.message) || "Could not save the stock audit.";
+    } finally {
+      el.auditSaveBtn.disabled = false;
+    }
   }
 
   function openEntryModal(product, entry) {
@@ -1365,15 +1736,31 @@ function effectivePermissions() {
       notice("Read-only accounts cannot mark entries thrown away.", true);
       return;
     }
-    if (state.selectedId == null) {
+    const group = selectedGroupForState();
+    if (!group) {
       notice("Select an expiration entry first, then mark it thrown away.", true);
       return;
     }
-    const e = state.entries.find((x) => x.id === state.selectedId);
+    if ((group.lots || []).length > 1) {
+      notice("This entry has multiple shelf/backstock lots — choose a lot in Details to mark thrown away.");
+      openEntryDetails(group);
+      return;
+    }
+    openThrowForEntry(group.id);
+  }
+
+  function openThrowForEntry(entryId) {
+    const perms = effectivePermissions();
+    if (!perms.canWriteSpoilage) {
+      notice("Read-only accounts cannot mark entries thrown away.", true);
+      return;
+    }
+    const e = state.entries.find((x) => x.id === entryId);
     if (!e) { render(); return; }
     const qty = Number(e.quantity || 0);
     const thrown = Math.max(0, Number(e.thrown_away || 0));
     const remaining = Math.max(0, qty - thrown);
+    state.selectedId = entryId;
     state.modal = "throw";
     el.throwEntryInfo.textContent =
       `${e.title || "(unknown product)"} · UPC ${e.upc} · Expires ${e.expiration_date} · ` +
@@ -1516,8 +1903,14 @@ function effectivePermissions() {
   }
 
   function editSelected() {
-    if (state.selectedId == null) { notice("Select an expiration entry first (or double-click a row).", true); return; }
-    editEntry(state.selectedId);
+    const group = selectedGroupForState();
+    if (!group) { notice("Select an expiration entry first (or double-click a row).", true); return; }
+    if ((group.lots || []).length > 1) {
+      notice("This entry has multiple shelf/backstock lots — choose a lot in Details to edit.");
+      openEntryDetails(group);
+      return;
+    }
+    editEntry(group.id);
   }
 
   function offlineEntrySave(date, qty, location) {
@@ -1562,7 +1955,7 @@ function effectivePermissions() {
       category: product.category || "", size: product.size || "",
       source_db: product.source || "",
       location: loc, entry_mode: "delivery",
-      expiration_date: date, quantity: qty,
+      expiration_date: date, quantity: qty, note: "",
       recorded_at: now, updated_at: now,
     };
     queueOp("POST", "/api/expirations", {
@@ -1706,14 +2099,13 @@ function effectivePermissions() {
     }
   }
 
-  async function deleteSelected() {
+  async function deleteEntryById(entryId) {
     const perms = effectivePermissions();
     if (!perms.canDeleteSpoilage) {
       notice("Admin permission is required to delete expiration entries.", true);
       return;
     }
-    if (state.selectedId == null) { notice("Select an expiration entry to delete.", true); return; }
-    const e = state.entries.find((x) => x.id === state.selectedId);
+    const e = state.entries.find((x) => x.id === entryId);
     if (!e) { render(); return; }
     const title = e.title || "(unknown product)";
     if (!window.confirm(`Delete this entry?\n\n${title}\nExpires ${e.expiration_date} · stock ${e.quantity}\nUPC ${e.upc}`)) {
@@ -1759,6 +2151,58 @@ function effectivePermissions() {
             notice(`Delete cancelled — kept existing entry #${e.id} changed by ${cd.conflict.updated_by || "another device"}.`, true);
           },
         });
+        return;
+      }
+      notice(`Delete failed: ${err.message}`, true);
+    }
+  }
+
+  async function deleteSelected() {
+    const perms = effectivePermissions();
+    if (!perms.canDeleteSpoilage) {
+      notice("Admin permission is required to delete expiration entries.", true);
+      return;
+    }
+    const group = selectedGroupForState();
+    if (!group) { notice("Select an expiration entry to delete.", true); return; }
+    const lots = group.lots || [];
+    if (lots.length <= 1) {
+      await deleteEntryById(group.id);
+      return;
+    }
+    const title = group.title || "(unknown product)";
+    const shelf = Number(group.shelf_remaining || 0);
+    const back = Number(group.backstock_remaining || 0);
+    if (!window.confirm(
+      `Delete this entry?\n\n${title}\nExpires ${group.expiration_date} · stock ${shelf + back} ` +
+      `(Shelf ${shelf} · Backstock ${back})\n${lots.length} lot(s)\nUPC ${group.upc}`)) {
+      return;
+    }
+    const ids = new Set(lots.map((lot) => lot.id));
+    try {
+      for (const lot of lots) {
+        await api(`/api/expirations/${lot.id}`, {
+          method: "DELETE",
+          body: { op_id: opId(), base_rev: Number(lot.rev || 0) },
+        });
+      }
+      state.selectedId = null;
+      await loadData();
+      notice(`Deleted entry: ${title} — expires ${group.expiration_date} · ` +
+        `${lots.length} lot(s) removed (Shelf ${shelf} · Backstock ${back}).`);
+    } catch (err) {
+      if (err && err.offline) {
+        for (const lot of lots) queueOp("DELETE", `/api/expirations/${lot.id}`, {});
+        state.entries = state.entries.filter((x) => !ids.has(x.id));
+        state.selectedId = null;
+        cacheState();
+        render();
+        notice(`Deleted ${lots.length} lot(s) offline — will sync.`);
+        return;
+      }
+      await loadData().catch(() => {});
+      if (err && err.status === 409 && err.conflict) {
+        notice(`Delete stopped: ${err.message}`, true);
         return;
       }
       notice(`Delete failed: ${err.message}`, true);
@@ -2064,6 +2508,7 @@ function effectivePermissions() {
       status: e._status,
       quantity: Number(e.quantity || 0),
       source_db: e.source_db || "",
+      note: e.note || "",
       recorded_at: e.recorded_at || "",
       updated_at: e.updated_at || "",
       id: e.id,
@@ -2188,8 +2633,16 @@ function effectivePermissions() {
     }
 
     el.editBtn.addEventListener("click", editSelected);
+    if (el.detailsBtn) el.detailsBtn.addEventListener("click", openDetailsSelected);
     el.deleteBtn.addEventListener("click", deleteSelected);
     el.throwBtn.addEventListener("click", openThrowModal);
+    if (el.auditBtn) el.auditBtn.addEventListener("click", openAuditStock);
+    if (el.detailsCloseBtn) el.detailsCloseBtn.addEventListener("click", closeModal);
+    if (el.detailsNoteSaveBtn) el.detailsNoteSaveBtn.addEventListener("click", saveDetailsNote);
+    if (el.auditCancelBtn) el.auditCancelBtn.addEventListener("click", closeModal);
+    if (el.auditSaveBtn) el.auditSaveBtn.addEventListener("click", submitAuditStock);
+    if (el.auditShelfInput) el.auditShelfInput.addEventListener("input", updateAuditResult);
+    if (el.auditBackstockInput) el.auditBackstockInput.addEventListener("input", updateAuditResult);
     if (el.undoBtn) el.undoBtn.addEventListener("click", openUndoModal);
     if (el.undoCancelBtn) el.undoCancelBtn.addEventListener("click", closeModal);
     if (el.undoApplyBtn) el.undoApplyBtn.addEventListener("click", applyUndoSelected);
@@ -2238,7 +2691,8 @@ function effectivePermissions() {
     el.reportCopyBtn.addEventListener("click", copyReport);
 
     for (const m of [el.entryModal, el.reportModal, el.passwordModal,
-      el.checkModal, el.recipientsModal, el.throwModal, el.undoModal]) {
+      el.checkModal, el.recipientsModal, el.throwModal, el.undoModal,
+      el.detailsModal, el.auditModal]) {
       m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -2299,7 +2753,12 @@ function effectivePermissions() {
       "userBadge", "changePwBtn", "activityPanel", "activityList",
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
-      "editBtn", "deleteBtn", "throwBtn", "undoBtn", "reportBtn", "refreshBtn",
+      "editBtn", "detailsBtn", "deleteBtn", "throwBtn", "auditBtn", "undoBtn", "reportBtn", "refreshBtn",
+      "detailsModal", "detailsTitle", "detailsProduct", "detailsUpc", "detailsSummary",
+      "detailsLots", "detailsNote", "detailsNoteStatus", "detailsNoteSaveBtn", "detailsCloseBtn",
+      "auditModal", "auditTitle", "auditProduct", "auditUpc", "auditCurrent",
+      "auditShelfInput", "auditBackstockInput", "auditResult", "auditError",
+      "auditCancelBtn", "auditSaveBtn",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
       "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "scanModeHint",
       "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "scanInput", "scanBtn",

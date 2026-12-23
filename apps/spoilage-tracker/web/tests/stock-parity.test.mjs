@@ -8,14 +8,14 @@ import {
 } from "../src/stock_parity.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
-  handleSyncSpoilage,
+  handleSyncSpoilage, handleSetEntryNote, handleAuditStock,
 } from "../src/spoilage.js";
 
 const ADMIN = {
   id: 1, username: "admin", display_name: "Admin", role: "admin",
   permissions: {
     canWriteSpoilage: true, canDeleteSpoilage: true, canRead: true,
-    canExport: true,
+    canExport: true, canAuditStock: true,
   },
 };
 
@@ -41,6 +41,7 @@ function makeD1() {
       location TEXT NOT NULL DEFAULT 'backstock',
       entry_mode TEXT NOT NULL DEFAULT 'delivery',
       thrown_away INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
       field_updates TEXT NOT NULL DEFAULT '{}'
     );
     CREATE TABLE inventory_databases (
@@ -332,4 +333,189 @@ test("spoilage stock lookup returns dated shelf/back/total and rejects bad UPCs"
   assert.equal(eb.lots, 0);
   const bad = await handleSpoilageStock(env, new URL("https://x.test/api/spoilage/stock?upc=abc"));
   assert.equal(bad.status, 400);
+});
+
+test("shared note updates every lot in a merged product/date group and undo restores it", async () => {
+  const { env, db } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('036000291452', '2027-01-10', 3, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 0, '', 0),
+           ('036000291452', '2027-01-10', 2, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'backstock', 'delivery', 0, '', 0),
+           ('036000291452', '2027-02-10', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 0, 'Other date', 0);
+  `);
+  const res = await handleSetEntryNote(post({
+    upc: "036000291452", expiration_date: "2027-01-10",
+    note: "  Check rotation  ", op_id: "note-1",
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.note, "Check rotation");
+  assert.equal(body.updated, true);
+  const rows = db.prepare(
+    "SELECT expiration_date, note FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY expiration_date, id"
+  ).all();
+  assert.deepEqual(rows.map((r) => r.note), ["Check rotation", "Check rotation", "Other date"]);
+  const replay = await handleSetEntryNote(post({
+    upc: "036000291452", expiration_date: "2027-01-10",
+    note: "ignored replay", op_id: "note-1",
+  }), env, ADMIN);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).note, "Check rotation");
+  const hist = db.prepare(
+    "SELECT id FROM edit_history WHERE app='spoilage' AND action='note-edit' ORDER BY id DESC LIMIT 1"
+  ).get();
+  assert.ok(hist && hist.id);
+  const undone = await handleUndoSpoilage(post({ id: hist.id, op_id: "undo-note" }), env, ADMIN);
+  assert.equal(undone.status, 200);
+  const afterUndo = db.prepare(
+    "SELECT note FROM expirations WHERE upc='036000291452' AND expiration_date='2027-01-10' AND deleted=0"
+  ).all();
+  assert.deepEqual(afterUndo.map((r) => r.note), ["", ""]);
+  const readonly = { ...ADMIN, role: "readonly", permissions: { ...ADMIN.permissions, canWriteSpoilage: false } };
+  const denied = await handleSetEntryNote(post({
+    upc: "036000291452", expiration_date: "2027-01-10", note: "nope", op_id: "note-deny",
+  }), env, readonly);
+  assert.equal(denied.status, 403);
+});
+
+test("admin-only audit stock replaces date lots, preserves notes, mirrors inventory and undoes", async () => {
+  const { env, db, product } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('036000291452', '2027-01-10', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 1, 'Rotate', 0),
+           ('036000291452', '2027-01-10', 3, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'backstock', 'delivery', 0, 'Rotate', 0),
+           ('036000291452', '2027-02-10', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 0, 'Other date', 0);
+  `);
+  const staff = {
+    ...ADMIN, role: "staff",
+    permissions: { ...ADMIN.permissions, canAuditStock: false, canDeleteSpoilage: false },
+  };
+  const denied = await handleAuditStock(post({
+    upc: "036000291452", expiration_date: "2027-01-10",
+    shelf: 2, backstock: 6, op_id: "audit-deny",
+  }), env, staff);
+  assert.equal(denied.status, 403);
+
+  const res = await handleAuditStock(post({
+    upc: "036000291452", expiration_date: "2027-01-10",
+    shelf: 2, backstock: 6, op_id: "audit-1",
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.shelf, 2);
+  assert.equal(body.backstock, 6);
+  assert.equal(body.inventory.updated, true);
+  assert.equal(body.inventory.shelf_stock, 6);
+  assert.equal(body.inventory.back_stock, 6);
+  assert.equal(body.inventory.quantity_on_hand, 12);
+  assert.equal(product().quantity_on_hand, 12);
+  const dateRows = db.prepare(
+    "SELECT location, quantity, thrown_away, note, entry_mode FROM expirations WHERE upc='036000291452' AND expiration_date='2027-01-10' AND deleted=0 ORDER BY location"
+  ).all();
+  assert.deepEqual(dateRows.map((r) => [r.location, r.quantity, r.thrown_away, r.note, r.entry_mode]), [
+    ["backstock", 6, 0, "Rotate", "inventory"],
+    ["shelf", 2, 0, "Rotate", "inventory"],
+  ]);
+  const other = db.prepare(
+    "SELECT quantity, thrown_away, note FROM expirations WHERE upc='036000291452' AND expiration_date='2027-02-10' AND deleted=0"
+  ).get();
+  assert.deepEqual([other.quantity, other.thrown_away, other.note], [4, 0, "Other date"]);
+  const replay = await handleAuditStock(post({
+    upc: "036000291452", expiration_date: "2027-01-10",
+    shelf: 99, backstock: 99, op_id: "audit-1",
+  }), env, ADMIN);
+  assert.equal(replay.status, 200);
+  assert.equal(product().quantity_on_hand, 12);
+
+  const hist = db.prepare(
+    "SELECT id, changes_json FROM edit_history WHERE app='spoilage' AND action='audit-stock' ORDER BY id DESC LIMIT 1"
+  ).get();
+  assert.ok(hist && hist.id);
+  assert.deepEqual(JSON.parse(hist.changes_json).total, { before: 7, after: 8 });
+  const undone = await handleUndoSpoilage(post({ id: hist.id, op_id: "undo-audit" }), env, ADMIN);
+  assert.equal(undone.status, 200);
+  const restored = db.prepare(
+    "SELECT location, quantity, thrown_away, note FROM expirations WHERE upc='036000291452' AND expiration_date='2027-01-10' AND deleted=0 ORDER BY location"
+  ).all();
+  assert.deepEqual(restored.map((r) => [r.location, r.quantity, r.thrown_away, r.note]), [
+    ["backstock", 3, 0, "Rotate"],
+    ["shelf", 5, 1, "Rotate"],
+  ]);
+  assert.equal(product().shelf_stock, 8);
+  assert.equal(product().back_stock, 3);
+  assert.equal(product().quantity_on_hand, 11);
+});
+
+test("inventory check preserves the shared note for matching expiration dates", async () => {
+  const { env, db } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('036000291452', '2027-02-01', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'delivery', 0, 'Keep me', 0);
+  `);
+  const res = await handleInventoryCheck(post({
+    upc: "036000291452", location: "shelf", op_id: "check-note",
+    lots: [{ expiration_date: "2027-02-01", quantity: 3 }, { expiration_date: "2027-03-01", quantity: 2 }],
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const rows = db.prepare(
+    "SELECT expiration_date, note FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY expiration_date"
+  ).all();
+  assert.deepEqual(rows.map((r) => [r.expiration_date, r.note]), [
+    ["2027-02-01", "Keep me"],
+    ["2027-03-01", ""],
+  ]);
+});
+
+test("desktop sync carries shared notes both ways with per-field conflicts", async () => {
+  const { env, db } = makeD1();
+  const base = {
+    client_key: "desk-note-1", cloud_id: 0, legacy_id: 0, base_rev: 0,
+    upc: "036000291452", expiration_date: "2027-06-01", quantity: 3,
+    location: "shelf", entry_mode: "inventory", thrown_away: 0,
+    source_db: "Dairy", note: "First note",
+    recorded_at: "2026-12-21T12:00:00Z", updated_at: "2026-12-21T12:00:00Z",
+  };
+  let res = await handleSyncSpoilage(post({ entries: [base], deleted: [] }), env, ADMIN);
+  assert.equal(res.status, 200);
+  let body = await res.json();
+  assert.equal(body.applied.created, 1);
+  assert.equal(body.entries[0].note, "First note");
+  const cloudId = body.entries[0].id;
+  res = await handleSyncSpoilage(post({
+    entries: [{
+      ...base, cloud_id: cloudId, base_rev: 1,
+      base_fields: {
+        expiration_date: base.expiration_date, quantity: 3, location: "shelf",
+        entry_mode: "inventory", thrown_away: 0, source_db: "Dairy", note: "First note",
+      },
+      note: "Desktop update", updated_at: "2026-12-21T12:05:00Z",
+    }], deleted: [],
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  body = await res.json();
+  assert.equal(body.applied.updated, 1);
+  assert.equal(body.entries[0].note, "Desktop update");
+  // Web changes the note; a stale desktop sync keeps the cloud value + conflict.
+  const noteRes = await handleSetEntryNote(post({
+    upc: "036000291452", expiration_date: "2027-06-01", note: "Web note", op_id: "web-note",
+  }), env, ADMIN);
+  assert.equal(noteRes.status, 200);
+  res = await handleSyncSpoilage(post({
+    entries: [{
+      ...base, cloud_id: cloudId, base_rev: 2,
+      base_fields: {
+        expiration_date: base.expiration_date, quantity: 3, location: "shelf",
+        entry_mode: "inventory", thrown_away: 0, source_db: "Dairy", note: "Desktop update",
+      },
+      note: "Stale desktop", updated_at: "2026-12-21T12:10:00Z",
+    }], deleted: [],
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  body = await res.json();
+  assert.ok(body.conflicts.some((c) => c.field === "note" && c.label === "Note"));
+  const row = db.prepare("SELECT note FROM expirations WHERE id = ?").get(cloudId);
+  assert.equal(row.note, "Web note");
 });

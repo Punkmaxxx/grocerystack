@@ -41,11 +41,13 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 import tkinter.font as tkfont
 
-from spoilage_db import (APP_NAME, EXPORT_FIELDS, REPORT_DAYS,
+from spoilage_db import (APP_NAME, EXPORT_FIELDS, NOTE_MAX_LEN, REPORT_DAYS,
                          ReferenceCatalog, SpoilageStore, build_entries,
-                         csv_safe, daily_report_text, expiring_entries, export_rows,
-                         filter_entries, is_valid_gtin, normalize_code,
-                         normalize_location, parse_date_input, parse_quantity,
+                         combine_notes, csv_safe, daily_report_text,
+                         expiring_entries, export_rows,
+                         filter_entries, group_entries, is_valid_gtin,
+                         normalize_code, normalize_location, normalize_note,
+                         parse_date_input, parse_quantity,
                          red_flag_items)
 from spoilage_mail import (DEFAULT_MAIL_CONFIG, daily_email_due,
                            load_mail_config, save_mail_recipients,
@@ -172,6 +174,11 @@ SORT_KEYS = {
     "brand": lambda r: (r.get("brand") or "").lower(),
     "category": lambda r: (r.get("category") or "").lower(),
     "stock": lambda r: int(r.get("remaining_quantity", r.get("quantity") or 0)),
+    "shelfback": lambda r: (
+        int(r.get("shelf_remaining", r.get("quantity") or 0)),
+        int(r.get("backstock_remaining", 0))),
+    "location": lambda r: (r.get("location") or "").lower(),
+    "note": lambda r: (r.get("note") or "").lower(),
     "source": lambda r: (r.get("source_db") or "").lower(),
     "logged": lambda r: r.get("recorded_at") or "",
 }
@@ -463,6 +470,329 @@ class ThrowawayDialog(tk.Toplevel):
                 f"({max_units}).")
             return "break"
         ok, payload = self.on_save(units)
+        if not ok:
+            self.err_var.set(str(payload))
+            return "break"
+        self.result = payload
+        self.destroy()
+        return "break"
+
+
+# ── Entry details dialog (merged shelf/backstock lots + shared note) ───
+
+class EntryDetailsDialog(tk.Toplevel):
+    """Modal details for one merged product/expiration listing row.
+
+    Shows the shelf and backstock lots behind the merged row and lets writers
+    edit the shared note.  Per-lot edit/throw/delete buttons close the dialog
+    with ``self.action = (name, entry_id)`` so the owner can open the normal
+    dialogs for that lot.
+    """
+
+    def __init__(self, parent, group: dict, product: dict | None = None,
+                 on_save_note=None, can_write: bool = True,
+                 can_delete: bool = True):
+        super().__init__(parent)
+        self.group = group
+        self.product = product or {
+            "upc": group.get("upc") or "",
+            "title": group.get("title") or "",
+            "brand": group.get("brand") or "",
+            "category": group.get("category") or "",
+            "size": group.get("size") or "",
+            "source": group.get("source_db") or "",
+        }
+        self.on_save_note = on_save_note
+        self.can_write = bool(can_write)
+        self.can_delete = bool(can_delete)
+        self.action = None
+        self.note_dirty = False
+        self.result = None
+
+        title = self.product.get("title") or group.get("title") or "(unknown product)"
+        self.title(f"Entry details — {title[:60]}")
+        self.configure(bg=MAC["card"])
+        self.geometry("720x620")
+        self.minsize(620, 520)
+        self.transient(parent)
+        fam = font_family("font")
+        mono = font_family("mono")
+
+        outer = tk.Frame(self, bg=MAC["card"], padx=22, pady=18)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="Entry details",
+                 font=(fam, 17, "bold"), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w")
+        bits = [title]
+        for key in ("brand", "category", "size", "source"):
+            if self.product.get(key):
+                bits.append(str(self.product[key]))
+        tk.Label(outer, text=" · ".join(bits), font=(fam, 11),
+                 fg=MAC["secondary"], bg=MAC["card"], justify="left",
+                 wraplength=660, anchor="w").pack(anchor="w", pady=(4, 0))
+        tk.Label(outer,
+                 text=(f"UPC/EAN  {group.get('upc', '')}  ·  "
+                       f"Expires {group.get('expiration_date', '')}  ·  "
+                       f"{group.get('status', '')}"),
+                 font=(mono, 11), fg=MAC["text"],
+                 bg=MAC["card"], justify="left", anchor="w",
+                 wraplength=660).pack(anchor="w", pady=(3, 0))
+        shelf_rem = int(group.get("shelf_remaining") or 0)
+        back_rem = int(group.get("backstock_remaining") or 0)
+        total_rem = int(group.get("remaining_quantity") or 0)
+        thrown = int(group.get("thrown_away") or 0)
+        summary = (f"Total remaining: {total_rem} unit(s)  ·  "
+                   f"Shelf {shelf_rem}  ·  Backstock {back_rem}")
+        if thrown:
+            summary += f"  ·  {thrown} thrown away"
+        tk.Label(outer, text=summary, font=(fam, 12, "bold"),
+                 fg=MAC["text"], bg=MAC["card"], justify="left",
+                 anchor="w", wraplength=660).pack(anchor="w", pady=(8, 0))
+        tk.Frame(outer, bg=MAC["separator"], height=1).pack(fill="x", pady=(10, 8))
+
+        tk.Label(outer, text="Shelf / backstock lots",
+                 font=(fam, 12, "bold"), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w")
+        lot_wrap = tk.Frame(outer, bg=MAC["card"])
+        lot_wrap.pack(fill="x", pady=(4, 0))
+        lot_cols = [
+            ("location", "Location", 92),
+            ("id", "Entry #", 64),
+            ("quantity", "Qty", 60),
+            ("thrown", "Thrown", 64),
+            ("remaining", "Remaining", 78),
+            ("mode", "Mode", 84),
+            ("logged", "Logged", 110),
+        ]
+        self.lots_tree = ttk.Treeview(lot_wrap, columns=[c[0] for c in lot_cols],
+                                      show="headings", height=6, selectmode="browse")
+        for col, label, width in lot_cols:
+            self.lots_tree.heading(col, text=label)
+            self.lots_tree.column(col, width=width, minwidth=width, stretch=(col == "logged"),
+                                  anchor="e" if col in ("quantity", "thrown", "remaining") else "w")
+        vsb = ttk.Scrollbar(lot_wrap, orient="vertical", command=self.lots_tree.yview)
+        self.lots_tree.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        self.lots_tree.pack(side="left", fill="x", expand=True)
+        for row in group.get("lots") or []:
+            qty = int(row.get("quantity") or 0)
+            thrown_row = int(row.get("thrown_away") or 0)
+            remaining = max(0, int(row.get("remaining_quantity", qty - thrown_row) or 0))
+            self.lots_tree.insert(
+                "", "end", iid=str(row.get("id")),
+                values=(str(row.get("location") or "backstock").capitalize(),
+                        f"#{row.get('id')}", qty, thrown_row, remaining,
+                        row.get("entry_mode") or "delivery",
+                        _format_logged(row.get("recorded_at") or "")))
+        kids = self.lots_tree.get_children()
+        if kids:
+            self.lots_tree.selection_set(kids[0])
+            self.lots_tree.focus(kids[0])
+        self.lots_tree.bind("<<TreeviewSelect>>", self._update_lot_buttons)
+
+        lot_btns = tk.Frame(outer, bg=MAC["card"])
+        lot_btns.pack(fill="x", pady=(6, 0))
+        self.edit_lot_btn = ExpiryDialog._mac_button(
+            lot_btns, "Edit selected lot…",
+            lambda: self._choose_lot_action("edit"))
+        self.edit_lot_btn.pack(side="left", padx=(0, 4))
+        self.throw_lot_btn = ExpiryDialog._mac_button(
+            lot_btns, "Throw away selected lot…",
+            lambda: self._choose_lot_action("throw"))
+        self.throw_lot_btn.pack(side="left", padx=(0, 4))
+        self.delete_lot_btn = ExpiryDialog._mac_button(
+            lot_btns, "Delete selected lot",
+            lambda: self._choose_lot_action("delete"))
+        self.delete_lot_btn.pack(side="left")
+
+        tk.Frame(outer, bg=MAC["separator"], height=1).pack(fill="x", pady=(12, 8))
+        tk.Label(outer, text="Note for workers / managers (action needed)",
+                 font=(fam, 12, "bold"), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w")
+        self.note_text = tk.Text(outer, height=4, wrap="word",
+                                 font=(fam, 12), bg=MAC["card"],
+                                 fg=MAC["text"], relief="solid", borderwidth=1,
+                                 highlightthickness=0, padx=10, pady=8)
+        self.note_text.pack(fill="x", pady=(4, 0))
+        self.note_text.insert("1.0", group.get("note") or "")
+        self.note_text.configure(state="normal" if (self.can_write and on_save_note) else "disabled")
+        note_row = tk.Frame(outer, bg=MAC["card"])
+        note_row.pack(fill="x", pady=(8, 0))
+        self.note_status_var = tk.StringVar(value="")
+        tk.Label(note_row, textvariable=self.note_status_var, font=(fam, 10),
+                 fg=MAC["secondary"], bg=MAC["card"]).pack(side="left")
+        self.save_note_btn = ExpiryDialog._mac_button(
+            note_row, "Save note", self._save_note, primary=True)
+        self.save_note_btn.pack(side="right")
+        if not self.can_write or not on_save_note:
+            self.save_note_btn.configure(state="disabled")
+
+        bottom = tk.Frame(outer, bg=MAC["card"])
+        bottom.pack(fill="x", side="bottom", pady=(10, 0))
+        ExpiryDialog._mac_button(bottom, "Close", self.destroy).pack(side="right")
+
+        self._update_lot_buttons()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.after(20, self.note_text.focus_set if self.can_write and on_save_note
+                   else self.lots_tree.focus_set)
+
+    def _selected_lot_id(self):
+        sel = self.lots_tree.selection()
+        if not sel:
+            return None
+        try:
+            return int(sel[0])
+        except ValueError:
+            return None
+
+    def _update_lot_buttons(self, _event=None):
+        has_lot = self._selected_lot_id() is not None
+        self.edit_lot_btn.configure(
+            state="normal" if has_lot and self.can_write else "disabled")
+        self.throw_lot_btn.configure(
+            state="normal" if has_lot and self.can_write else "disabled")
+        self.delete_lot_btn.configure(
+            state="normal" if has_lot and self.can_delete else "disabled")
+
+    def _choose_lot_action(self, action: str):
+        lot_id = self._selected_lot_id()
+        if lot_id is None:
+            return
+        self.action = (action, lot_id)
+        self.destroy()
+
+    def _save_note(self):
+        if not self.on_save_note:
+            return
+        raw = self.note_text.get("1.0", "end-1c")
+        try:
+            clean = normalize_note(raw)
+        except ValueError as exc:
+            self.note_status_var.set(str(exc))
+            return
+        ok, payload = self.on_save_note(clean)
+        if not ok:
+            self.note_status_var.set(str(payload))
+            return
+        self.note_dirty = True
+        self.group["note"] = payload if isinstance(payload, str) else clean
+        self.note_status_var.set("Note saved ✓")
+        self.result = {"note": self.group["note"]}
+
+
+# ── Quick admin stock audit dialog ────────────────────────────────────
+
+class StockAuditDialog(tk.Toplevel):
+    """Admin-only quick recount for one product/expiration date.
+
+    Unlike the Inventory check wizard (location -> total -> date lots loop),
+    this updates shelf and backstock counts directly for the selected date
+    lot and mirrors the result onto Barcode Inventory on save.
+    """
+
+    def __init__(self, parent, product: dict, group: dict, on_save):
+        super().__init__(parent)
+        self.product = product
+        self.group = group
+        self.on_save = on_save
+        self.result = None
+        title = product.get("title") or group.get("title") or "(no title)"
+        self.title(f"Audit stock — {title[:55]}")
+        self.configure(bg=MAC["card"])
+        self.geometry("560x390")
+        self.resizable(False, False)
+        self.transient(parent)
+        fam = font_family("font")
+        mono = font_family("mono")
+
+        outer = tk.Frame(self, bg=MAC["card"], padx=22, pady=18)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="Audit stock", font=(fam, 17, "bold"),
+                 fg=MAC["text"], bg=MAC["card"]).pack(anchor="w")
+        bits = [title]
+        for key in ("brand", "category", "size", "source"):
+            if product.get(key):
+                bits.append(str(product[key]))
+        tk.Label(outer, text=" · ".join(bits), font=(fam, 11),
+                 fg=MAC["secondary"], bg=MAC["card"], justify="left",
+                 wraplength=510, anchor="w").pack(anchor="w", pady=(4, 0))
+        tk.Label(outer,
+                 text=(f"UPC/EAN  {product.get('upc') or group.get('upc', '')}  ·  "
+                       f"Expires {group.get('expiration_date', '')}"),
+                 font=(mono, 11), fg=MAC["text"],
+                 bg=MAC["card"]).pack(anchor="w", pady=(3, 0))
+        shelf_now = int(group.get("shelf_remaining") or 0)
+        back_now = int(group.get("backstock_remaining") or 0)
+        tk.Label(outer,
+                 text=(f"On record for this date: Shelf {shelf_now} · "
+                       f"Backstock {back_now} · Total {shelf_now + back_now} unit(s)."),
+                 font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"],
+                 justify="left", wraplength=510, anchor="w").pack(anchor="w", pady=(4, 0))
+        tk.Label(outer,
+                 text=("Quick recount without the wizard. Replaces this date's "
+                       "shelf/backstock lots and updates Barcode Inventory stock."),
+                 font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"],
+                 justify="left", wraplength=510, anchor="w").pack(anchor="w", pady=(2, 0))
+        tk.Frame(outer, bg=MAC["separator"], height=1).pack(fill="x", pady=(10, 10))
+
+        form = tk.Frame(outer, bg=MAC["card"])
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=1)
+        tk.Label(form, text="Shelf stock count", font=(fam, 12),
+                 fg=MAC["text"], bg=MAC["card"]).grid(
+            row=0, column=0, sticky="w", padx=(0, 12), pady=7)
+        self.shelf_var = tk.StringVar(value=str(shelf_now))
+        self.shelf_entry = ttk.Entry(form, textvariable=self.shelf_var, width=12)
+        self.shelf_entry.grid(row=0, column=1, sticky="w", pady=7)
+        tk.Label(form, text="Backstock count", font=(fam, 12),
+                 fg=MAC["text"], bg=MAC["card"]).grid(
+            row=1, column=0, sticky="w", padx=(0, 12), pady=7)
+        self.back_var = tk.StringVar(value=str(back_now))
+        self.back_entry = ttk.Entry(form, textvariable=self.back_var, width=12)
+        self.back_entry.grid(row=1, column=1, sticky="w", pady=7)
+
+        self.result_var = tk.StringVar(value="")
+        tk.Label(outer, textvariable=self.result_var, font=(fam, 10),
+                 fg=MAC["secondary"], bg=MAC["card"], justify="left",
+                 wraplength=510, anchor="w").pack(anchor="w", pady=(8, 0))
+        self.shelf_var.trace_add("write", lambda *a: self._update_result())
+        self.back_var.trace_add("write", lambda *a: self._update_result())
+        self._update_result()
+
+        self.err_var = tk.StringVar(value="")
+        tk.Label(outer, textvariable=self.err_var, font=(fam, 11),
+                 fg=MAC["red"], bg=MAC["card"], justify="left",
+                 wraplength=510, anchor="w").pack(anchor="w", pady=(6, 0))
+
+        btns = tk.Frame(outer, bg=MAC["card"])
+        btns.pack(fill="x", side="bottom", pady=(10, 0))
+        ExpiryDialog._mac_button(btns, "Save audit", self._submit,
+                                 primary=True).pack(side="right")
+        ExpiryDialog._mac_button(btns, "Cancel", self.destroy).pack(
+            side="right", padx=(0, 8))
+        self.bind("<Return>", self._submit)
+        self.bind("<KP_Enter>", self._submit)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.after(20, self.shelf_entry.focus_set)
+
+    def _update_result(self):
+        s = (self.shelf_var.get() or "").strip()
+        b = (self.back_var.get() or "").strip()
+        if s.isdigit() and b.isdigit():
+            self.result_var.set(
+                f"Barcode Inventory stock will update to match: "
+                f"Shelf {int(s)} · Backstock {int(b)} · Total {int(s) + int(b)} units")
+        else:
+            self.result_var.set("Enter whole-number counts for shelf and backstock.")
+
+    def _submit(self, event=None):
+        try:
+            shelf = parse_quantity(self.shelf_var.get())
+            back = parse_quantity(self.back_var.get())
+        except ValueError as exc:
+            self.err_var.set(str(exc))
+            return "break"
+        ok, payload = self.on_save(shelf, back)
         if not ok:
             self.err_var.set(str(payload))
             return "break"
@@ -1104,16 +1434,17 @@ class SpoilageApp:
     """Expiration-date & incoming-stock log for existing products."""
 
     COLUMNS = [
-        ("status", "Status", 96),
-        ("expires", "Expires", 92),
-        ("upc", "UPC/EAN", 118),
-        ("title", "Product", 190),
-        ("brand", "Brand", 96),
-        ("category", "Category", 116),
-        ("stock", "Stock", 88),
-        ("location", "Location", 86),
-        ("source", "Source", 78),
-        ("logged", "Logged", 76),
+        ("status", "Status", 82),
+        ("expires", "Expires", 84),
+        ("upc", "UPC/EAN", 104),
+        ("title", "Product", 158),
+        ("brand", "Brand", 78),
+        ("category", "Category", 96),
+        ("stock", "Stock", 68),
+        ("shelfback", "Shelf / Back", 108),
+        ("note", "Note", 120),
+        ("source", "Source", 68),
+        ("logged", "Logged", 64),
     ]
 
     def __init__(self, root: tk.Tk, store_path=None, reference_dir=None):
@@ -1133,6 +1464,7 @@ class SpoilageApp:
         self.scan_mode = "delivery"
         self._sort_col = "expires"
         self._sort_desc = False
+        self._display_rows: list[dict] = []
         self._email_busy = False
         self._last_email_attempt = 0.0
         self._sync_busy = False
@@ -1185,7 +1517,7 @@ class SpoilageApp:
             return bool(perms.get(key))
         role = str((ident.get("user") or {}).get("role") or "readonly")
         if key in ("canManageDatabases", "canAddCategory", "canSyncWrite", "canManageUsers",
-                   "canManageRecipients", "canSendReportEmail"):
+                   "canManageRecipients", "canSendReportEmail", "canAuditStock"):
             return role == "admin"
         if key in ("canDeleteSpoilage",):
             return role in ("admin", "manager")
@@ -1212,12 +1544,12 @@ class SpoilageApp:
                           ("edit_btn", "canWriteSpoilage"), ("throw_btn", "canWriteSpoilage"),
                           ("undo_btn", "canWriteSpoilage"), ("delete_btn", "canDeleteSpoilage"),
                           ("email_btn", "canSendReportEmail"), ("recipients_btn", "canManageRecipients"),
-                          ("sync_btn", "canSyncWrite")):
+                          ("sync_btn", "canSyncWrite"), ("audit_btn", "canAuditStock")):
             widget = getattr(self, attr, None)
             if widget is None:
                 continue
             try:
-                widget.configure(state="normal" if (not ident or self._workflow_perm(key, True)) and (can_write or key in ("canSendReportEmail", "canManageRecipients", "canSyncWrite", "canDeleteSpoilage")) else "disabled")
+                widget.configure(state="normal" if (not ident or self._workflow_perm(key, True)) and (can_write or key in ("canSendReportEmail", "canManageRecipients", "canSyncWrite", "canDeleteSpoilage", "canAuditStock")) else "disabled")
             except tk.TclError:
                 pass
         if hasattr(self, "mode_combo"):
@@ -1299,6 +1631,8 @@ class SpoilageApp:
                                lambda e: self.refresh_list())
         self.edit_btn = self._mac_button(toolbar, "Edit entry…", self._edit_selected)
         self.edit_btn.pack(side="left", padx=(0, 4))
+        self.details_btn = self._mac_button(toolbar, "Details…", self._show_details_selected)
+        self.details_btn.pack(side="left", padx=(0, 4))
         self.delete_btn = self._mac_button(toolbar, "Delete", self._delete_selected)
         self.delete_btn.pack(side="left", padx=(0, 4))
         self._mac_button(toolbar, "Expiring report…", self._show_report).pack(
@@ -1326,6 +1660,9 @@ class SpoilageApp:
         self.undo_btn = self._mac_button(toolbar2, "Undo changes…",
                                          self._show_undo_history)
         self.undo_btn.pack(side="left", padx=(0, 4))
+        self.audit_btn = self._mac_button(toolbar2, "Audit stock…",
+                                          self._audit_stock_selected)
+        self.audit_btn.pack(side="left", padx=(0, 4))
 
         tk.Frame(root, bg=MAC["separator"], height=1).pack(
             fill="x", padx=24, pady=(2, 0))
@@ -1510,37 +1847,63 @@ class SpoilageApp:
             rows = [r for r in rows if not r.get("source_db") or r.get("source_db") in allowed_set]
         query = self.search_var.get() if hasattr(self, "search_var") else ""
         rows = filter_entries(rows, query)
+        rows = group_entries(rows)
         if sorted_for_display:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         return rows
 
+    @staticmethod
+    def _shelfback_text(row: dict) -> str:
+        shelf = int(row.get("shelf_remaining") or 0)
+        back = int(row.get("backstock_remaining") or 0)
+        return f"S {shelf} · B {back}"
+
+    def _key_for_prefer(self, rows, prefer_id):
+        if prefer_id is None:
+            return None
+        if isinstance(prefer_id, str) and any(r.get("key") == prefer_id for r in rows):
+            return prefer_id
+        try:
+            wanted = int(prefer_id)
+        except (TypeError, ValueError):
+            return None
+        for row in rows:
+            if wanted in (row.get("ids") or []) or wanted == row.get("id"):
+                return row.get("key")
+        return None
+
     def refresh_list(self, prefer_id=None) -> None:
         rows = self._filtered_rows()
+        self._display_rows = rows
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         for idx, r in enumerate(rows):
-            level = r["level"]
+            level = r.get("level") or "ok"
             if level in ("expired", "today", "tomorrow", "two_days"):
                 tags = (level,)
             else:
                 tags = ("even" if idx % 2 == 0 else "odd",)
             if int(r.get("thrown_away") or 0) > 0:
                 tags = tags + ("thrown",)
-            stock = int(r.get("remaining_quantity", r["quantity"]))
+            stock = int(r.get("remaining_quantity", r.get("quantity", 0)) or 0)
             thrown = int(r.get("thrown_away") or 0)
             stock_text = str(stock) + (f" (-{thrown})" if thrown else "")
+            note_text = " ".join(str(r.get("note") or "").split())
             self.tree.insert(
-                "", "end", iid=str(r["id"]), tags=tags,
-                values=(r["status"], r["expiration_date"], r["upc"],
-                        r["title"] or "(unknown product)", r["brand"],
-                        r["category"], stock_text,
-                        str(r.get("location") or "backstock"),
-                        r["source_db"],
-                        _format_logged(r["recorded_at"])))
-        if prefer_id is not None and self.tree.exists(str(prefer_id)):
-            self.tree.selection_set(str(prefer_id))
-            self.tree.focus(str(prefer_id))
-            self.tree.see(str(prefer_id))
+                "", "end", iid=str(r.get("key")), tags=tags,
+                values=(r.get("status") or "", r.get("expiration_date") or "",
+                        r.get("upc") or "",
+                        r.get("title") or "(unknown product)", r.get("brand") or "",
+                        r.get("category") or "", stock_text,
+                        self._shelfback_text(r),
+                        note_text,
+                        r.get("source_db") or "",
+                        _format_logged(r.get("recorded_at") or "")))
+        select_key = self._key_for_prefer(rows, prefer_id)
+        if select_key is not None and self.tree.exists(str(select_key)):
+            self.tree.selection_set(str(select_key))
+            self.tree.focus(str(select_key))
+            self.tree.see(str(select_key))
         flags = red_flag_items(rows, today=date.today())
         if flags:
             top = flags[0]
@@ -1572,13 +1935,28 @@ class SpoilageApp:
                 arrow = "  ▼" if self._sort_desc else "  ▲"
             self.tree.heading(col, text=base + arrow)
 
-    def _selected_id(self):
+    def _selected_key(self):
         sel = self.tree.selection()
         if not sel:
             return None
+        return str(sel[0])
+
+    def _selected_group(self):
+        key = self._selected_key()
+        if key is None:
+            return None
+        for row in getattr(self, "_display_rows", []):
+            if row.get("key") == key:
+                return row
+        return None
+
+    def _selected_id(self):
+        group = self._selected_group()
+        if group is None:
+            return None
         try:
-            return int(sel[0])
-        except ValueError:
+            return int(group.get("id") or 0)
+        except (TypeError, ValueError):
             return None
 
     # ------------------------------------------------------------------
@@ -1924,23 +2302,16 @@ class SpoilageApp:
             self.refresh_list()
             self._maybe_sync_auto()
 
-    def _throw_away_selected(self):
-        if not self._workflow_write_ok("throw away units"):
-            return
-        entry_id = self._selected_id()
-        if entry_id is None:
-            self._log("Select an expiration entry first, then mark it thrown away.")
-            return
-        row = self.store.get_entry(entry_id)
-        if not row:
-            self._log(f"Entry #{entry_id} no longer exists.")
-            self.refresh_list()
-            return
+    def _product_for_row(self, row: dict) -> dict:
         product = self.catalog.lookup(row["upc"])
-        if not product:
-            product = {"upc": row["upc"], "title": "", "brand": "",
-                       "category": "", "size": "",
-                       "source": row.get("source_db") or ""}
+        if product:
+            return product
+        return {"upc": row["upc"], "title": "", "brand": "", "category": "",
+                "size": "", "source": row.get("source_db") or ""}
+
+    def _throw_away_row(self, row: dict) -> None:
+        entry_id = int(row["id"])
+        product = self._product_for_row(row)
 
         def on_save(units: int):
             try:
@@ -1986,46 +2357,134 @@ class SpoilageApp:
         except Exception:
             pass
 
+    def _throw_away_selected(self):
+        if not self._workflow_write_ok("throw away units"):
+            return
+        group = self._selected_group()
+        if group is None:
+            self._log("Select an expiration entry first, then mark it thrown away.")
+            return
+        lots = group.get("lots") or []
+        if len(lots) > 1:
+            self._log("This merged entry has multiple shelf/backstock lots — "
+                      "open Details… and choose the lot to mark thrown away.")
+            self._show_details_group(group)
+            return
+        entry_id = int(group.get("id") or 0)
+        row = self.store.get_entry(entry_id)
+        if not row:
+            self._log(f"Entry #{entry_id} no longer exists.")
+            self.refresh_list()
+            return
+        self._throw_away_row(row)
+
     def _edit_selected(self, event=None):
         if not self._workflow_write_ok("edit entries"):
             return "break"
-        entry_id = self._selected_id()
-        if entry_id is None:
+        group = self._selected_group()
+        if group is None:
             self._log("Select an expiration entry first (or double-click a row).")
             return "break"
+        lots = group.get("lots") or []
+        if len(lots) > 1:
+            self._log("This merged entry has multiple shelf/backstock lots — "
+                      "opening Details… to choose a lot.")
+            self._show_details_group(group)
+            return "break"
+        entry_id = int(group.get("id") or 0)
         row = self.store.get_entry(entry_id)
         if not row:
             self._log(f"Entry #{entry_id} no longer exists.")
             self.refresh_list()
             return "break"
-        product = self.catalog.lookup(row["upc"])
-        if not product:
-            product = {"upc": row["upc"], "title": "", "brand": "",
-                       "category": "", "size": "",
-                       "source": row.get("source_db") or ""}
-        self._open_entry_dialog(product, entry=row)
+        self._open_entry_dialog(self._product_for_row(row), entry=row)
         return "break"
 
-    def _delete_selected(self, event=None):
-        if not self._workflow_write_ok("delete entries") or not self._workflow_perm("canDeleteSpoilage", True):
-            return "break"
-        entry_id = self._selected_id()
-        if entry_id is None:
-            self._log("Select an expiration entry to delete.")
-            return "break"
-        row = self.store.get_entry(entry_id)
-        if not row:
-            self.refresh_list()
-            return "break"
+    def _show_details_selected(self):
+        group = self._selected_group()
+        if group is None:
+            self._log("Select an expiration entry first to see its details.")
+            return
+        self._show_details_group(group)
+
+    def _show_details_group(self, group: dict) -> None:
+        """Details modal: shelf/backstock lots + shared note + per-lot actions."""
+        key = str(group.get("key") or "")
+        upc = str(group.get("upc") or "")
+        exp = str(group.get("expiration_date") or "")
+        product = self.catalog.lookup(upc) or {
+            "upc": upc, "title": group.get("title") or "",
+            "brand": group.get("brand") or "", "category": group.get("category") or "",
+            "size": group.get("size") or "", "source": group.get("source_db") or "",
+        }
+        ident = getattr(self, "workflow_identity", None)
+        can_write = bool(not ident or self._workflow_perm("canWriteSpoilage", True))
+        can_delete = bool(not ident or self._workflow_perm("canDeleteSpoilage", True))
+        title = product.get("title") or upc
+
+        def on_save_note(note: str):
+            try:
+                rows = self.store.set_entry_note(upc, exp, note)
+            except ValueError as exc:
+                return False, str(exc)
+            if not rows:
+                return False, "This entry no longer exists."
+            self._log(f"Note saved: {title} — expires {exp} · UPC {upc}")
+            self._maybe_sync_auto()
+            return True, normalize_note(note)
+
+        self._modal_open = True
+        dlg = EntryDetailsDialog(self.root, group, product=product,
+                                 on_save_note=on_save_note,
+                                 can_write=can_write, can_delete=can_delete)
+        self._center_dialog(dlg)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.wait_window()
+        self._modal_open = False
+        self._buf, self._times = [], []
+        action = dlg.action
+        note_dirty = dlg.note_dirty
+        if action:
+            kind, lot_id = action
+            row = self.store.get_entry(int(lot_id))
+            if not row:
+                self._log(f"Entry #{lot_id} no longer exists.")
+                self.refresh_list()
+            elif kind == "edit":
+                if not self._workflow_write_ok("edit entries"):
+                    pass
+                else:
+                    self._open_entry_dialog(self._product_for_row(row), entry=row)
+            elif kind == "throw":
+                if self._workflow_write_ok("throw away units"):
+                    self._throw_away_row(row)
+            elif kind == "delete":
+                if self._workflow_write_ok("delete entries") and self._workflow_perm("canDeleteSpoilage", True):
+                    if self._delete_single_row(row):
+                        self.refresh_list(prefer_id=key)
+        elif note_dirty:
+            self.refresh_list(prefer_id=key)
+        try:
+            self.scan_entry.focus_set()
+            self.root.update_idletasks()
+        except Exception:
+            pass
+
+    def _delete_single_row(self, row: dict) -> bool:
+        entry_id = int(row["id"])
         prod = self.catalog.lookup(row["upc"]) or {}
         title = prod.get("title") or "(unknown product)"
         if not messagebox.askyesno(
                 "Delete expiration entry",
                 f"Delete this entry?\n\n{title}\n"
-                f"Expires {row['expiration_date']} · stock {row['quantity']}\n"
+                f"Expires {row['expiration_date']} · stock {row['quantity']} · "
+                f"{row.get('location') or 'backstock'}\n"
                 f"UPC {row['upc']}",
                 parent=self.root):
-            return "break"
+            return False
         if self.store.delete_entry(entry_id):
             self._log(f"Deleted entry #{entry_id}: {title} — "
                       f"expires {row['expiration_date']} · stock {row['quantity']}")
@@ -2033,8 +2492,119 @@ class SpoilageApp:
                 row.get("upc") or "", prod.get("source") or row.get("source_db") or "",
                 log=True)
             self._maybe_sync_auto()
+            return True
+        self.refresh_list()
+        return False
+
+    def _delete_selected(self, event=None):
+        if not self._workflow_write_ok("delete entries") or not self._workflow_perm("canDeleteSpoilage", True):
+            return "break"
+        group = self._selected_group()
+        if group is None:
+            self._log("Select an expiration entry to delete.")
+            return "break"
+        lots = group.get("lots") or []
+        if len(lots) == 1:
+            row = self.store.get_entry(int(group.get("id") or 0))
+            if not row:
+                self.refresh_list()
+                return "break"
+            self._delete_single_row(row)
+            return "break"
+        title = group.get("title") or "(unknown product)"
+        shelf = int(group.get("shelf_remaining") or 0)
+        back = int(group.get("backstock_remaining") or 0)
+        if not messagebox.askyesno(
+                "Delete expiration entry",
+                f"Delete this entry?\n\n{title}\n"
+                f"Expires {group.get('expiration_date')} · stock {shelf + back} "
+                f"(Shelf {shelf} · Backstock {back})\n"
+                f"{len(lots)} lot(s)\nUPC {group.get('upc')}",
+                parent=self.root):
+            return "break"
+        deleted = 0
+        for lot in lots:
+            if self.store.delete_entry(int(lot.get("id") or 0)):
+                deleted += 1
+        if deleted:
+            self._log(f"Deleted entry: {title} — expires {group.get('expiration_date')} · "
+                      f"{deleted} lot(s) removed (Shelf {shelf} · Backstock {back})")
+            prod = self.catalog.lookup(group.get("upc")) or {}
+            self._sync_inventory_stock(
+                group.get("upc") or "",
+                prod.get("source") or group.get("source_db") or "", log=True)
+            self._maybe_sync_auto()
         self.refresh_list()
         return "break"
+
+    def _audit_stock_selected(self):
+        if not self._workflow_write_ok("audit stock"):
+            return
+        if not self._workflow_perm("canAuditStock", True):
+            self._log("Workflow: only admin accounts can use Audit stock.")
+            return
+        group = self._selected_group()
+        if group is None:
+            self._log("Select an expiration entry first, then use Audit stock.")
+            return
+        upc = str(group.get("upc") or "")
+        exp = str(group.get("expiration_date") or "")
+        product = self.catalog.lookup(upc) or {
+            "upc": upc, "title": group.get("title") or "",
+            "brand": group.get("brand") or "", "category": group.get("category") or "",
+            "size": group.get("size") or "", "source": group.get("source_db") or "",
+        }
+        source_label = product.get("source") or group.get("source_db") or ""
+        box = {}
+
+        def on_save(shelf: int, back: int):
+            try:
+                rows = self.store.audit_stock(
+                    upc, exp, shelf, back, source_db=source_label)
+            except ValueError as exc:
+                return False, str(exc)
+            parity = self._sync_inventory_stock(upc, source_label, log=False)
+            box.clear()
+            box.update({"rows": rows, "shelf": shelf, "backstock": back,
+                        "inventory": parity or {}})
+            return True, dict(box)
+
+        self._modal_open = True
+        dlg = StockAuditDialog(self.root, product, group, on_save)
+        self._center_dialog(dlg)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.wait_window()
+        self._modal_open = False
+        self._buf, self._times = [], []
+        saved = dlg.result
+        if saved is not None:
+            title = product.get("title") or upc
+            shelf = int(saved.get("shelf") or 0)
+            back = int(saved.get("backstock") or 0)
+            self._log(
+                f"Stock audit saved: {title} — expires {exp} · "
+                f"Shelf {shelf} · Backstock {back} · Total {shelf + back} unit(s)")
+            inv = saved.get("inventory") or {}
+            if inv.get("updated"):
+                self._log(
+                    f"Barcode Inventory stock updated to match: "
+                    f"Shelf {inv.get('shelf_stock', 0)} · "
+                    f"Backstock {inv.get('back_stock', 0)} · "
+                    f"Total {inv.get('quantity_on_hand', 0)}")
+            elif inv.get("error"):
+                self._log(f"Barcode Inventory stock update warning: {inv['error']}")
+            self.refresh_list(prefer_id=group.get("key"))
+            self._maybe_sync_auto()
+        else:
+            self._log("Stock audit cancelled — nothing changed.")
+        try:
+            self.scan_entry.focus_set()
+            self.root.update_idletasks()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Expiring report (today + the next two days, future email body)

@@ -24,6 +24,7 @@ export const FIELD_LABELS = {
   quantity: "Stock / inventory",
   location: "Location",
   thrown_away: "Thrown away",
+  note: "Note",
 };
 
 const PRICE_FIELDS = new Set(["srp", "cost"]);
