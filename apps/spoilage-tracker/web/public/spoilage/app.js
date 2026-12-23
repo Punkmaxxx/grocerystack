@@ -710,9 +710,22 @@ function effectivePermissions() {
     el.redFlagBanner.classList.remove("hidden");
   }
 
+  function applySelectionClasses() {
+    const id = Number(state.selectedId);
+    for (const tr of el.entriesBody.querySelectorAll("tr")) {
+      const ids = String(tr.dataset.ids || tr.dataset.id || "")
+        .split(",").map((x) => Number(x));
+      tr.classList.toggle("selected", ids.includes(id));
+    }
+  }
+
   function selectEntry(id) {
     state.selectedId = id;
-    render();
+    // Update the selected class in place instead of rebuilding the table:
+    // replacing the row on the first click makes the browser drop dblclick.
+    applySelectionClasses();
+    updateActionButtons();
+    if (state.authed) scheduleActivityRefresh();
   }
 
   function renderTable(rows) {
@@ -721,6 +734,7 @@ function effectivePermissions() {
       const tr = document.createElement("tr");
       tr.dataset.id = String(e.id);
       tr.dataset.key = e.key;
+      tr.dataset.ids = (e.ids || [e.id]).join(",");
       const thrown = Number(e._thrown || 0);
       const isSelected = (e.ids || [e.id]).includes(Number(state.selectedId));
       tr.className = `level-${e._level}`
@@ -753,7 +767,7 @@ function effectivePermissions() {
         tr.appendChild(td);
       }
       tr.addEventListener("click", () => selectEntry(e.id));
-      tr.addEventListener("dblclick", () => openEntryDetails(e, e.id));
+      tr.addEventListener("dblclick", () => openEntryDetails(e));
       el.entriesBody.appendChild(tr);
     }
     el.emptyState.classList.toggle("hidden", rows.length > 0);
