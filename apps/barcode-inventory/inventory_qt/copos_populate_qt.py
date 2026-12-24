@@ -753,13 +753,16 @@ class CoposPopulateDialog(QDialog):
         self._source = source
         self.source_label.setText(source)
         self._render_items(select_index=0 if self.items else None)
-        self._set_status(
+        status = (
             f"Looked up {counts.get('requested', len(self.items))} UPC(s): "
             f"{counts.get('matched', 0)} matched, "
             f"{counts.get('not_in_inventory', 0)} not in target DB, "
-            f"{counts.get('not_in_copos', 0)} not in CoPOS.",
-            ok=bool(counts.get("matched")),
+            f"{counts.get('not_in_copos', 0)} not in CoPOS"
         )
+        missing = int(counts.get("missing", 0) or 0)
+        if missing:
+            status += f", {missing} missing (not found in target DB or CoPOS)"
+        self._set_status(status + ".", ok=bool(counts.get("matched")))
         return self.items
 
     # -- Items + fields ----------------------------------------------------

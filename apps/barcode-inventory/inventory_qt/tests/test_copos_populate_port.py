@@ -564,7 +564,8 @@ class TestCoposPopulateDialog(PopulateCase):
         self.assertIn("copos-sim-test.db", dlg.source_label.text())
         self.assertEqual(
             dlg.status_label.text(),
-            "Looked up 4 UPC(s): 1 matched, 1 not in target DB, 1 not in CoPOS.")
+            "Looked up 4 UPC(s): 1 matched, 1 not in target DB, 1 not in CoPOS, "
+            "1 missing (not found in target DB or CoPOS).")
         self.assertEqual(dlg.items_table.rowCount(), 4)
         self.assertEqual(dlg.items_table.item(0, 0).text(), UPC_A)
         self.assertEqual(dlg.items_table.item(0, 1).text(), "Matched")

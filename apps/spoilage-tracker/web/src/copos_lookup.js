@@ -11,7 +11,10 @@ import { loadBridgeCatalog, sanitizeCategoryReference } from "./copos_bridge.js"
 import { codeCandidates } from "./copos_sim.js";
 
 const MAX_LOOKUPS = 200;
-const CHUNK = 80;
+// Cloudflare D1 allows at most 100 bound parameters per query; the
+// code/alt_code OR query binds this chunk twice (2*45 = 90), and the local
+// inventory query binds it once plus the db slug.
+const CHUNK = 45;
 
 function splitUpcList(value) {
   return String(value || "").split(/[\s,;]+/).map((s) => cleanText(s)).filter(Boolean);
@@ -156,6 +159,11 @@ async function loadCoposMatches(env, items) {
   }
   const fallback = new Map();
   for (const raw of candByRaw.keys()) {
+    // The chunked query above already covers exact code/alt_code matches;
+    // only pay for a NOCASE single-row fallback when no candidate matched.
+    const candidates = candByRaw.get(raw) || [];
+    const exact = candidates.some((c) => byCode.has(c) || (byAlt.get(c) || []).length);
+    if (exact) continue;
     try {
       const row = await env.COPOS_DB.prepare(
         "SELECT * FROM copos_items WHERE code = ? COLLATE NOCASE OR alt_code = ? COLLATE NOCASE"

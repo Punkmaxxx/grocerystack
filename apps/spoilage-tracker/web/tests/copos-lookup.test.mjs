@@ -12,7 +12,10 @@ function makeD1() {
     const stmt = db.prepare(sql);
     const api = {
       _stmt: stmt, _params: [],
-      bind(...args) { api._params = args; return api; },
+      bind(...args) {
+        if (args.length > 100) throw new Error("D1_ERROR: too many SQL variables");
+        api._params = args; return api;
+      },
       async first() { const row = stmt.get(...api._params); return row ? { ...row } : null; },
       async all() { return { results: (stmt.all(...api._params) || []).map((r) => ({ ...r })) }; },
       async run() { const r = stmt.run(...api._params); return { success: true, meta: { changes: Number(r.changes || 0), last_row_id: Number(r.lastInsertRowid || 0) } }; },
@@ -256,4 +259,17 @@ test("Bridge lookup endpoint returns CoPOS candidates + current inventory values
   const emptyUrl = new URL("https://example.test/api/copos/bridge/lookup");
   const resEmpty = await handleBridgeLookup(new Request(emptyUrl.href, { method: "POST", body: "{}", headers: { "content-type": "application/json" } }), env, emptyUrl, ADMIN, "POST");
   assert.equal(resEmpty.status, 400);
+
+  // Large batch (> D1's 100 bound-parameter limit for the OR query) must stay
+  // under the chunk limit and return every requested item.
+  const many = Array.from({ length: 80 }, (_, i) => ({
+    upc: `99900000${String(i).padStart(4, "0")}`, db: "dairy",
+  }));
+  const resMany = await handleBridgeLookup(
+    new Request(url2.href, { method: "POST", body: JSON.stringify({ db: "dairy", items: many }), headers: { "content-type": "application/json" } }),
+    env, url2, ADMIN, "POST");
+  assert.equal(resMany.status, 200);
+  const dataMany = await resMany.json();
+  assert.equal(dataMany.items.length, 80);
+  assert.equal(dataMany.counts.requested, 80);
 });
