@@ -337,6 +337,30 @@ class WidgetTests(unittest.TestCase):
         log.clear()
         self.assertEqual(log.text(), "")
 
+    def test_activity_log_collapse_toggle_and_signal(self):
+        log = ActivityLog(height=60)
+        seen = []
+        log.collapsedChanged.connect(seen.append)
+        self.assertFalse(log.is_collapsed())
+        self.assertFalse(log.edit.isHidden())
+        self.assertEqual(log.toggle_btn.text(), "Hide log")
+        log.toggle()
+        self.assertTrue(log.is_collapsed())
+        self.assertTrue(log.edit.isHidden())
+        self.assertTrue(log.clear_btn.isHidden())
+        self.assertEqual(log.toggle_btn.text(), "Show log")
+        log.log("while collapsed", timestamp=False)
+        self.assertEqual(log.text(), "while collapsed")
+        log.set_collapsed(False)
+        self.assertFalse(log.edit.isHidden())
+        self.assertEqual(log.toggle_btn.text(), "Hide log")
+        self.assertEqual(seen, [True, False])
+        log.set_collapsed(False)
+        self.assertEqual(seen, [True, False])
+        pre = ActivityLog(collapsed=True)
+        self.assertTrue(pre.is_collapsed())
+        self.assertTrue(pre.edit.isHidden())
+
     def test_status_pill_delegate(self):
         dlg = StatusPillDelegate()
         self.assertEqual(dlg._pair("OK"), BADGE_COLORS["ok"])
@@ -707,6 +731,37 @@ class ThemePreferencesNewKitTests(unittest.TestCase):
         apply_theme(APP, mode="light")
         self.assertEqual(theme.current_theme_mode(), "light")
         self.assertEqual(theme.PAL["bg"], theme.PAL_LIGHT["bg"])
+
+    def test_dark_mode_contrast_and_registered_variants(self):
+        from PySide6.QtGui import QColor
+        from suiteqt.theme import PAL_DARK, register_theme_variants
+
+        def _lum(hex_color):
+            c = QColor(hex_color)
+            def channel(v):
+                v = v / 255.0
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            return (0.2126 * channel(c.red()) + 0.7152 * channel(c.green())
+                    + 0.0722 * channel(c.blue()))
+
+        def _contrast(a, b):
+            la, lb = sorted((_lum(a), _lum(b)), reverse=True)
+            return (la + 0.05) / (lb + 0.05)
+
+        apply_theme(APP, mode="dark")
+        self.assertGreaterEqual(_contrast(PAL_DARK["secondary"], PAL_DARK["bg"]), 7.0)
+        self.assertGreaterEqual(_contrast(PAL_DARK["secondary"], PAL_DARK["card"]), 7.0)
+        self.assertGreaterEqual(_contrast(PAL_DARK["secondary"], PAL_DARK["sidebar"]), 5.0)
+        self.assertGreaterEqual(_contrast(PAL_DARK["disabled_fg"], PAL_DARK["disabled_bg"]), 5.0)
+        self.assertGreaterEqual(_contrast(PAL_DARK["text"], PAL_DARK["bg"]), 12.0)
+        # registered app color dicts swap in place with the active theme
+        variants = {}
+        register_theme_variants(variants, {"tone": "light"}, {"tone": "dark"})
+        self.assertEqual(variants["tone"], "dark")
+        apply_theme(APP, mode="light")
+        self.assertEqual(variants["tone"], "light")
+        apply_theme(APP, mode="dark")
+        self.assertEqual(variants["tone"], "dark")
 
     def test_preferences_coercion_roundtrip_and_reset(self):
         with tempfile.TemporaryDirectory(prefix="suiteqt-prefs2-") as td:

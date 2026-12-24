@@ -49,6 +49,15 @@ PAL_LIGHT = {
     "primary_disabled_fg": "#F4F8FF",
     "danger_hover_bg": "#FFE5E3",
     "checked_fg": "#FFFFFF",
+    "warning_text": "#7A4500",
+    "warning_bg": "#FFF4E5",
+    "warning_border": "#E0A13A",
+    "ok_pill_bg": "#DCFCE7",
+    "ok_pill_fg": "#166534",
+    "warn_pill_bg": "#FEF3C7",
+    "warn_pill_fg": "#92400E",
+    "bad_pill_bg": "#FEE2E2",
+    "bad_pill_fg": "#991B1B",
 }
 
 PAL_DARK = {
@@ -62,20 +71,31 @@ PAL_DARK = {
     "orange": "#FF9F0A",
     "yellow": "#FFD60A",
     "text": "#F2F2F7",
-    "secondary": "#A1A1A6",
-    "tertiary": "#636366",
+    # Secondary/disabled text are deliberately bright enough to stay readable
+    # against bg/card/sidebar in dark mode (contrast >= ~5:1 for secondary).
+    "secondary": "#C2C2C7",
+    "tertiary": "#6E6E73",
     "border": "#48484A",
     "separator": "#38383A",
     "error_text": "#FF7B72",
     "row_odd": "#252527",
     "item_border": "#333336",
     "disabled_bg": "#2A2A2C",
-    "disabled_fg": "#6B6B70",
-    "disabled_input_fg": "#7C7C82",
+    "disabled_fg": "#B0B0B6",
+    "disabled_input_fg": "#B4B4BA",
     "primary_disabled_bg": "#1E4C7A",
-    "primary_disabled_fg": "#9FB8D4",
+    "primary_disabled_fg": "#C7D8EA",
     "danger_hover_bg": "#4A1F1C",
     "checked_fg": "#FFFFFF",
+    "warning_text": "#FFD60A",
+    "warning_bg": "#3A2E14",
+    "warning_border": "#A67C2E",
+    "ok_pill_bg": "#14532D",
+    "ok_pill_fg": "#86EFAC",
+    "warn_pill_bg": "#4A3A12",
+    "warn_pill_fg": "#FCD34D",
+    "bad_pill_bg": "#5B1F1F",
+    "bad_pill_fg": "#FCA5A5",
 }
 
 # Mutable module-level palette: updated in place by apply_theme() so modules
@@ -373,6 +393,20 @@ QWidget#toolbar {{ background: {p['bg']}; }}
 QLabel {{ color: {p['text']}; background: transparent; }}
 QLabel#title {{ font-size: {px(1.55)}; font-weight: 700; }}
 QLabel#subtitle, QLabel#muted, QLabel#hint {{ color: {p['secondary']}; font-size: {px(0.92)}; }}
+QLabel#statPill {{
+    background: {p['sidebar']}; color: {p['text']}; padding: 3px 9px;
+    border-radius: 8px; font-size: {px(0.85)}; font-weight: 600;
+}}
+QLabel#okPill, QLabel#warnPill, QLabel#badPill {{
+    padding: 3px 9px; border-radius: 8px; font-size: {px(0.85)}; font-weight: 600;
+}}
+QLabel#okPill {{ background: {p['ok_pill_bg']}; color: {p['ok_pill_fg']}; }}
+QLabel#warnPill {{ background: {p['warn_pill_bg']}; color: {p['warn_pill_fg']}; }}
+QLabel#badPill {{ background: {p['bad_pill_bg']}; color: {p['bad_pill_fg']}; }}
+QLabel#warnText {{ color: {p['warning_text']}; font-weight: 600; }}
+QFrame#amendWarn {{
+    background: {p['warning_bg']}; border: 1px solid {p['warning_border']}; border-radius: 8px;
+}}
 QLabel#redFlag {{ color: {p['error_text']}; font-weight: 700; font-size: {px(0.92)}; }}
 QLabel#error {{ color: {p['red']}; font-size: {px(0.92)}; }}
 QLabel#okStatus {{ color: {p['green']}; font-size: {px(0.92)}; }}
@@ -499,6 +533,27 @@ def _palette_from(src: dict) -> QPalette:
     return pal
 
 
+# Additional mutable dicts registered by app models (e.g. status pill / row
+# tint tables) so they swap together with PAL/LEVEL_COLORS/BADGE_COLORS when
+# the theme changes, even after they were imported.
+_THEME_VARIANT_DICTS: list[tuple[dict, dict, dict]] = []
+
+
+def register_theme_variants(mapping: dict, light: dict, dark: dict) -> None:
+    """Register a color dict to be swapped in place on future theme changes.
+
+    Modules that hold module-level color dicts passed to delegates (which keep
+    a reference) can call this once at import; the dict is populated for the
+    currently active theme immediately and updated on every ``apply_theme``.
+    """
+    light_copy = dict(light)
+    dark_copy = dict(dark)
+    _THEME_VARIANT_DICTS.append((mapping, light_copy, dark_copy))
+    mode = current_theme_mode()
+    mapping.clear()
+    mapping.update(dark_copy if mode == "dark" else light_copy)
+
+
 def _apply_palette(mode: str) -> None:
     """Swap the shared PAL / LEVEL_COLORS / BADGE_COLORS dicts in place."""
     if mode == "dark":
@@ -509,6 +564,9 @@ def _apply_palette(mode: str) -> None:
         PAL.clear(); PAL.update(PAL_LIGHT)
         LEVEL_COLORS.clear(); LEVEL_COLORS.update(LEVEL_COLORS_LIGHT)
         BADGE_COLORS.clear(); BADGE_COLORS.update(BADGE_COLORS_LIGHT)
+    for mapping, light, dark in list(_THEME_VARIANT_DICTS):
+        mapping.clear()
+        mapping.update(dark if mode == "dark" else light)
 
 
 def current_theme_mode() -> str:

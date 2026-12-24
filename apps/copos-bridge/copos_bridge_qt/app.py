@@ -106,6 +106,12 @@ class BridgeApp(QMainWindow):
 
         self._build_ui()
         self._window_state = WindowState(self, "copos_bridge", settings=self._prefs)
+        self.activity.collapsedChanged.connect(
+            lambda collapsed: self._window_state.set_value(
+                "log_collapsed", bool(collapsed)))
+        self.activity.set_collapsed(
+            bool(self._window_state.value("log_collapsed", False, type=bool)),
+            emit=False)
         saved_tab = self._window_state.value("tab_index", 0, type=int)
         if 0 <= int(saved_tab or 0) < self.tabs.count():
             self.tabs.setCurrentIndex(int(saved_tab))

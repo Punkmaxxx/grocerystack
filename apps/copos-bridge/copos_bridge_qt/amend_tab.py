@@ -56,13 +56,10 @@ class AmendTab(QWidget):
 
         warn = QFrame()
         warn.setObjectName("amendWarn")
-        warn.setStyleSheet(
-            "QFrame#amendWarn { background: #FFF4E5; border: 1px solid #E0A13A; "
-            "border-radius: 8px; }")
         wl = QVBoxLayout(warn)
         wl.setContentsMargins(10, 8, 10, 8)
         self.warning_label = label(self.WARNING_TEXT, wrap=True)
-        self.warning_label.setStyleSheet("color: #7A4500; font-weight: 600;")
+        self.warning_label.setObjectName("warnText")
         wl.addWidget(self.warning_label)
         root.addWidget(warn)
 
@@ -180,7 +177,6 @@ class AmendTab(QWidget):
         self.available = ql.AMEND is not None
         if self.available:
             self.warning_label.setText(self.WARNING_TEXT)
-            self.warning_label.setStyleSheet("color: #7A4500; font-weight: 600;")
             self.body.setEnabled(True)
         else:
             detail = ql.AMEND_ERROR or "module not found"
@@ -188,7 +184,6 @@ class AmendTab(QWidget):
                 "⚠  Amend CoPOS DB is unavailable: the optional upstream 'copos_amend' module "
                 f"could not be loaded ({detail}). Other tabs still work; place copos_amend.py "
                 "in the upstream copos-bridge repo to enable this tab.")
-            self.warning_label.setStyleSheet("color: #7A4500; font-weight: 600;")
             self.body.setEnabled(False)
         self.update_apply_state()
         return self.available

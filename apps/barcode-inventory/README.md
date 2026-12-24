@@ -63,6 +63,15 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   auto-sync toggle; saved under `QSettings` `settings/*` and applied live
   (incl. `default_aisle` when no database/remembered choice exists,
   `confirm_before_delete` confirmation gate and live refresh interval).
+- **Dark-mode readability + collapsible activity log**: dark palette
+  secondary/disabled text contrast is tuned for readability; status pills and
+  row tints (including the amber Not found tint and audit marks) register with
+  `suiteqt.theme.register_theme_variants` and swap in place on live theme
+  changes; inline status labels use QSS objectNames instead of baked colors.
+  The bottom **Activity Log** has **Hide log / Show log** in its header
+  (persisted per user under `ui/inventory/log_collapsed`), collapsing the log
+  to one header line so the table gets the freed vertical space while log
+  recording continues.
 - **Table UX**: per-cell status pills (`OK` / `LOW` / `OUT`, audit `New` /
   `Missing`, `Not found`, `Discontinued`); **Columns ▾** menu (show/hide, drag
   reorder, reset, persisted with `QSettings`); sticky/frozen UPC column
@@ -96,8 +105,8 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  inventory_qt/tests` (**186/186**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**51/51**). Needs PySide6 (e.g.
+  inventory_qt/tests` (**188/188**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**53/53**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
   existing `test_inventory.py` (**172/172**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.

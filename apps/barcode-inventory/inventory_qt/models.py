@@ -10,7 +10,7 @@ import urllib.parse
 from typing import Any, Iterable
 
 from suiteqt.models import Column
-from suiteqt.theme import PAL
+from suiteqt.theme import PAL, PAL_DARK, register_theme_variants
 
 from bridge import idb
 
@@ -25,6 +25,7 @@ AUDIT_MISSING_FG = "#9A3412"
 ROW_EVEN_BG = PAL["card"]
 ROW_ODD_BG = "#FAFAFA"
 
+# (background, foreground) row tints; registered for in-place light/dark swap
 TAG_COLORS = {
     "not-found": (NOT_FOUND_BG, NOT_FOUND_FG),
     "audit-new": (AUDIT_NEW_BG, AUDIT_NEW_FG),
@@ -32,6 +33,14 @@ TAG_COLORS = {
     "even": (ROW_EVEN_BG, None),
     "odd": (ROW_ODD_BG, None),
 }
+TAG_COLORS_DARK = {
+    "not-found": ("#4A3A12", "#FCD34D"),
+    "audit-new": ("#14532D", "#86EFAC"),
+    "audit-missing": ("#4A3A12", "#FCD34D"),
+    "even": (PAL_DARK["card"], None),
+    "odd": (PAL_DARK["row_odd"], None),
+}
+register_theme_variants(TAG_COLORS, dict(TAG_COLORS), TAG_COLORS_DARK)
 
 DEFAULT_SPOILAGE_BASE_URL = "https://spoilage.example.invalid"
 
@@ -59,6 +68,17 @@ STATUS_PILL_COLORS = {
     "not found": ("#92400E", "#FEF3C7"),
     "discontinued": ("#92400E", "#FEF3C7"),
 }
+STATUS_PILL_COLORS_DARK = {
+    "ok": ("#86EFAC", "#14532D"),
+    "low": ("#FCD34D", "#4A3A12"),
+    "out": ("#FCA5A5", "#5B1F1F"),
+    "new": ("#86EFAC", "#14532D"),
+    "missing": ("#FCD34D", "#4A3A12"),
+    "not found": ("#FCD34D", "#4A3A12"),
+    "discontinued": ("#FCD34D", "#4A3A12"),
+}
+register_theme_variants(STATUS_PILL_COLORS, dict(STATUS_PILL_COLORS),
+                        STATUS_PILL_COLORS_DARK)
 
 
 def status_display(row: dict) -> str:
@@ -156,10 +176,17 @@ def decorate_row(row: dict, idx: int, audit_mode: bool = False,
 
 
 def _row_bg(row: dict, _idx: int):
+    """Resolve row tint from its tag at paint time so live theme switches apply."""
+    tag = row.get("_tag")
+    if tag:
+        return _tag_colors(tag)[0]
     return row.get("_bg")
 
 
 def _row_fg(row: dict, _idx: int):
+    tag = row.get("_tag")
+    if tag:
+        return _tag_colors(tag)[1]
     return row.get("_fg")
 
 

@@ -359,6 +359,14 @@ class InventoryMainWindow(QMainWindow):
 
         self._build_ui()
         self._window_state = WindowState(self, "inventory", settings=self._prefs)
+        activity_log = getattr(self, "activity_log", None)
+        if activity_log is not None:
+            activity_log.collapsedChanged.connect(
+                lambda collapsed: self._window_state.set_value(
+                    "log_collapsed", bool(collapsed)))
+            activity_log.set_collapsed(
+                bool(self._window_state.value("log_collapsed", False, type=bool)),
+                emit=False)
         saved_sort = self._window_state.value("sort_col")
         if saved_sort and any(c.key == saved_sort for c in self.columns):
             self._sort_col = str(saved_sort)
@@ -439,22 +447,13 @@ class InventoryMainWindow(QMainWindow):
 
         status_row = QHBoxLayout()
         self.workflow_badge = label("", "muted")
-        self.workflow_badge.setStyleSheet(
-            f"color: {PAL['tertiary']}; {font_css(0.85)}")
         status_row.addWidget(self.workflow_badge)
-        self.stats_label = label("0 products", "muted")
-        self.stats_label.setStyleSheet(
-            f"background: {PAL['sidebar']}; color: {PAL['secondary']}; "
-            f"padding: 3px 9px; border-radius: 8px; {font_css(0.85)}")
+        self.stats_label = label("0 products", "statPill")
         status_row.addWidget(self.stats_label)
         self.queue_status_label = label("", "muted")
-        self.queue_status_label.setStyleSheet(
-            f"color: {PAL['secondary']}; {font_css(0.85)}")
         status_row.addWidget(self.queue_status_label)
         status_row.addStretch(1)
         self.cloud_status_label = label("", "muted")
-        self.cloud_status_label.setStyleSheet(
-            f"color: {PAL['secondary']}; {font_css(0.85)}")
         status_row.addWidget(self.cloud_status_label)
         layout.addLayout(status_row)
 
@@ -968,6 +967,8 @@ class InventoryMainWindow(QMainWindow):
 
     def _apply_preferences(self, data=None) -> None:
         self._apply_table_font()
+        if hasattr(self, "table"):
+            self.table.viewport().update()
         if hasattr(self, "_window_state") and self._window_state is not None:
             # keep WindowState backed by the same QSettings store
             try:
@@ -1586,16 +1587,19 @@ class InventoryMainWindow(QMainWindow):
                 self.cloud_status_label.setText(text)
                 low = text.lower()
                 if any(tok in low for tok in ("synced", "up to date", "connected")):
-                    bg, fg = "#DCFCE7", "#166534"
+                    kind = "okPill"
                 elif any(tok in low for tok in ("offline", "error", "failed", "conflict")):
-                    bg, fg = "#FEE2E2", "#991B1B"
+                    kind = "badPill"
                 elif any(tok in low for tok in ("syncing", "pending", "waiting")):
-                    bg, fg = "#FEF3C7", "#92400E"
+                    kind = "warnPill"
                 else:
-                    bg, fg = PAL["sidebar"], PAL["secondary"]
-                self.cloud_status_label.setStyleSheet(
-                    f"background: {bg}; color: {fg}; padding: 3px 9px; "
-                    f"border-radius: 8px; {font_css(0.85)}")
+                    kind = "statPill"
+                self.cloud_status_label.setObjectName(kind)
+                st = self.cloud_status_label.style()
+                if st is not None:
+                    st.unpolish(self.cloud_status_label)
+                    st.polish(self.cloud_status_label)
+                self.cloud_status_label.update()
                 if any(tok in low for tok in ("synced", "sync complete", "up to date")):
                     self._toast(text, "success")
             return

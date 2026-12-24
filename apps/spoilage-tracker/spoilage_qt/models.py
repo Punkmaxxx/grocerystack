@@ -10,17 +10,34 @@ from datetime import datetime
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor
 
-from suiteqt.theme import LEVEL_COLORS, PAL, ui_font
+from suiteqt.theme import (
+    LEVEL_COLORS,
+    LEVEL_COLORS_DARK,
+    LEVEL_COLORS_LIGHT,
+    PAL,
+    register_theme_variants,
+    ui_font,
+)
 
 # foreground/background pairs for the Status pill delegate (LEVEL_COLORS are bg/fg)
 EXPIRY_PILL_COLORS = {
-    "expired": (LEVEL_COLORS["expired"][1], LEVEL_COLORS["expired"][0]),
-    "today": (LEVEL_COLORS["today"][1], LEVEL_COLORS["today"][0]),
-    "tomorrow": (LEVEL_COLORS["tomorrow"][1], LEVEL_COLORS["tomorrow"][0]),
-    "two_days": ("#854D0E", "#FEF9C3"),
+    "expired": (LEVEL_COLORS_LIGHT["expired"][1], LEVEL_COLORS_LIGHT["expired"][0]),
+    "today": (LEVEL_COLORS_LIGHT["today"][1], LEVEL_COLORS_LIGHT["today"][0]),
+    "tomorrow": (LEVEL_COLORS_LIGHT["tomorrow"][1], LEVEL_COLORS_LIGHT["tomorrow"][0]),
+    "two_days": (LEVEL_COLORS_LIGHT["two_days"][1], LEVEL_COLORS_LIGHT["two_days"][0]),
     "upcoming": ("#92400E", "#FEF3C7"),
     "ok": ("#166534", "#DCFCE7"),
 }
+EXPIRY_PILL_COLORS_DARK = {
+    "expired": (LEVEL_COLORS_DARK["expired"][1], LEVEL_COLORS_DARK["expired"][0]),
+    "today": (LEVEL_COLORS_DARK["today"][1], LEVEL_COLORS_DARK["today"][0]),
+    "tomorrow": (LEVEL_COLORS_DARK["tomorrow"][1], LEVEL_COLORS_DARK["tomorrow"][0]),
+    "two_days": (LEVEL_COLORS_DARK["two_days"][1], LEVEL_COLORS_DARK["two_days"][0]),
+    "upcoming": ("#FCD34D", "#4A3A12"),
+    "ok": ("#86EFAC", "#14532D"),
+}
+register_theme_variants(EXPIRY_PILL_COLORS, dict(EXPIRY_PILL_COLORS),
+                        EXPIRY_PILL_COLORS_DARK)
 
 # (key, heading, width) — identical to SpoilageApp.COLUMNS in spoilage_app.py
 COLUMNS = [

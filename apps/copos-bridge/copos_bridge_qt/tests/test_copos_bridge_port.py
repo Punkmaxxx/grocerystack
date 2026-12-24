@@ -2219,6 +2219,21 @@ class UiEnhancementTests(BridgeFixture):
         app._bridge_shortcuts[1].activated.emit()
         self.assertEqual(app.tabs.currentIndex(), 0)
 
+    def test_activity_log_collapsible_and_theme_aware_warning(self):
+        app = self.new_app()
+        self.assertFalse(app.activity.is_collapsed())
+        self.assertFalse(app.activity.edit.isHidden())
+        self.assertEqual(app.amend_tab.warning_label.objectName(), "warnText")
+        app.activity.toggle()
+        self.assertTrue(app.activity.is_collapsed())
+        self.assertTrue(app.activity.edit.isHidden())
+        self.assertEqual(app.activity.toggle_btn.text(), "Show log")
+        app.activity.log("collapsed note", timestamp=False)
+        self.assertIn("collapsed note", app.activity.text())
+        app.activity.toggle()
+        self.assertFalse(app.activity.is_collapsed())
+        self.assertFalse(app.activity.edit.isHidden())
+
 
 if __name__ == "__main__":
     unittest.main()

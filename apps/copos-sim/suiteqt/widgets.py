@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
@@ -119,16 +119,30 @@ def table_card(content: QWidget) -> QFrame:
 
 # ── activity log panel ───────────────────────────────────────────────
 class ActivityLog(QWidget):
-    """Titled, timestamped, read-only activity log with a Clear link."""
+    """Titled, timestamped, read-only activity log with Clear + collapse.
 
-    def __init__(self, title: str = "Activity Log", height: int = 120, parent=None):
+    ``toggle_btn`` collapses the log to its one-line header so the table above
+    gets the freed vertical space; apps persist the state in ``WindowState``
+    through ``collapsedChanged``.
+    """
+
+    collapsedChanged = Signal(bool)
+
+    def __init__(self, title: str = "Activity Log", height: int = 120,
+                 parent=None, collapsed: bool = False):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         head = QHBoxLayout()
+        head.setSpacing(6)
         head.addWidget(label(title, "sectionTitle"))
         head.addStretch(1)
+        self.toggle_btn = button(
+            "Hide log", self.toggle, "link",
+            tooltip="Collapse the activity log to free table space")
+        self.toggle_btn.setAccessibleName("Collapse activity log")
+        head.addWidget(self.toggle_btn)
         self.clear_btn = button("Clear", self.clear, "link")
         head.addWidget(self.clear_btn)
         layout.addLayout(head)
@@ -137,6 +151,8 @@ class ActivityLog(QWidget):
         self.edit.setReadOnly(True)
         self.edit.setFixedHeight(height)
         layout.addWidget(self.edit)
+        self._collapsed = False
+        self.set_collapsed(collapsed, emit=False)
 
     def log(self, message: str, timestamp: bool = True) -> None:
         if timestamp:
@@ -148,6 +164,28 @@ class ActivityLog(QWidget):
 
     def text(self) -> str:
         return self.edit.toPlainText()
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def set_collapsed(self, collapsed: bool, emit: bool = True) -> None:
+        collapsed = bool(collapsed)
+        changed = collapsed != self._collapsed
+        self._collapsed = collapsed
+        self.edit.setVisible(not collapsed)
+        self.clear_btn.setVisible(not collapsed)
+        self.toggle_btn.setText("Show log" if collapsed else "Hide log")
+        if collapsed:
+            self.toggle_btn.setToolTip("Expand the activity log")
+            self.toggle_btn.setAccessibleName("Expand activity log")
+        else:
+            self.toggle_btn.setToolTip("Collapse the activity log to free table space")
+            self.toggle_btn.setAccessibleName("Collapse activity log")
+        if changed and emit:
+            self.collapsedChanged.emit(collapsed)
+
+    def toggle(self) -> None:
+        self.set_collapsed(not self._collapsed)
 
 
 # ── KPI card ─────────────────────────────────────────────────────────

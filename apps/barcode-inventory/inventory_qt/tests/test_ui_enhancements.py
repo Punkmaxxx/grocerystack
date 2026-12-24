@@ -628,6 +628,63 @@ class InventoryNewWaveTests(unittest.TestCase):
         apply_theme(APP, mode="light")
         self.assertEqual(theme.current_theme_mode(), "light")
 
+    def test_dark_mode_row_tints_and_pills_swap_live(self):
+        from PySide6.QtGui import QColor
+        from suiteqt.theme import apply_theme
+        from inventory_qt.models import (
+            NOT_FOUND_BG, STATUS_PILL_COLORS, TAG_COLORS,
+        )
+        w = self.win
+        self._seed()
+        w.db.record_scan(UPC_MISSING, {
+            "title": "Unknown Item", "brand": "", "category": "Misc",
+            "size": "", "srp": 0, "cost": 0, "lookup_status": "not_found"},
+            [], 1)
+        w.refresh_list()  # rows decorated while light
+        apply_theme(APP, mode="dark")
+        self.assertEqual(STATUS_PILL_COLORS["ok"], ("#86EFAC", "#14532D"))
+        self.assertEqual(STATUS_PILL_COLORS["low"], ("#FCD34D", "#4A3A12"))
+        self.assertEqual(TAG_COLORS["not-found"], ("#4A3A12", "#FCD34D"))
+        w.refresh_list()
+        row = w.model.index_of_key(UPC_MISSING)
+        idx = w.model.index(row, 0)
+        self.assertEqual(w.model.data(idx, Qt.ItemDataRole.BackgroundRole),
+                         QColor("#4A3A12"))
+        self.assertEqual(w.model.data(idx, Qt.ItemDataRole.ForegroundRole),
+                         QColor("#FCD34D"))
+        apply_theme(APP, mode="light")
+        self.assertEqual(STATUS_PILL_COLORS["ok"], ("#166534", "#DCFCE7"))
+        self.assertEqual(TAG_COLORS["not-found"], (NOT_FOUND_BG, "#5C4A00"))
+        row = w.model.index_of_key(UPC_MISSING)
+        idx = w.model.index(row, 0)
+        self.assertEqual(w.model.data(idx, Qt.ItemDataRole.BackgroundRole),
+                         QColor(NOT_FOUND_BG))
+
+    def test_activity_log_collapse_hides_log_and_persists(self):
+        from PySide6.QtCore import QSettings
+        w = self.win
+        self._seed()
+        settings = QSettings(str(self.tmp / "settings.ini"),
+                             QSettings.Format.IniFormat)
+        w._window_state.settings = settings
+        self.assertFalse(w.activity_log.is_collapsed())
+        self.assertFalse(w.activity_log.edit.isHidden())
+        w.activity_log.toggle_btn.click()
+        QTest.qWait(10)
+        self.assertTrue(w.activity_log.is_collapsed())
+        self.assertTrue(w.activity_log.edit.isHidden())
+        self.assertEqual(w.activity_log.toggle_btn.text(), "Show log")
+        w._log("collapsed note still stored")
+        self.assertIn("collapsed note still stored", w.log_text())
+        self.assertTrue(settings.value("ui/inventory/log_collapsed",
+                                       False, type=bool))
+        w.activity_log.toggle_btn.click()
+        QTest.qWait(10)
+        self.assertFalse(w.activity_log.is_collapsed())
+        self.assertFalse(w.activity_log.edit.isHidden())
+        self.assertFalse(settings.value("ui/inventory/log_collapsed",
+                                        False, type=bool))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

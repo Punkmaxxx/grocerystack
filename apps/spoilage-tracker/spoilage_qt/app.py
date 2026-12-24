@@ -71,6 +71,7 @@ from dialogs import (
 from dashboard import SpoilageDashboard, build_dashboard_data
 from suiteqt.preferences import Preferences, SettingsDialog
 from suiteqt.widgets import (
+    ActivityLog,
     StatusPillDelegate,
     add_menu_action,
     button,
@@ -184,6 +185,14 @@ class SpoilageMainWindow(QMainWindow):
 
         self._build_ui()
         self._window_state = WindowState(self, "spoilage", settings=self._prefs)
+        activity_log = getattr(self, "activity_log", None)
+        if activity_log is not None:
+            activity_log.collapsedChanged.connect(
+                lambda collapsed: self._window_state.set_value(
+                    "log_collapsed", bool(collapsed)))
+            activity_log.set_collapsed(
+                bool(self._window_state.value("log_collapsed", False, type=bool)),
+                emit=False)
         self._refresh_source_choices()
         saved_source = self._window_state.value("source")
         if saved_source and self.source_combo.findText(str(saved_source)) >= 0:
@@ -260,49 +269,48 @@ class SpoilageMainWindow(QMainWindow):
         root.setObjectName("root")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(20, 14, 20, 10)
-        outer.setSpacing(8)
+        outer.setContentsMargins(16, 12, 16, 10)
+        outer.setSpacing(6)
         help_menu = self.menuBar().addMenu("Help")
         help_menu.addAction("Settings…", self._open_settings)
         help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
         help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
-        # Header
+        # Header row: title + subtitle share one line; workflow badge/button
+        # sit on the right. Status summary + red flag share the strip below
+        # (same compact two-line header as Barcode Inventory).
         header = QWidget()
         hl = QHBoxLayout(header)
         hl.setContentsMargins(0, 0, 0, 0)
-        titles = QVBoxLayout()
-        titles.setSpacing(2)
+        hl.setSpacing(10)
         title = QLabel(sd.APP_NAME)
         title.setObjectName("title")
         subtitle = QLabel("Expiration-date & incoming-stock log")
         subtitle.setObjectName("subtitle")
-        titles.addWidget(title)
-        titles.addWidget(subtitle)
-        hl.addLayout(titles)
+        hl.addWidget(title)
+        hl.addWidget(subtitle)
         hl.addStretch(1)
-
-        right = QVBoxLayout()
-        right.setSpacing(2)
-        self.stats_label = QLabel("")
-        self.stats_label.setObjectName("muted")
-        self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.red_flag_label = QLabel("")
-        self.red_flag_label.setObjectName("redFlag")
-        self.red_flag_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.workflow_badge = QLabel("")
         self.workflow_badge.setObjectName("muted")
-        self.workflow_badge.setAlignment(Qt.AlignmentFlag.AlignRight)
+        hl.addWidget(self.workflow_badge)
         self.workflow_btn = QPushButton("Workflow…")
         self.workflow_btn.setToolTip("Open the shared workflow window (login, inbox, tasks, permissions)")
         self.workflow_btn.setFixedWidth(120)
         self.workflow_btn.clicked.connect(self._open_workflow_ui)
-        right.addWidget(self.stats_label, alignment=Qt.AlignmentFlag.AlignRight)
-        right.addWidget(self.red_flag_label, alignment=Qt.AlignmentFlag.AlignRight)
-        right.addWidget(self.workflow_badge, alignment=Qt.AlignmentFlag.AlignRight)
-        right.addWidget(self.workflow_btn, alignment=Qt.AlignmentFlag.AlignRight)
-        hl.addLayout(right)
+        hl.addWidget(self.workflow_btn)
         outer.addWidget(header)
+
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(8)
+        self.stats_label = QLabel("")
+        self.stats_label.setObjectName("statPill")
+        status_row.addWidget(self.stats_label)
+        self.red_flag_label = QLabel("")
+        self.red_flag_label.setObjectName("redFlag")
+        status_row.addWidget(self.red_flag_label)
+        status_row.addStretch(1)
+        outer.addLayout(status_row)
 
         # Compact toolbar: reference picker + grouped dropdown actions
         bar1 = QWidget()
@@ -504,27 +512,10 @@ class SpoilageMainWindow(QMainWindow):
         tl.addWidget(self.table)
         outer.addWidget(table_card, 1)
 
-        # Activity log
-        log_wrap = QWidget()
-        lw = QVBoxLayout(log_wrap)
-        lw.setContentsMargins(0, 0, 0, 0)
-        lw.setSpacing(4)
-        log_head = QHBoxLayout()
-        log_title = QLabel("Activity Log")
-        log_title.setObjectName("sectionTitle")
-        clear_btn = QPushButton("Clear")
-        clear_btn.setObjectName("link")
-        clear_btn.clicked.connect(self._clear_log)
-        log_head.addWidget(log_title)
-        log_head.addStretch(1)
-        log_head.addWidget(clear_btn)
-        lw.addLayout(log_head)
-        self.log_edit = QPlainTextEdit()
-        self.log_edit.setObjectName("logBox")
-        self.log_edit.setReadOnly(True)
-        self.log_edit.setFixedHeight(120)
-        lw.addWidget(self.log_edit)
-        outer.addWidget(log_wrap)
+        # Activity log (collapsible via its header toggle to free table space)
+        self.activity_log = ActivityLog("Activity Log", height=120)
+        self.log_edit = self.activity_log.edit
+        outer.addWidget(self.activity_log)
 
         self._update_action_buttons()
 
@@ -820,6 +811,10 @@ class SpoilageMainWindow(QMainWindow):
 
     def _apply_preferences(self, data=None) -> None:
         self._apply_table_font()
+        if hasattr(self, "table"):
+            self.table.viewport().update()
+        if hasattr(self, "dashboard"):
+            self.dashboard.update()
         if hasattr(self, "_window_state") and self._window_state is not None:
             try:
                 self._window_state.settings = self.preferences.settings

@@ -119,6 +119,15 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   scheduled-email toggles. Saved in QSettings `settings/*`; auto-sync and
   scheduled-email checks short-circuit when toggled off, and the
   confirm-before-delete pref bypasses delete/throw-away prompts.
+- **Compact header + collapsible log + dark contrast**: the header mirrors
+  Barcode Inventory — title + subtitle share one row, workflow badge/button on
+  the right, and the stats pill + red-flag alert share a second strip; outer
+  margins/spacing are tighter (dashboard cards wrap their captions so nothing
+  truncates). The Activity Log has **Hide log / Show log** (persisted under
+  `ui/spoilage/log_collapsed`), freeing table space. Dark palette secondary/
+  disabled text is brighter, expiry Status pills and row levels swap in place
+  when the theme changes (`register_theme_variants`), and dialogs (note/undo/
+  report status labels) use theme colors instead of hardcoded light greys.
 - **Table UX**: expiry Status pill column (`Expired Nd` / `Today` /
   `Tomorrow` / `In 2 days` / later levels) with **Columns ▾** show/hide +
   drag reorder + reset (QSettings), sticky Status column, Ctrl+C + context
@@ -145,8 +154,8 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**52/52**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**51/51**). Needs PySide6. The
+  spoilage_qt/tests` (**53/53**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**53/53**). Needs PySide6. The
   existing `test_spoilage.py` (**58/58**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`

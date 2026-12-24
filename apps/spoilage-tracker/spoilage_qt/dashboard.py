@@ -81,8 +81,8 @@ class SpoilageDashboard(QWidget):
 
         pad = 10
         gap = 10
-        waste_w = min(170, max(120, int(w * 0.20)))
-        red_w = min(150, max(104, int(w * 0.17)))
+        waste_w = min(200, max(140, int(w * 0.22)))
+        red_w = min(178, max(130, int(w * 0.20)))
         chart_w = max(140, w - (pad * 2) - gap * 2 - red_w - waste_w)
         x0 = pad
         chart_rect = QRect(x0, pad, chart_w, h - pad * 2)
@@ -175,7 +175,8 @@ class SpoilageDashboard(QWidget):
                if self.red_flag_count else "none")
         painter.drawText(QRect(rect.left() + 10, rect.top() + 56,
                                rect.width() - 20, rect.height() - 60),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+                             | Qt.TextFlag.TextWordWrap),
                          sub)
 
     def _paint_waste(self, painter: QPainter, rect: QRect) -> None:
@@ -203,7 +204,8 @@ class SpoilageDashboard(QWidget):
         painter.setFont(self._caption_font())
         painter.drawText(QRect(rect.left() + 10, rect.top() + 56,
                                rect.width() - 20, rect.height() - 60),
-                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+                             | Qt.TextFlag.TextWordWrap),
                          arrow)
 
     # -- interaction ----------------------------------------------------

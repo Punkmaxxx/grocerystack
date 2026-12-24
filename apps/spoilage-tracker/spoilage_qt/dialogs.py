@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from tracker_bridge import sd, sm
 from models import format_logged
 from suiteqt.dialogs import BaseDialog, DiagnosticsDialog, TextReportDialog
-from suiteqt.theme import mono_font
+from suiteqt.theme import PAL, mono_font
 
 
 # ── small helpers ────────────────────────────────────────────────────
@@ -875,17 +875,17 @@ class EntryDetailsDialog(_BaseDialog):
             clean = sd.normalize_note(raw)
         except ValueError as exc:
             self.note_status.setText(str(exc))
-            self.note_status.setStyleSheet("color: #FF3B30;")
+            self.note_status.setStyleSheet(f"color: {PAL['red']};")
             return
         ok, payload = self.on_save_note(clean)
         if not ok:
             self.note_status.setText(str(payload))
-            self.note_status.setStyleSheet("color: #FF3B30;")
+            self.note_status.setStyleSheet(f"color: {PAL['red']};")
             return
         self.note_dirty = True
         self.group["note"] = payload if isinstance(payload, str) else clean
         self.note_status.setText("Note saved ✓")
-        self.note_status.setStyleSheet("color: #34C759;")
+        self.note_status.setStyleSheet(f"color: {PAL['green']};")
         self.result = {"note": self.group["note"]}
 
 
@@ -944,7 +944,7 @@ class UndoHistoryDialog(_BaseDialog):
         if not entries:
             self.status_label.setText(
                 f"No recent edits by {self.store.history_actor()} in this store.")
-            self.status_label.setStyleSheet("color: #86868B;")
+            self.status_label.setStyleSheet(f"color: {PAL['secondary']};")
             self.undo_btn.setEnabled(False)
             return
         self.tree.setRowCount(len(entries))
@@ -958,7 +958,7 @@ class UndoHistoryDialog(_BaseDialog):
         self.status_label.setText(
             f"{len(entries)} recent edit(s). Select one or more (Ctrl/Shift-click) "
             "and press Undo selected change(s).")
-        self.status_label.setStyleSheet("color: #86868B;")
+        self.status_label.setStyleSheet(f"color: {PAL['secondary']};")
         self.undo_btn.setEnabled(False)
 
     def _selected_ids(self) -> list[int]:
@@ -982,7 +982,7 @@ class UndoHistoryDialog(_BaseDialog):
         self.last_message = message
         self.status_label.setText(message)
         self.status_label.setStyleSheet(
-            "color: #34C759;" if ok else "color: #FF3B30;")
+            f"color: {PAL['green'] if ok else PAL['red']};")
         if self.on_undone is not None:
             try:
                 self.on_undone(ok, message)
@@ -991,7 +991,7 @@ class UndoHistoryDialog(_BaseDialog):
         self.refresh()
         self.status_label.setText(message)
         self.status_label.setStyleSheet(
-            "color: #34C759;" if ok else "color: #FF3B30;")
+            f"color: {PAL['green'] if ok else PAL['red']};")
 
 
 # ── Expiring report dialog ───────────────────────────────────────────
@@ -1023,7 +1023,7 @@ class ReportDialog(_BaseDialog):
     def _copy(self) -> None:
         QApplication.clipboard().setText(self.text)
         self.copy_status.setText("Copied ✓")
-        self.copy_status.setStyleSheet("color: #34C759;")
+        self.copy_status.setStyleSheet(f"color: {PAL['green']};")
 
 
 # ── Report email recipients & schedule dialog ────────────────────────

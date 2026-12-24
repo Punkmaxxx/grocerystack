@@ -665,6 +665,50 @@ class SpoilageNewWaveTests(unittest.TestCase):
         apply_theme(APP, mode="light")
         self.assertEqual(theme.current_theme_mode(), "light")
 
+    def test_compact_header_collapsible_log_and_dark_pills(self):
+        from PySide6.QtWidgets import QLabel, QPushButton
+        from suiteqt.theme import apply_theme as _apply_theme
+        from models import EXPIRY_PILL_COLORS
+        w = self.win
+        self._seed()
+        # title + subtitle share the header row; stats + red flag share the strip
+        self.assertEqual(w.stats_label.objectName(), "statPill")
+        top = w.centralWidget().layout()
+        header_widget = top.itemAt(0).widget()
+        header_labels = header_widget.findChildren(QLabel)
+        title = next(l for l in header_labels if l.text() == "Spoilage Tracker")
+        subtitle = next(l for l in header_labels
+                        if l.text().startswith("Expiration-date"))
+        self.assertLessEqual(abs(title.y() - subtitle.y()), 8)
+        self.assertIn(w.workflow_btn, header_widget.findChildren(QPushButton))
+        status_layout = top.itemAt(1).layout()
+        self.assertGreaterEqual(status_layout.indexOf(w.stats_label), 0)
+        self.assertGreaterEqual(status_layout.indexOf(w.red_flag_label), 0)
+        # collapsible activity log persists via WindowState / QSettings
+        settings = QSettings(str(self.tmp / "settings.ini"),
+                             QSettings.Format.IniFormat)
+        w._window_state.settings = settings
+        self.assertFalse(w.activity_log.is_collapsed())
+        self.assertFalse(w.log_edit.isHidden())
+        w.activity_log.toggle_btn.click()
+        QTest.qWait(10)
+        self.assertTrue(w.activity_log.is_collapsed())
+        self.assertTrue(w.log_edit.isHidden())
+        self.assertEqual(w.activity_log.toggle_btn.text(), "Show log")
+        self.assertTrue(settings.value("ui/spoilage/log_collapsed", False, type=bool))
+        w._log("collapsed entry")
+        self.assertIn("collapsed entry", w.log_edit.toPlainText())
+        w.activity_log.toggle_btn.click()
+        QTest.qWait(10)
+        self.assertFalse(w.activity_log.is_collapsed())
+        self.assertFalse(settings.value("ui/spoilage/log_collapsed", False, type=bool))
+        # dark mode swaps expiry pill palette in place (delegate keeps reference)
+        _apply_theme(APP, mode="dark")
+        self.assertEqual(EXPIRY_PILL_COLORS["expired"], ("#FFB4AB", "#4A1F1F"))
+        self.assertEqual(EXPIRY_PILL_COLORS["ok"], ("#86EFAC", "#14532D"))
+        _apply_theme(APP, mode="light")
+        self.assertEqual(EXPIRY_PILL_COLORS["expired"], ("#8B0000", "#FFD6D6"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
