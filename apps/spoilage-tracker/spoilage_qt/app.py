@@ -68,6 +68,14 @@ from dialogs import (
     ThrowawayDialog,
     UndoHistoryDialog,
 )
+from dashboard import SpoilageDashboard, build_dashboard_data
+from suiteqt.preferences import Preferences, SettingsDialog
+from suiteqt.widgets import (
+    StatusPillDelegate,
+    add_menu_action,
+    button,
+    menu_button,
+)
 from suiteqt.workers import start_worker
 from suiteqt.tableview import (
     ColumnController,
@@ -88,7 +96,7 @@ from models import (
 from suiteqt.scan import ScannerBurstFilter
 from suiteqt.prefs import WindowState, ui_settings
 from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text
-from suiteqt.theme import PAL, apply_theme
+from suiteqt.theme import PAL, apply_table_font, apply_theme
 from suiteqt.workflow_ui import open_workflow_window
 
 
@@ -101,6 +109,7 @@ class SpoilageMainWindow(QMainWindow):
                  auto_timer: bool = True):
         super().__init__()
         self._prefs = ui_settings()
+        self.preferences = Preferences(self._prefs)
         self.store = sd.SpoilageStore(store_path)
         self.catalog = sd.ReferenceCatalog(reference_dir)
         self.parity_enabled = bool(parity)
@@ -166,6 +175,8 @@ class SpoilageMainWindow(QMainWindow):
         self.display_rows: list[dict] = []
         self.current_group: dict | None = None
         self._columns_sized = False
+        self._dashboard_day_filter: str | None = None
+        self._dashboard_red_flag_only = False
 
         self.setWindowTitle(f"{sd.APP_NAME} — Expiration log")
         self.resize(1200, 860)
@@ -179,6 +190,12 @@ class SpoilageMainWindow(QMainWindow):
             self.source_combo.blockSignals(True)
             self.source_combo.setCurrentText(str(saved_source))
             self.source_combo.blockSignals(False)
+        else:
+            default_aisle = str(self.preferences.get("default_aisle") or "")
+            if default_aisle and self.source_combo.findText(default_aisle) >= 0:
+                self.source_combo.blockSignals(True)
+                self.source_combo.setCurrentText(default_aisle)
+                self.source_combo.blockSignals(False)
         saved_search = str(self._window_state.value("search", "") or "")
         if saved_search:
             self.search_edit.blockSignals(True)
@@ -246,6 +263,7 @@ class SpoilageMainWindow(QMainWindow):
         outer.setContentsMargins(20, 14, 20, 10)
         outer.setSpacing(8)
         help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Settings…", self._open_settings)
         help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
         help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
@@ -286,7 +304,7 @@ class SpoilageMainWindow(QMainWindow):
         hl.addLayout(right)
         outer.addWidget(header)
 
-        # Toolbar row 1
+        # Compact toolbar: reference picker + grouped dropdown actions
         bar1 = QWidget()
         b1 = QHBoxLayout(bar1)
         b1.setContentsMargins(0, 0, 0, 0)
@@ -297,58 +315,60 @@ class SpoilageMainWindow(QMainWindow):
         self.source_combo.setFixedWidth(190)
         self.source_combo.addItem("All databases")
         self.source_combo.currentTextChanged.connect(self._on_source_changed)
-        self.edit_btn = QPushButton("Edit entry…")
-        self.edit_btn.clicked.connect(self._edit_selected)
-        self.details_btn = QPushButton("Details…")
-        self.details_btn.clicked.connect(self._show_details_selected)
-        self.delete_btn = QPushButton("Delete")
-        self.delete_btn.setObjectName("danger")
-        self.delete_btn.clicked.connect(self._delete_selected)
-        self.report_btn = QPushButton("Expiring report…")
-        self.report_btn.clicked.connect(self._show_report)
-        self.email_btn = QPushButton("Send email")
-        self.email_btn.setToolTip("Send the coming-week spoilage report by email")
-        self.email_btn.clicked.connect(self._send_email_now)
-        self.export_btn = QPushButton("Export")
-        export_menu = QMenu(self)
-        act_csv = export_menu.addAction("Export CSV…")
-        act_csv.triggered.connect(lambda: self._export("csv"))
-        act_json = export_menu.addAction("Export JSON…")
-        act_json.triggered.connect(lambda: self._export("json"))
-        self.export_btn.setMenu(export_menu)
-        for w in (ref_label, self.source_combo, self.edit_btn, self.details_btn, self.delete_btn,
-                  self.report_btn, self.email_btn):
-            b1.addWidget(w)
-        b1.addStretch(1)
-        b1.addWidget(self.export_btn)
-        outer.addWidget(bar1)
+        b1.addWidget(ref_label)
+        b1.addWidget(self.source_combo)
 
-        # Toolbar row 2
-        bar2 = QWidget()
-        b2 = QHBoxLayout(bar2)
-        b2.setContentsMargins(0, 0, 0, 0)
-        b2.setSpacing(6)
-        self.recipients_btn = QPushButton("Email recipients…")
-        self.recipients_btn.setToolTip("Edit report email recipients + schedule")
-        self.recipients_btn.clicked.connect(self._edit_recipients)
-        self.sync_btn = QPushButton("Sync now")
-        self.sync_btn.setToolTip("Push/pull via configured cloud or GitHub backup sync")
-        self.sync_btn.clicked.connect(self._sync_now)
-        self.reload_btn = QPushButton("↻ Reload")
-        self.reload_btn.clicked.connect(self._reload_reference)
-        self.throw_btn = QPushButton("Thrown away…")
-        self.throw_btn.clicked.connect(self._throw_away_selected)
-        self.undo_btn = QPushButton("Undo changes…")
-        self.undo_btn.clicked.connect(self._show_undo_history)
-        self.audit_btn = QPushButton("Audit stock…")
-        self.audit_btn.clicked.connect(self._audit_stock_selected)
+        self.entries_btn, entries_menu = menu_button(
+            "Entries ▾", tooltip="Entry actions: details, edit, throw away, delete, audit, undo")
+        self.details_btn = add_menu_action(entries_menu, "Details…",
+                                           self._show_details_selected)
+        self.edit_btn = add_menu_action(entries_menu, "Edit entry…", self._edit_selected)
+        self.throw_btn = add_menu_action(entries_menu, "Thrown away…",
+                                        self._throw_away_selected)
+        self.delete_btn = add_menu_action(entries_menu, "Delete",
+                                         self._delete_selected)
+        entries_menu.addSeparator()
+        self.audit_btn = add_menu_action(entries_menu, "Audit stock…",
+                                        self._audit_stock_selected)
+        self.undo_btn = add_menu_action(entries_menu, "Undo changes…",
+                                       self._show_undo_history)
+        b1.addWidget(self.entries_btn)
+
+        self.email_menu_btn, email_menu = menu_button(
+            "Email ▾", tooltip="Send the report email or edit recipients")
+        self.email_btn = add_menu_action(
+            email_menu, "Send email", self._send_email_now,
+            tooltip="Send the coming-week spoilage report by email")
+        self.recipients_btn = add_menu_action(
+            email_menu, "Email recipients…", self._edit_recipients,
+            tooltip="Edit report email recipients + schedule")
+        b1.addWidget(self.email_menu_btn)
+
+        self.data_menu_btn, data_menu = menu_button(
+            "Data ▾", tooltip="Sync, reload reference, report and exports")
+        self.sync_btn = add_menu_action(
+            data_menu, "Sync now", self._sync_now,
+            tooltip="Push/pull via configured cloud or GitHub backup sync")
+        self.reload_btn = add_menu_action(data_menu, "↻ Reload", self._reload_reference)
+        data_menu.addSeparator()
+        self.report_btn = add_menu_action(data_menu, "Expiring report…",
+                                         self._show_report)
+        self.export_csv_action = add_menu_action(
+            data_menu, "Export CSV…", lambda: self._export("csv"))
+        self.export_json_action = add_menu_action(
+            data_menu, "Export JSON…", lambda: self._export("json"))
+        self.export_selected_csv_action = add_menu_action(
+            data_menu, "Export selected as CSV…", lambda: self._export_selected("csv"))
+        self.export_selected_json_action = add_menu_action(
+            data_menu, "Export selected as JSON…", lambda: self._export_selected("json"))
+        self.export_btn = self.data_menu_btn
+        b1.addWidget(self.data_menu_btn)
+
         self.columns_btn = QPushButton("Columns ▾")
         self.columns_btn.setToolTip("Show/hide, reorder or reset table columns")
-        for w in (self.recipients_btn, self.sync_btn, self.reload_btn, self.throw_btn,
-                  self.undo_btn, self.audit_btn, self.columns_btn):
-            b2.addWidget(w)
-        b2.addStretch(1)
-        outer.addWidget(bar2)
+        b1.addWidget(self.columns_btn)
+        b1.addStretch(1)
+        outer.addWidget(bar1)
 
         line = QFrame()
         line.setObjectName("hline")
@@ -410,10 +430,6 @@ class SpoilageMainWindow(QMainWindow):
         chip_label.setObjectName("muted")
         cr.addWidget(chip_label)
         self.filter_chips: dict[str, QPushButton] = {}
-        chip_style = (
-            f"QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}"
-            f" QPushButton#filterChip:checked {{ background: {PAL['accent']};"
-            f" color: #FFFFFF; border-color: {PAL['accent']}; }}")
         for key, title, tip in (
             ("expiring", "Expiring ≤3d", "Expired, today, tomorrow or in two days"),
             ("expired", "Expired", "Already expired lots only"),
@@ -424,15 +440,23 @@ class SpoilageMainWindow(QMainWindow):
             chip.setObjectName("filterChip")
             chip.setCheckable(True)
             chip.setToolTip(tip)
-            chip.setStyleSheet(chip_style)
             chip.toggled.connect(lambda _c: self._on_quick_filter_toggled())
             cr.addWidget(chip)
             self.filter_chips[key] = chip
         self.clear_filters_btn = QPushButton("Clear filters")
         self.clear_filters_btn.clicked.connect(self._clear_quick_filters)
         cr.addWidget(self.clear_filters_btn)
+        self.dashboard_filter_label = QLabel("")
+        self.dashboard_filter_label.setObjectName("hint")
+        cr.addWidget(self.dashboard_filter_label)
         cr.addStretch(1)
         outer.addWidget(chip_row)
+
+        # Expiration dashboard cards (painted locally; clicks filter the list)
+        self.dashboard = SpoilageDashboard()
+        self.dashboard.day_clicked.connect(self._on_dashboard_day_clicked)
+        self.dashboard.red_flag_clicked.connect(self._on_dashboard_red_flag_clicked)
+        outer.addWidget(self.dashboard)
 
         # Expiration table card
         table_card = QFrame()
@@ -444,7 +468,7 @@ class SpoilageMainWindow(QMainWindow):
         self.table_model = ExpiryTableModel([])
         self.table.setModel(self.table_model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(False)
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(False)
@@ -459,7 +483,8 @@ class SpoilageMainWindow(QMainWindow):
         header_view.setSortIndicator(COL_INDEX[self._sort_col], Qt.SortOrder.AscendingOrder)
         header_view.sectionClicked.connect(self._on_header_click)
         self.table.doubleClicked.connect(lambda _idx: self._edit_selected())
-        self.table.selectionModel().currentRowChanged.connect(self._on_selection_changed)
+        self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        apply_table_font(self.table)
         self.table.setItemDelegateForColumn(
             COL_INDEX["status"],
             StatusPillDelegate(
@@ -666,6 +691,8 @@ class SpoilageMainWindow(QMainWindow):
             chip.blockSignals(False)
         if getattr(self, "_window_state", None) is not None:
             self._window_state.set_value("quick_filters", "")
+        self._dashboard_day_filter = None
+        self._dashboard_red_flag_only = False
         self.refresh_list()
 
     def _context_menu_actions(self):
@@ -679,7 +706,22 @@ class SpoilageMainWindow(QMainWindow):
              bool(has_group and self.throw_btn.isEnabled())),
             ("Delete entry…", self._delete_selected,
              bool(has_group and self.delete_btn.isEnabled())),
+            ("Export selected as CSV…", lambda: self._export_selected("csv"),
+             bool(has_group and self._workflow_perm("canExport", True))),
+            ("Export selected as JSON…", lambda: self._export_selected("json"),
+             bool(has_group and self._workflow_perm("canExport", True))),
         ]
+
+    def _confirm_prompt(self, title: str, text: str) -> bool:
+        """Overridable confirmation hook; honors the confirm-before-delete pref."""
+        if not self.preferences.get("confirm_before_delete"):
+            return True
+        res = QMessageBox.question(
+            self, title, text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return res == QMessageBox.StandardButton.Yes
 
     def confirm_send_email(self, recipients_summary: str) -> bool:
         answer = QMessageBox.question(
@@ -759,8 +801,39 @@ class SpoilageMainWindow(QMainWindow):
         add_shortcut(self, "Ctrl+Z", self._show_undo_history, "undo")
         add_shortcut(self, "Ctrl+E", lambda: self._export("csv"), "export",
                      allow_in_text=True)
+        add_shortcut(self, "Ctrl+,", self._open_settings, "settings",
+                     allow_in_text=True)
 
-    def _filtered_rows(self, sorted_for_display: bool = True) -> list[dict]:
+    # ── preferences dialog + application ─────────────────────────────
+    def _open_settings(self):
+        try:
+            aisles = list(self.catalog.labels)
+        except Exception:
+            aisles = []
+        dlg = SettingsDialog(
+            self, self.preferences, aisles=aisles,
+            app_name="Spoilage Tracker", show_sync=True, show_email=True,
+            on_save=self._apply_preferences)
+        self._settings_dialog = dlg
+        dlg.show()
+        return dlg
+
+    def _apply_preferences(self, data=None) -> None:
+        self._apply_table_font()
+        if hasattr(self, "_window_state") and self._window_state is not None:
+            try:
+                self._window_state.settings = self.preferences.settings
+            except Exception:
+                pass
+        self._log("Settings saved.")
+        self._toast("Settings saved", "success")
+
+    def _apply_table_font(self) -> None:
+        if hasattr(self, "table"):
+            apply_table_font(self.table)
+
+    def _filtered_rows(self, sorted_for_display: bool = True,
+                       apply_dashboard_filters: bool = True) -> list[dict]:
         source = self.source_combo.currentText() if hasattr(self, "source_combo") else ""
         source_filter = None if source in ("", "All databases") else source
         rows = sd.build_entries(self.store, self.catalog, today=date.today(),
@@ -789,9 +862,74 @@ class SpoilageMainWindow(QMainWindow):
                 rows = [r for r in rows
                         if int(r.get("shelf_remaining") or 0) > 0
                         and int(r.get("backstock_remaining") or 0) == 0]
+        base_rows = rows
+        if apply_dashboard_filters:
+            if self._dashboard_red_flag_only:
+                flagged = {str(f.get("upc") or "")
+                           for f in sd.red_flag_items(base_rows, today=date.today())}
+                rows = [r for r in base_rows if str(r.get("upc") or "") in flagged]
+            else:
+                rows = list(base_rows)
+            if self._dashboard_day_filter:
+                rows = [r for r in rows
+                        if str(r.get("expiration_date") or "") == self._dashboard_day_filter]
         if sorted_for_display:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         return rows
+
+    # ── expiration dashboard cards ────────────────────────────────────
+    def _dashboard_data(self) -> dict:
+        base_rows = self._filtered_rows(sorted_for_display=False,
+                                        apply_dashboard_filters=False)
+        today = date.today()
+        flags = sd.red_flag_items(base_rows, today=today)
+        return build_dashboard_data(
+            base_rows, store=self.store, today=today, red_flags=flags,
+            day_filter=self._dashboard_day_filter,
+            red_flag_active=self._dashboard_red_flag_only)
+
+    def _refresh_dashboard(self) -> dict:
+        data = self._dashboard_data()
+        if hasattr(self, "dashboard"):
+            self.dashboard.set_data(data)
+            if hasattr(self, "dashboard_filter_label"):
+                parts = []
+                if self._dashboard_day_filter:
+                    parts.append(f"Date filter: {self._dashboard_day_filter}")
+                if self._dashboard_red_flag_only:
+                    parts.append("Red flags only")
+                if parts:
+                    parts.append("(click card again to clear)")
+                self.dashboard_filter_label.setText("  ".join(parts))
+        return data
+
+    def _on_dashboard_day_clicked(self, iso: str) -> None:
+        iso = str(iso or "")
+        if not iso:
+            return
+        keep_key = self.current_group.get("key") if self.current_group else None
+        self._dashboard_day_filter = None if self._dashboard_day_filter == iso else iso
+        self.refresh_list(prefer_key=keep_key)
+
+    def _on_dashboard_red_flag_clicked(self) -> None:
+        keep_key = self.current_group.get("key") if self.current_group else None
+        self._dashboard_red_flag_only = not self._dashboard_red_flag_only
+        self.refresh_list(prefer_key=keep_key)
+
+    def selected_groups(self) -> list[dict]:
+        """All currently selected grouped rows (ExtendedSelection ranges/Ctrl)."""
+        if not hasattr(self, "table"):
+            return []
+        sel = self.table.selectionModel()
+        if sel is None:
+            return []
+        rows = sorted({idx.row() for idx in sel.selectedRows()})
+        groups: list[dict] = []
+        for row_idx in rows:
+            group = self.table_model.group_at(row_idx)
+            if group is not None:
+                groups.append(group)
+        return groups
 
     def _key_for_prefer(self, rows, prefer_id):
         if prefer_id is None:
@@ -823,6 +961,7 @@ class SpoilageMainWindow(QMainWindow):
         rows = self._filtered_rows()
         self.display_rows = rows
         self.table_model.set_rows(rows)
+        self._refresh_dashboard()
         if hasattr(self, "match_label"):
             query = self.search_edit.text() if hasattr(self, "search_edit") else ""
             if query.strip():
@@ -895,23 +1034,36 @@ class SpoilageMainWindow(QMainWindow):
             self._window_state.set_value("sort_desc", bool(self._sort_desc))
         self.refresh_list(prefer_key=self.current_group.get("key") if self.current_group else None)
 
-    def _on_selection_changed(self, current, _previous) -> None:
-        if current.isValid():
-            self.current_group = self.table_model.group_at(current.row())
+    def _on_selection_changed(self, *_args) -> None:
+        idx = self.table.currentIndex() if hasattr(self, "table") else None
+        groups = self.selected_groups() if hasattr(self, "table") else []
+        if idx is not None and idx.isValid():
+            self.current_group = self.table_model.group_at(idx.row())
+        elif len(groups) == 1:
+            self.current_group = groups[0]
         else:
             self.current_group = None
         self._update_action_buttons()
 
     def _update_action_buttons(self) -> None:
-        has_group = self.current_group is not None
+        groups = self.selected_groups() if hasattr(self, "table") else []
+        if self.current_group is None and len(groups) == 1:
+            self.current_group = groups[0]
+        has_current = self.current_group is not None
+        has_any = has_current or bool(groups)
         edit_ok = self._workflow_control_allowed("canWriteSpoilage")
         delete_ok = self._workflow_control_allowed("canDeleteSpoilage")
         audit_ok = self._workflow_control_allowed("canAuditStock")
-        self.edit_btn.setEnabled(has_group and edit_ok)
-        self.details_btn.setEnabled(has_group)
-        self.delete_btn.setEnabled(has_group and delete_ok)
-        self.throw_btn.setEnabled(has_group and edit_ok)
-        self.audit_btn.setEnabled(has_group and audit_ok)
+        self.edit_btn.setEnabled(has_current and edit_ok)
+        self.details_btn.setEnabled(has_current)
+        self.delete_btn.setEnabled(has_any and delete_ok)
+        self.throw_btn.setEnabled(has_any and edit_ok)
+        self.audit_btn.setEnabled(has_current and audit_ok)
+        export_ok = bool(groups) and self._workflow_perm("canExport", True)
+        for attr in ("export_selected_csv_action", "export_selected_json_action"):
+            act = getattr(self, attr, None)
+            if act is not None:
+                act.setEnabled(export_ok)
 
     # ── scanning ─────────────────────────────────────────────────────
     def _already_handled(self, code: str) -> bool:
@@ -1182,7 +1334,16 @@ class SpoilageMainWindow(QMainWindow):
     def _throw_away_selected(self):
         if not self._workflow_write_ok("throw away units"):
             return
-        group = self.current_group
+        groups = self.selected_groups()
+        if not groups and self.current_group is not None:
+            groups = [self.current_group]
+        if not groups:
+            self._log("Select an expiration entry first, then mark it thrown away.")
+            return
+        if len(groups) > 1:
+            self._throw_away_groups(groups)
+            return
+        group = groups[0] if groups else self.current_group
         if group is None:
             self._log("Select an expiration entry first, then mark it thrown away.")
             return
@@ -1199,6 +1360,58 @@ class SpoilageMainWindow(QMainWindow):
             self.refresh_list()
             return
         self._throw_away_row(row)
+
+    def _throw_away_groups(self, groups: list[dict]) -> int:
+        """Bulk 'Throw away selected': mark every remaining unit thrown away."""
+        preview = []
+        for group in groups[:6]:
+            title = group.get("title") or group.get("upc") or ""
+            units = int(group.get("remaining_quantity") or 0)
+            preview.append(
+                f"{title} — {units} unit(s) · expires {group.get('expiration_date')}")
+        if len(groups) > 6:
+            preview.append("…")
+        prompt = (
+            f"Mark all remaining units in {len(groups)} selected entry(ies) as "
+            f"thrown away?\n\n" + "\n".join(preview) + "\n\n"
+            "Barcode Inventory stock will be updated to match.")
+        if not self._confirm_prompt("Throw away selected entries", prompt):
+            self._log("Thrown away cancelled — nothing changed.")
+            return 0
+        changed = 0
+        upcs: list[str] = []
+        for group in groups:
+            lots = group.get("lots") or []
+            for lot in lots:
+                entry_id = int(lot.get("id") or 0)
+                row = self.store.get_entry(entry_id) if entry_id else None
+                if not row:
+                    continue
+                qty = int(row.get("quantity") or 0)
+                thrown_now = int(row.get("thrown_away") or 0)
+                if qty <= thrown_now:
+                    continue
+                try:
+                    rec = self.store.update_entry(entry_id, thrown_away=qty)
+                except ValueError:
+                    continue
+                if rec is None:
+                    continue
+                changed += 1
+                upc = str(row.get("upc") or "")
+                if upc and upc not in upcs:
+                    upcs.append(upc)
+        if changed:
+            self._log(
+                f"Marked remaining units thrown away for {len(groups)} selected "
+                f"entry(ies) ({changed} lot(s)).")
+            self._toast(f"Marked {changed} lot(s) thrown away", "success")
+            self._sync_changed_inventory_stocks(upcs, log=True)
+            self._maybe_sync_auto()
+        else:
+            self._log("Selected entries already have all units marked thrown away.")
+        self.refresh_list()
+        return changed
 
     def _show_details_selected(self):
         group = self.current_group
@@ -1264,15 +1477,11 @@ class SpoilageMainWindow(QMainWindow):
         entry_id = int(row["id"])
         prod = self.catalog.lookup(row["upc"]) or {}
         title = prod.get("title") or "(unknown product)"
-        res = QMessageBox.question(
-            self, "Delete expiration entry",
-            f"Delete this entry?\n\n{title}\n"
-            f"Expires {row['expiration_date']} · stock {row['quantity']} · "
-            f"{row.get('location') or 'backstock'}\nUPC {row['upc']}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if res != QMessageBox.StandardButton.Yes:
+        if not self._confirm_prompt(
+                "Delete expiration entry",
+                f"Delete this entry?\n\n{title}\n"
+                f"Expires {row['expiration_date']} · stock {row['quantity']} · "
+                f"{row.get('location') or 'backstock'}\nUPC {row['upc']}"):
             return False
         if self.store.delete_entry(entry_id):
             self._log(f"Deleted entry #{entry_id}: {title} — "
@@ -1290,10 +1499,16 @@ class SpoilageMainWindow(QMainWindow):
         if (not self._workflow_write_ok("delete entries")
                 or not self._workflow_perm("canDeleteSpoilage", True)):
             return
-        group = self.current_group
-        if group is None:
+        groups = self.selected_groups()
+        if not groups and self.current_group is not None:
+            groups = [self.current_group]
+        if not groups:
             self._log("Select an expiration entry to delete.")
             return
+        if len(groups) > 1:
+            self._delete_groups(groups)
+            return
+        group = groups[0]
         lots = group.get("lots") or []
         if len(lots) == 1:
             row = self.store.get_entry(int(group.get("id") or 0))
@@ -1305,15 +1520,11 @@ class SpoilageMainWindow(QMainWindow):
         title = group.get("title") or "(unknown product)"
         shelf = int(group.get("shelf_remaining") or 0)
         back = int(group.get("backstock_remaining") or 0)
-        res = QMessageBox.question(
-            self, "Delete expiration entry",
-            f"Delete this entry?\n\n{title}\n"
-            f"Expires {group.get('expiration_date')} · stock {shelf + back} "
-            f"(Shelf {shelf} · Backstock {back})\n{len(lots)} lot(s)\nUPC {group.get('upc')}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if res != QMessageBox.StandardButton.Yes:
+        if not self._confirm_prompt(
+                "Delete expiration entry",
+                f"Delete this entry?\n\n{title}\n"
+                f"Expires {group.get('expiration_date')} · stock {shelf + back} "
+                f"(Shelf {shelf} · Backstock {back})\n{len(lots)} lot(s)\nUPC {group.get('upc')}"):
             return
         deleted = 0
         for lot in lots:
@@ -1329,6 +1540,40 @@ class SpoilageMainWindow(QMainWindow):
                 prod.get("source") or group.get("source_db") or "", log=True)
             self._maybe_sync_auto()
         self.refresh_list()
+
+    def _delete_groups(self, groups: list[dict]) -> int:
+        """Bulk 'Delete selected': remove every lot in the selected groups."""
+        preview = []
+        for group in groups[:6]:
+            title = group.get("title") or group.get("upc") or ""
+            preview.append(
+                f"{title} — {int(group.get('remaining_quantity') or 0)} unit(s) · "
+                f"expires {group.get('expiration_date')}")
+        if len(groups) > 6:
+            preview.append("…")
+        prompt = (f"Delete {len(groups)} selected entry(ies)?\n\n"
+                  + "\n".join(preview) + "\n\n"
+                  "Barcode Inventory stock will be updated to match.")
+        if not self._confirm_prompt("Delete selected entries", prompt):
+            return 0
+        deleted = 0
+        upcs: list[str] = []
+        for group in groups:
+            for lot in group.get("lots") or []:
+                entry_id = int(lot.get("id") or 0)
+                if entry_id and self.store.delete_entry(entry_id):
+                    deleted += 1
+                    upc = str(group.get("upc") or "")
+                    if upc and upc not in upcs:
+                        upcs.append(upc)
+        if deleted:
+            self._log(f"Deleted {deleted} selected entry lot(s) "
+                      f"from {len(groups)} entry(ies).")
+            self._toast(f"Deleted {deleted} lot(s)", "success")
+            self._sync_changed_inventory_stocks(upcs, log=True)
+            self._maybe_sync_auto()
+        self.refresh_list()
+        return deleted
 
     def _audit_stock_selected(self):
         if not self._workflow_write_ok("audit stock"):
@@ -1501,6 +1746,10 @@ class SpoilageMainWindow(QMainWindow):
         if not rows:
             return False, "Nothing to export — no expiration entries match."
         rows = sorted(rows, key=lambda r: (r["expiration_date"], r["id"]))
+        ok, message, _count = self._write_export_file(path, fmt, rows)
+        return ok, message
+
+    def _write_export_file(self, path: str, fmt: str, rows: list[dict]):
         out_rows = sd.export_rows(rows)
         try:
             if fmt == "json":
@@ -1513,8 +1762,8 @@ class SpoilageMainWindow(QMainWindow):
                     writer.writerows({k: sd.csv_safe(v) for k, v in row.items()}
                                      for row in out_rows)
         except OSError as exc:
-            return False, f"Export failed: {exc}"
-        return True, f"Exported {len(rows)} entries to {path}"
+            return False, f"Export failed: {exc}", 0
+        return True, f"Exported {len(rows)} entries to {path}", len(rows)
 
     def _export(self, fmt: str) -> None:
         rows = self._filtered_rows(sorted_for_display=False)
@@ -1529,6 +1778,51 @@ class SpoilageMainWindow(QMainWindow):
             return
         ok, message = self.write_export(path, fmt)
         self._log(message)
+
+    def _selected_export_rows(self) -> list[dict]:
+        groups = self.selected_groups()
+        if not groups and self.current_group is not None:
+            groups = [self.current_group]
+        rows: list[dict] = []
+        for group in groups:
+            for lot in group.get("lots") or []:
+                rows.append(lot)
+        rows.sort(key=lambda r: (
+            str(r.get("expiration_date") or ""), int(r.get("id") or 0)))
+        return rows
+
+    def export_selected_to(self, path: str, fmt: str) -> tuple[bool, str]:
+        if not self._workflow_perm("canExport", True):
+            message = "Workflow: export is not allowed for this account."
+            self._log(message)
+            return False, message
+        rows = self._selected_export_rows()
+        if not rows:
+            message = "Nothing to export — select at least one entry."
+            self._log(message)
+            return False, message
+        ok, message, count = self._write_export_file(path, fmt, rows)
+        if ok:
+            message = f"Exported {count} selected entries to {path}"
+            self._toast(f"Exported {count} selected entries", "success")
+        self._log(message)
+        return ok, message
+
+    def _export_selected(self, fmt: str) -> None:
+        if not self._workflow_perm("canExport", True):
+            self._log("Workflow: export is not allowed for this account.")
+            return
+        rows = self._selected_export_rows()
+        if not rows:
+            self._log("Nothing to export — select at least one entry.")
+            return
+        default = f"spoilage-selected-{date.today():%Y%m%d}.{fmt}"
+        path, _ = QFileDialog.getSaveFileName(
+            self, f"Export selected spoilage entries as {fmt.upper()}",
+            str(Path.home() / default), f"{fmt.upper()} (*.{fmt})")
+        if not path:
+            return
+        self.export_selected_to(path, fmt)
 
     def _reload_reference(self) -> None:
         self.catalog.reload()
@@ -1801,6 +2095,8 @@ class SpoilageMainWindow(QMainWindow):
         self._start_email_worker(trigger="manual")
 
     def _check_scheduled_email(self) -> None:
+        if not self.preferences.get("scheduled_email"):
+            return
         if self._email_busy:
             return
         try:
@@ -1838,6 +2134,8 @@ class SpoilageMainWindow(QMainWindow):
 
     # -- cloud sync (D1 push/pull + GitHub backup) -----------------------
     def _maybe_sync_auto(self) -> None:
+        if not self.preferences.get("auto_sync"):
+            return
         if self._sync_busy or self._shutting_down:
             return
         try:

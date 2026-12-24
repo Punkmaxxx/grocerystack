@@ -46,6 +46,7 @@ for _path in (str(HERE), str(REPO)):
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
@@ -68,14 +69,18 @@ from suiteqt.models import (  # noqa: E402
     configure_table_view,
     set_sort_indicator,
 )
+from suiteqt.preferences import Preferences, SettingsDialog  # noqa: E402
 from suiteqt.scan import ScannerBurstFilter  # noqa: E402
-from suiteqt.theme import PAL, apply_theme, font_css  # noqa: E402
+from suiteqt.theme import PAL, apply_table_font, apply_theme, font_css  # noqa: E402
 from suiteqt.widgets import (  # noqa: E402
     ActivityLog,
+    InlineEditDelegate,
     StatusPillDelegate,
+    add_menu_action,
     button,
     hline,
     label,
+    menu_button,
     table_card,
 )
 from suiteqt.tableview import (  # noqa: E402
@@ -225,6 +230,7 @@ class InventoryMainWindow(QMainWindow):
                  sync_background=None, sync_interval=None):
         super().__init__()
         self._prefs = ui_settings()
+        self.preferences = Preferences(self._prefs)
         self.offline = bool(offline)
         self.lookup_provider = lookup_provider or offline_lookup_provider
         self.spoilage_db_path = spoilage_db_path
@@ -286,8 +292,11 @@ class InventoryMainWindow(QMainWindow):
                 saved_db = None
                 if self._prefs is not None:
                     saved_db = self._prefs.value("ui/inventory/database")
+                default_aisle = str(self.preferences.get("default_aisle") or "")
                 if saved_db and str(saved_db) in labels:
                     self.label = str(saved_db)
+                elif default_aisle and default_aisle in labels:
+                    self.label = default_aisle
                 else:
                     self.label = "Default" if "Default" in labels else (
                         labels[0] if labels else "Default")
@@ -449,91 +458,119 @@ class InventoryMainWindow(QMainWindow):
         status_row.addWidget(self.cloud_status_label)
         layout.addLayout(status_row)
 
-        # ── Row 1: database controls + export/details ──
+        # ── Tool actions (kept on self for programmatic callers/tests) ──
+        self.menu_tool_actions: dict[str, QAction] = {}
+        for key, title in STUB_TOOLS:
+            act = QAction(title, self)
+            act.triggered.connect(lambda checked=False, k=key: self._tool_handler(k)())
+            act.setToolTip(self._tool_tooltip(key))
+            self.menu_tool_actions[key] = act
+        self.tool_actions = self.menu_tool_actions
+        self.stub_actions = self.menu_tool_actions
+        self.price_batches_btn = self.menu_tool_actions["price_batches"]
+        self.category_changes_btn = self.menu_tool_actions["category_changes"]
+        self.copos_populate_btn = self.menu_tool_actions["copos_populate"]
+        self.manage_cat_btn = self.menu_tool_actions["manage_categories"]
+
+        # ── Compact toolbar: database picker + grouped dropdown buttons ──
         row1 = FlowLayout(spacing=6)
         row1.addWidget(label("Database:", "muted"))
         self.db_combo = QComboBox()
         self.db_combo.setMinimumWidth(170)
         self.db_combo.currentTextChanged.connect(self._on_db_combo_changed)
         row1.addWidget(self.db_combo)
-        self.new_db_btn = button("+ New database…", self._new_database_ui,
-                                 tooltip="Create a new labeled database and switch to it")
-        row1.addWidget(self.new_db_btn)
-        self.edit_db_btn = button("Edit databases…", self._edit_databases_ui,
-                                  tooltip="Reorder, copy, rename, clear or delete labeled databases")
-        row1.addWidget(self.edit_db_btn)
-        self.sync_btn = button(
-            "Sync Data", self._open_sync_data_ui,
-            tooltip="Sync the local catalog copy with the cloud catalog")
-        row1.addWidget(self.sync_btn)
-        self.live_btn = button(
-            "Live Mode", self._toggle_live_mode,
-            tooltip="Mirror the shared cloud database (Live Mode)")
-        row1.addWidget(self.live_btn)
-        self.details_btn = button("Details…", self.show_selected_details,
-                                  tooltip="Edit the selected product (or double-click a row)")
-        row1.addWidget(self.details_btn)
-        self.manual_add_btn = button("+ Add product…", self._open_manual_add,
-                                     tooltip="Add a product by hand")
-        row1.addWidget(self.manual_add_btn)
-        self.export_btn = button("Export ▾")
-        export_menu = QMenu(self.export_btn)
-        self.export_csv_action = export_menu.addAction(
-            "Export as CSV…", lambda: self._export_ui("csv"))
-        self.export_json_action = export_menu.addAction(
-            "Export as JSON…", lambda: self._export_ui("json"))
-        self.export_btn.setMenu(export_menu)
-        row1.addWidget(self.export_btn)
-        layout.addLayout(row1)
 
-        # ── Row 2: audit modes + tools ──
-        row2 = FlowLayout(spacing=6)
-        row2.addWidget(label("Audit modes:", "muted"))
-        self.audit_btn = button("Audit catalog", self.toggle_audit_mode,
-                                tooltip="Audit catalog: existing UPCs ignored; new UPCs highlighted green")
-        self.audit_btn.setCheckable(True)
-        row2.addWidget(self.audit_btn)
-        self.inventory_audit_btn = button("Audit inventory", self.toggle_inventory_audit_mode,
-                                          tooltip="Audit inventory: open Override stock count for scanned items")
-        self.inventory_audit_btn.setCheckable(True)
-        row2.addWidget(self.inventory_audit_btn)
-        self.anomalies_btn = button("Anomalies", self.show_audit_anomalies)
-        row2.addWidget(self.anomalies_btn)
+        self.databases_btn, databases_menu = menu_button(
+            "Databases ▾",
+            tooltip="New / edit databases, recent databases and Move to")
+        self.new_db_btn = add_menu_action(
+            databases_menu, "+ New database…", self._new_database_ui,
+            tooltip="Create a new labeled database and switch to it")
+        self.edit_db_btn = add_menu_action(
+            databases_menu, "Edit databases…", self._edit_databases_ui,
+            tooltip="Reorder, copy, rename, clear or delete labeled databases")
+        databases_menu.addSeparator()
+        self.move_to_btn = add_menu_action(
+            databases_menu, "Move to:…", self._move_selected_database,
+            tooltip="Move selected products to another aisle database")
+        row1.addWidget(self.databases_btn)
+
+        self.sync_menu_btn, sync_menu = menu_button(
+            "Sync ▾", tooltip="Sync the catalog with the cloud and toggle Live Mode")
+        self.sync_btn = add_menu_action(
+            sync_menu, "Sync Data", self._open_sync_data_ui,
+            tooltip="Sync the local catalog copy with the cloud catalog")
+        self.live_btn = add_menu_action(
+            sync_menu, "Live Mode", self._toggle_live_mode, checkable=True,
+            tooltip="Mirror the shared cloud database (Live Mode)")
+        row1.addWidget(self.sync_menu_btn)
+
+        self.product_btn, product_menu = menu_button(
+            "Product ▾", tooltip="Add, edit, export and bulk product actions")
+        self.details_btn = add_menu_action(
+            product_menu, "Details…", self.show_selected_details,
+            tooltip="Edit the selected product (or double-click a row)")
+        self.manual_add_btn = add_menu_action(
+            product_menu, "+ Add product…", self._open_manual_add,
+            tooltip="Add a product by hand")
+        product_menu.addSeparator()
+        self.export_csv_action = add_menu_action(
+            product_menu, "Export as CSV…", lambda: self._export_ui("csv"))
+        self.export_json_action = add_menu_action(
+            product_menu, "Export as JSON…", lambda: self._export_ui("json"))
+        self.export_selected_csv_action = add_menu_action(
+            product_menu, "Export selected as CSV…",
+            lambda: self._export_selected_ui("csv"))
+        self.export_selected_json_action = add_menu_action(
+            product_menu, "Export selected as JSON…",
+            lambda: self._export_selected_ui("json"))
+        product_menu.addSeparator()
+        self.archive_discontinued_action = add_menu_action(
+            product_menu, "Mark discontinued (selected)",
+            self._archive_discontinued_selected)
+        self.clear_discontinued_action = add_menu_action(
+            product_menu, "Clear discontinued (selected)",
+            self._clear_discontinued_selected)
+        self.export_btn = self.product_btn
+        row1.addWidget(self.product_btn)
+
+        self.tools_btn, tools_menu = menu_button(
+            "Tools ▾", tooltip="Data quality, CoPOS populate, price batches and undo")
+        self.dq_btn = add_menu_action(tools_menu, "Data quality…",
+                                      self._show_data_quality)
+        tools_menu.addAction(self.copos_populate_btn)
+        tools_menu.addAction(self.price_batches_btn)
+        tools_menu.addAction(self.category_changes_btn)
+        tools_menu.addSeparator()
+        self.undo_btn = add_menu_action(tools_menu, "Undo changes…",
+                                        self._show_undo_history)
+        row1.addWidget(self.tools_btn)
+
+        self.categories_btn, categories_menu = menu_button(
+            "Categories ▾", tooltip="Add, manage or rename product categories")
+        self.add_cat_btn = add_menu_action(
+            categories_menu, "＋ Add category", self._add_category_ui)
+        categories_menu.addAction(self.manage_cat_btn)
+        row1.addWidget(self.categories_btn)
+
+        self.audit_menu_btn, audit_menu = menu_button(
+            "Audit ▾", tooltip="Audit catalog / Audit inventory modes and anomalies")
+        self.audit_btn = add_menu_action(
+            audit_menu, "Audit catalog", self.toggle_audit_mode, checkable=True,
+            tooltip="Audit catalog: existing UPCs ignored; new UPCs highlighted green")
+        self.inventory_audit_btn = add_menu_action(
+            audit_menu, "Audit inventory", self.toggle_inventory_audit_mode, checkable=True,
+            tooltip="Audit inventory: open Override stock count for scanned items")
+        self.anomalies_btn = add_menu_action(
+            audit_menu, "Anomalies", self.show_audit_anomalies)
+        audit_menu.addSeparator()
+        audit_menu.addAction("Reset audit marks", lambda: self._reset_audit_marks())
+        row1.addWidget(self.audit_menu_btn)
+
         self.columns_btn = button("Columns ▾",
                                   tooltip="Show/hide, reorder or reset table columns")
-        row2.addWidget(self.columns_btn)
-        row2.addWidget(label("Green = new · orange = unscanned", "muted"))
-        layout.addLayout(row2)
-
-        # Tool buttons live on their own row so every button gets its full label.
-        row2_tools = FlowLayout(spacing=6)
-        self.undo_btn = button("Undo changes…", self._show_undo_history)
-        row2_tools.addWidget(self.undo_btn)
-        self.dq_btn = button("Data quality…", self._show_data_quality)
-        row2_tools.addWidget(self.dq_btn)
-        self.copos_populate_btn = button(
-            "Populate from CoPOS…", self._open_copos_populate,
-            tooltip="Preview CoPOS item fields for UPCs and apply selected changes")
-        row2_tools.addWidget(self.copos_populate_btn)
-        self.move_to_btn = button(
-            "Move to:", self._move_selected_database,
-            tooltip="Move selected products to another aisle database")
-        row2_tools.addWidget(self.move_to_btn)
-        self.add_cat_btn = button("＋ Add category", self._add_category_ui)
-        row2_tools.addWidget(self.add_cat_btn)
-        self.manage_cat_btn = button(
-            "Manage categories…", self._manage_categories_ui,
-            tooltip="Rename or delete categories across local databases")
-        row2_tools.addWidget(self.manage_cat_btn)
-        self.price_batches_btn = button(
-            "Price batches…", lambda: self._open_price_batches_ui(),
-            tooltip="Draft, approve, schedule and rollback price batches")
-        row2_tools.addWidget(self.price_batches_btn)
-        self.category_changes_btn = button(
-            "Category changes…", lambda: self._open_category_changes_ui(),
-            tooltip="Submit and approve category rename/delete requests")
-        row2_tools.addWidget(self.category_changes_btn)
-        layout.addLayout(row2_tools)
+        row1.addWidget(self.columns_btn)
+        layout.addLayout(row1)
 
         layout.addWidget(hline())
 
@@ -578,17 +615,25 @@ class InventoryMainWindow(QMainWindow):
         self.delete_btn = button("⌫ Delete", self._delete_selected, "danger")
         search_row.addWidget(self.delete_btn)
         self.action_buttons = [self.relookup_btn, self.delete_btn]
+        self.bulk_btn, bulk_menu = menu_button(
+            "Bulk ▾", tooltip="Actions apply to every selected row")
+        bulk_menu.addSeparator()
+        self.bulk_category_menu = bulk_menu.addMenu("Set category")
+        self.bulk_category_menu.aboutToShow.connect(self._rebuild_bulk_category_menu)
+        bulk_menu.addAction(self.archive_discontinued_action)
+        bulk_menu.addAction(self.clear_discontinued_action)
+        bulk_menu.addSeparator()
+        bulk_menu.addAction(self.export_selected_csv_action)
+        bulk_menu.addAction(self.export_selected_json_action)
+        bulk_menu.addAction(self.move_to_btn)
+        search_row.addWidget(self.bulk_btn)
         layout.addLayout(search_row)
 
-        # Quick filter chips (persisted in QSettings)
+        # Quick filter chips (persisted in QSettings; styled by shared QSS)
         filter_row = QHBoxLayout()
         filter_row.setSpacing(6)
         filter_row.addWidget(label("Quick filters:", "muted"))
         self.filter_chips: dict[str, QPushButton] = {}
-        chip_style = (
-            f"QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}"
-            f" QPushButton#filterChip:checked {{ background: {PAL['accent']};"
-            f" color: #FFFFFF; border-color: {PAL['accent']}; }}")
         for key, title, tip in (
             ("missing", "Missing info",
              "Products missing lookup status, vendor, category, cost or SRP"),
@@ -599,7 +644,6 @@ class InventoryMainWindow(QMainWindow):
             chip.setObjectName("filterChip")
             chip.setCheckable(True)
             chip.setToolTip(tip)
-            chip.setStyleSheet(chip_style)
             chip.toggled.connect(lambda _c, _k=key: self._on_quick_filter_toggled())
             filter_row.addWidget(chip)
             self.filter_chips[key] = chip
@@ -619,6 +663,7 @@ class InventoryMainWindow(QMainWindow):
         self.table.clicked.connect(self._on_table_clicked)
         self.table.doubleClicked.connect(self._on_row_double_clicked)
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        apply_table_font(self.table)
         autosize_columns(self.table, self.columns, caps={
             "upc": 175, "title": 300, "brand": 160, "category": 180,
             "size": 110, "srp": 80, "cost": 80, "qty": 60,
@@ -638,7 +683,23 @@ class InventoryMainWindow(QMainWindow):
                 self.status_col_index,
                 StatusPillDelegate(colors=STATUS_PILL_COLORS, width_hint=94,
                                    parent=self.table))
-        install_table_copy(self.table, cell_label="UPC")
+        # Inline single-field editors (double-click SRP, Cost or Qty cell)
+        self._inline_delegates: list[InlineEditDelegate] = []
+        for key, kind_name, dec in (("srp", "number", 2), ("cost", "number", 2),
+                                    ("qty", "int", 0)):
+            col_idx = self._column_index(key)
+            if col_idx < 0:
+                continue
+            delegate = InlineEditDelegate(
+                on_commit=self._on_inline_edit_commit, kind=kind_name,
+                minimum=0, maximum=10_000_000, decimals=dec,
+                parent=self.table)
+            self.table.setItemDelegateForColumn(col_idx, delegate)
+            self._inline_delegates.append(delegate)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        install_table_copy(self.table, cell_label="UPC",
+                           extra_actions=self._context_menu_actions,
+                           select_on_context_menu=True)
         enable_frozen_first_column(self.table, sticky_key="upc")
         layout.addWidget(table_card(self.table), 1)
 
@@ -667,19 +728,9 @@ class InventoryMainWindow(QMainWindow):
         audit_menu.addAction("Reset audit marks", lambda: self._reset_audit_marks())
 
         help_menu = menu_bar.addMenu("Help")
+        help_menu.addAction("Settings…", self._open_settings)
         help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
         help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
-
-        # Every tool has a direct button; no redundant Tools dropdown/menu.
-        # Keep QAction aliases for programmatic callers/tests.
-        self.menu_tool_actions: dict[str, QAction] = {}
-        for key, title in STUB_TOOLS:
-            act = QAction(title, self)
-            act.triggered.connect(lambda checked=False, k=key: self._tool_handler(k)())
-            act.setToolTip(self._tool_tooltip(key))
-            self.menu_tool_actions[key] = act
-        self.tool_actions = self.menu_tool_actions
-        self.stub_actions = self.menu_tool_actions
 
         self._refresh_category_choices()
         self._style_live_button()
@@ -897,6 +948,45 @@ class InventoryMainWindow(QMainWindow):
         add_shortcut(self, "Ctrl+Z", self._show_undo_history, "undo")
         add_shortcut(self, "Ctrl+E", lambda: self._export_ui("csv"), "export",
                      allow_in_text=True)
+        add_shortcut(self, "Ctrl+,", self._open_settings, "settings",
+                     allow_in_text=True)
+
+    # ------------------------------------------------------------------
+    # Preferences dialog + application
+    # ------------------------------------------------------------------
+    def _open_settings(self):
+        try:
+            aisles = list(self.registry.list_labels())
+        except Exception:
+            aisles = []
+        dlg = SettingsDialog(
+            self, self.preferences, aisles=aisles, app_name="Barcode Inventory",
+            show_sync=True, show_email=False, on_save=self._apply_preferences)
+        self._settings_dialog = dlg
+        dlg.show()
+        return dlg
+
+    def _apply_preferences(self, data=None) -> None:
+        self._apply_table_font()
+        if hasattr(self, "_window_state") and self._window_state is not None:
+            # keep WindowState backed by the same QSettings store
+            try:
+                self._window_state.settings = self.preferences.settings
+            except Exception:
+                pass
+        self._log("Settings saved.")
+        self._toast("Settings saved", "success")
+
+    def _apply_table_font(self) -> None:
+        if hasattr(self, "table"):
+            apply_table_font(self.table)
+
+    def _auto_refresh_ms(self) -> int:
+        try:
+            seconds = int(self.preferences.get("auto_refresh_seconds") or 30)
+        except (TypeError, ValueError):
+            seconds = 30
+        return max(5, seconds) * 1000
 
     # ------------------------------------------------------------------
     # Labeled databases
@@ -2034,9 +2124,11 @@ class InventoryMainWindow(QMainWindow):
     def _live_op_id(self, prefix: str = "desk") -> str:
         return f"{prefix}_{time.time_ns()}_{int(time.monotonic() * 1000) % 100000}"
 
-    def _schedule_live_refresh(self, delay_ms: int = 30000) -> None:
+    def _schedule_live_refresh(self, delay_ms: int | None = None) -> None:
         if not self.live_mode:
             return
+        if delay_ms is None:
+            delay_ms = self._auto_refresh_ms()
         if self._live_refresh_timer.isActive():
             self._live_refresh_timer.stop()
         self._live_refresh_timer.start(max(500, int(delay_ms)))
@@ -2087,20 +2179,26 @@ class InventoryMainWindow(QMainWindow):
             self._log(f"Live refresh: {changed} cloud row(s) synced "
                       f"({databases} databases)")
             self._toast(f"Synced {changed} cloud row(s)", "success")
-        self._schedule_live_refresh(30000)
+        self._schedule_live_refresh()
         return res
 
     def _style_live_button(self) -> None:
         if not hasattr(self, "live_btn"):
             return
-        if self.live_mode:
-            self.live_btn.setText("Live Mode: ON")
-            self.live_btn.setStyleSheet(
-                f"background: {PAL['green']}; color: white; font-weight: 700;")
-        else:
-            self.live_btn.setText("Live Mode")
-            self.live_btn.setStyleSheet(
-                f"color: {PAL['green']}; font-weight: 600;")
+        live_text = "Live Mode: ON" if self.live_mode else "Live Mode"
+        try:
+            self.live_btn.setText(live_text)
+            if self.live_btn.isCheckable():
+                self.live_btn.setChecked(bool(self.live_mode))
+        except Exception:
+            pass
+        if hasattr(self.live_btn, "setStyleSheet"):
+            if self.live_mode:
+                self.live_btn.setStyleSheet(
+                    f"background: {PAL['green']}; color: white; font-weight: 700;")
+            else:
+                self.live_btn.setStyleSheet(
+                    f"color: {PAL['green']}; font-weight: 600;")
 
     def _live_show_conflict(self, data: dict) -> str:
         dlg = LiveConflictDialog(self, data)
@@ -2516,7 +2614,7 @@ class InventoryMainWindow(QMainWindow):
             self.refresh_list()
             self._apply_workflow_permissions(switch=False, update_choices=False)
             self._style_live_button()
-            self._schedule_live_refresh(30000)
+            self._schedule_live_refresh()
             self._update_queue_status()
             self._log("Live Mode ON — this desktop is now a client of the shared cloud "
                       "database; scans and edits go straight to cloud and refresh every "
@@ -2735,6 +2833,63 @@ class InventoryMainWindow(QMainWindow):
         self._update_action_buttons()
         self._sync_selected_controls()
 
+    def _on_inline_edit_commit(self, row: int, column: int, value) -> None:
+        """Commit an inline cell edit (SRP, Cost or Qty) through the DB layer."""
+        if self._guard_all_databases("edit products"):
+            return
+        if not self._workflow_write_ok("edit products"):
+            return
+        row_data = self.model.row_at(row) if hasattr(self, "model") else None
+        if not row_data:
+            return
+        if not (0 <= column < len(self.columns)):
+            return
+        key = self.columns[column].key
+        code = row_data.get("upc")
+        if not code:
+            return
+        try:
+            if key == "qty":
+                new_qty = max(0, int(value))
+                self.db.set_quantity(code, new_qty)
+                self._log(f"{code}: quantity set to {new_qty}")
+                self._toast(f"Saved quantity: {new_qty}", "success")
+            elif key in ("srp", "cost"):
+                field_label = "SRP" if key == "srp" else "Cost"
+                updated = self.db.update_fields(code, {key: float(value)})
+                if updated is None:
+                    return
+                self._log(f"{code}: {field_label} set to {float(value):.2f}")
+                self._toast(f"{field_label} saved: {float(value):.2f}", "success")
+            else:
+                return
+        except (ValueError, TypeError) as exc:
+            self._log(f"{code}: {exc}")
+            self._toast(f"Could not save {key}: {exc}", "error")
+            return
+        self._refresh_keep_selection([code], prefer=code)
+
+    def _context_menu_actions(self):
+        """Right-click bulk actions for the selected rows."""
+        codes = self.selected_codes() if hasattr(self, "table") else []
+        all_view = self._is_all_databases() if hasattr(self, "table") else False
+        writable = (bool(codes) and self._workflow_write_allowed()
+                    and not all_view)
+        export_ok = bool(codes) and self._workflow_perm("canExport", True)
+        details_ok = (bool(codes) and not all_view and self._workflow_write_allowed()
+                      and self._workflow_perm("canRead", True))
+        return [
+            ("Details…", self.show_selected_details, details_ok),
+            ("Mark discontinued", self._archive_discontinued_selected, writable),
+            ("Clear discontinued", self._clear_discontinued_selected, writable),
+            ("Export selected as CSV…", lambda: self._export_selected_ui("csv"),
+             export_ok),
+            ("Export selected as JSON…", lambda: self._export_selected_ui("json"),
+             export_ok),
+            ("Move to…", self._move_selected_database,
+             writable and self._workflow_perm("canEditProductMetadata", True)),
+        ]
+
     def _update_action_buttons(self) -> None:
         codes = self.selected_codes() if hasattr(self, "table") else []
         write_ok = self._workflow_write_allowed() and not self._is_all_databases()
@@ -2754,6 +2909,19 @@ class InventoryMainWindow(QMainWindow):
             self.move_to_btn.setEnabled(
                 bool(codes) and write_ok
                 and self._workflow_perm("canEditProductMetadata", True))
+        edit_ok = (bool(codes) and write_ok
+                   and self._workflow_perm("canEditProductMetadata", True))
+        for attr in ("archive_discontinued_action",
+                     "clear_discontinued_action"):
+            act = getattr(self, attr, None)
+            if act is not None:
+                act.setEnabled(edit_ok)
+        export_ok = bool(codes) and self._workflow_perm("canExport", True)
+        for attr in ("export_selected_csv_action",
+                     "export_selected_json_action"):
+            act = getattr(self, attr, None)
+            if act is not None:
+                act.setEnabled(export_ok)
 
     def _sync_selected_controls(self) -> None:
         if self._is_all_databases():
@@ -2846,13 +3014,22 @@ class InventoryMainWindow(QMainWindow):
                 self.show_details(row.get("upc"))
             return
         col = index.column()
-        if 0 <= col < len(self.columns) and self.columns[col].key == "category":
+        key = self.columns[col].key if 0 <= col < len(self.columns) else ""
+        if key == "category":
             if not self._workflow_write_allowed():
                 return
             code = row.get("upc")
             if code and self._cat_editor is None:
                 self.table.selectRow(index.row())
                 self._open_inline_category_editor(code)
+            return
+        if key in ("srp", "cost", "qty"):
+            if self._guard_all_databases("edit products"):
+                return
+            if not self._workflow_write_ok("edit products"):
+                return
+            self.table.selectRow(index.row())
+            self.table.edit(index)
             return
         if row.get("upc"):
             self.show_details(row["upc"])
@@ -3127,6 +3304,8 @@ class InventoryMainWindow(QMainWindow):
 
     def ask_confirm(self, title: str, text: str) -> bool:
         """Overridable confirmation hook (tests replace this, no modal)."""
+        if not self.preferences.get("confirm_before_delete"):
+            return True
         res = QMessageBox.question(
             self, title, text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -3351,6 +3530,122 @@ class InventoryMainWindow(QMainWindow):
         if codes:
             self.refresh_list(prefer_code=codes[0], keep_codes=codes)
         return updated
+
+    # ------------------------------------------------------------------
+    # Bulk actions: discontinued archive (clear) + export selected
+    # ------------------------------------------------------------------
+    def _archive_discontinued_selected(self):
+        if self._guard_all_databases("edit products"):
+            return 0
+        if not self._workflow_write_ok("edit products"):
+            return 0
+        codes = self.selected_codes()
+        if not codes:
+            self._log("Select a product row first.")
+            return 0
+        updated = self.set_discontinued(codes, 1)
+        if updated:
+            noun = "product" if updated == 1 else "products"
+            self._log(f"Marked {updated} selected {noun} discontinued.")
+            self._toast(f"Marked {updated} {noun} discontinued", "success")
+        return updated
+
+    def _clear_discontinued_selected(self):
+        if self._guard_all_databases("edit products"):
+            return 0
+        if not self._workflow_write_ok("edit products"):
+            return 0
+        codes = self.selected_codes()
+        if not codes:
+            self._log("Select a product row first.")
+            return 0
+        updated = self.set_discontinued(codes, 0)
+        if updated:
+            noun = "product" if updated == 1 else "products"
+            self._log(f"Cleared discontinued on {updated} selected {noun}.")
+            self._toast(f"Cleared discontinued on {updated} {noun}", "success")
+        return updated
+
+    def _rebuild_bulk_category_menu(self):
+        menu = getattr(self, "bulk_category_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        none_act = menu.addAction("(no category)")
+        none_act.triggered.connect(
+            lambda checked=False: self._set_selected_category(""))
+        for category in self.category_reg.list_categories():
+            act = menu.addAction(category)
+            act.triggered.connect(
+                lambda checked=False, c=category: self._set_selected_category(c))
+
+    def _set_selected_category(self, category: str):
+        if self._guard_all_databases("edit categories"):
+            return 0
+        codes = self.selected_codes()
+        if not codes:
+            self._log("Select a product row first.")
+            return 0
+        return self.set_category_for_codes(codes, category)
+
+    def _selected_export_rows(self) -> list[dict]:
+        codes = set(self.selected_codes())
+        if not codes:
+            return []
+        rows: list[dict] = []
+        for row in getattr(self, "model", None).rows if hasattr(self, "model") else []:
+            key = self._row_key_value(row)
+            if key in codes:
+                rows.append({k: v for k, v in row.items()
+                             if not str(k).startswith("_")
+                             and k not in ("db_slug", "db_label")})
+        return rows
+
+    def _write_export_rows(self, path, kind: str, rows: list[dict]) -> int:
+        kind = (kind or "").lower()
+        path = Path(path)
+        if kind == "csv":
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(idb.ALL_FIELDS),
+                                        extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows({k: idb.csv_safe(v) for k, v in row.items()}
+                                 for row in rows)
+        elif kind == "json":
+            path.write_text(json.dumps(rows, indent=2, ensure_ascii=False),
+                            encoding="utf-8")
+        else:
+            raise ValueError(f"unknown export kind: {kind}")
+        return len(rows)
+
+    def export_selected_to(self, path, kind: str) -> int:
+        if not self._workflow_perm("canExport", True):
+            self._log("Workflow: export is not allowed for this account.")
+            return 0
+        rows = self._selected_export_rows()
+        if not rows:
+            self._log("Nothing to export — select at least one product row.")
+            return 0
+        count = self._write_export_rows(path, kind, rows)
+        self._log(f"Exported {count} selected products to {path}")
+        self._toast(f"Exported {count} selected products", "success")
+        return count
+
+    def _export_selected_ui(self, kind: str) -> None:
+        if not self._workflow_perm("canExport", True):
+            self._log("Workflow: export is not allowed for this account.")
+            return
+        rows = self._selected_export_rows()
+        if not rows:
+            self._log("Nothing to export — select at least one product row.")
+            return
+        stem = idb.slugify(self.label) or "inventory"
+        initial = str(Path(self.db_path).parent / f"{stem}-selected.{kind}")
+        path, _filter = QFileDialog.getSaveFileName(
+            self, f"Export selected products as {kind.upper()}", initial,
+            f"{kind.upper()} file (*.{kind})")
+        if path:
+            self.export_selected_to(path, kind)
 
     # ------------------------------------------------------------------
     # Move to: bulk move selected products to another aisle database
@@ -3846,21 +4141,9 @@ class InventoryMainWindow(QMainWindow):
         if not rows:
             self._log(empty_msg)
             return 0
-        path = Path(path)
-        if kind == "csv":
-            with open(path, "w", newline="", encoding="utf-8") as fh:
-                writer = csv.DictWriter(fh, fieldnames=list(idb.ALL_FIELDS),
-                                        extrasaction="ignore")
-                writer.writeheader()
-                writer.writerows({k: idb.csv_safe(v) for k, v in row.items()}
-                                 for row in rows)
-        elif kind == "json":
-            path.write_text(json.dumps(rows, indent=2, ensure_ascii=False),
-                            encoding="utf-8")
-        else:
-            raise ValueError(f"unknown export kind: {kind}")
-        self._log(f"Exported {len(rows)} products to {path}")
-        return len(rows)
+        count = self._write_export_rows(path, kind, rows)
+        self._log(f"Exported {count} products to {path}")
+        return count
 
     # ------------------------------------------------------------------
     # Data quality (minimal functional subset)

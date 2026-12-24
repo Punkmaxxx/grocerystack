@@ -23,7 +23,7 @@ for _p in (str(APP_DIR), str(REPO_ROOT)):
 from PySide6.QtCore import QEvent, QSettings, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QHeaderView
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QMessageBox
 
 from suiteqt.tableview import (
     ColumnController,
@@ -32,8 +32,9 @@ from suiteqt.tableview import (
     enable_frozen_first_column,
     install_table_copy,
 )
+from suiteqt.preferences import Preferences, SettingsDialog
 from suiteqt.theme import apply_theme
-from suiteqt.widgets import StatusPillDelegate
+from suiteqt.widgets import InlineEditDelegate, StatusPillDelegate
 from inventory_qt.app import InventoryMainWindow
 from inventory_qt.models import STATUS_PILL_COLORS, status_display, table_columns
 
@@ -456,6 +457,176 @@ class InventoryEnhancementTests(unittest.TestCase):
             w.prepare_close()
             w.close()
             QApplication.processEvents()
+
+
+class InventoryNewWaveTests(unittest.TestCase):
+    """GUI features #11 bulk actions, #16 inline editing, #16a compact menus, #20 settings."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="inventory-new-wave-")
+        self.tmp = Path(self._tmp.name)
+        self.dbdir = self.tmp / "databases"
+        self.win = InventoryMainWindow(
+            databases_dir=self.dbdir, offline=True,
+            workflow_state_path=self.tmp / "workflow-session.json",
+            cloud_config_path=self.tmp / "cloud-sync.json")
+        self.win.show()
+        QTest.qWait(15)
+
+    def tearDown(self):
+        try:
+            self.win.prepare_close()
+            self.win.close()
+        except Exception:
+            pass
+        apply_theme(APP, mode="light")
+        self._tmp.cleanup()
+
+    def _seed(self):
+        w = self.win
+        w.db.record_scan(UPC_OK, {
+            "title": "Apple Juice", "brand": "Test", "category": "Beverages",
+            "size": "1 L", "srp": 3.5, "cost": 2.0, "lookup_status": "found"},
+            [], 8)
+        w.db.record_scan(UPC_LOW, {
+            "title": "Low Chips", "brand": "Bravo", "category": "Snacks",
+            "size": "200 g", "srp": 2.25, "cost": 1.1, "lookup_status": "found"},
+            [], 1)
+        w.db.record_scan(UPC_OUT, {
+            "title": "Out Item", "brand": "C", "category": "Misc",
+            "size": "", "srp": 0, "cost": 0, "lookup_status": "found"}, [], 0)
+        w.refresh_list()
+
+    def test_compact_dropdown_menus_and_multi_select_bulk_actions(self):
+        from PySide6.QtGui import QAction
+        w = self.win
+        self._seed()
+        for attr in ("databases_btn", "sync_menu_btn", "product_btn", "tools_btn",
+                     "categories_btn", "audit_menu_btn", "bulk_btn", "columns_btn"):
+            btn = getattr(w, attr)
+            self.assertIsNotNone(btn.menu(), attr)
+        # grouped actions kept compatibility attributes as QActions on menus
+        self.assertIsInstance(w.live_btn, QAction)
+        self.assertTrue(w.live_btn.isCheckable())
+        self.assertIsInstance(w.audit_btn, QAction)
+        self.assertTrue(w.audit_btn.isCheckable())
+        self.assertIsInstance(w.details_btn, QAction)
+        self.assertEqual(w.details_btn.text(), "Details…")
+        menus = [a.menu() for a in w.menuBar().actions() if a.menu() is not None]
+        self.assertTrue(any("Settings…" in [b.text() for b in m.actions()]
+                            for m in menus))
+        self.assertIn("settings", w._suite_shortcuts)
+
+        # multi-select two rows → archive/clear discontinued
+        w._select_codes([UPC_OK, UPC_LOW])
+        self.assertEqual(set(w.selected_codes()), {UPC_OK, UPC_LOW})
+        self.assertTrue(w.archive_discontinued_action.isEnabled())
+        self.assertTrue(w.clear_discontinued_action.isEnabled())
+        self.assertEqual(w._archive_discontinued_selected(), 2)
+        self.assertTrue(w.db.get(UPC_OK)["discontinued"])
+        self.assertTrue(w.db.get(UPC_LOW)["discontinued"])
+        w._select_codes([UPC_OK, UPC_LOW])
+        self.assertEqual(w._clear_discontinued_selected(), 2)
+        self.assertFalse(w.db.get(UPC_OK)["discontinued"])
+        self.assertFalse(w.db.get(UPC_LOW)["discontinued"])
+
+        # bulk set category via dynamic submenu
+        if not w.category_reg.list_categories():
+            w.add_category("Snacks")
+        categories = w.category_reg.list_categories()
+        self.assertTrue(categories)
+        target_cat = categories[0]
+        w._select_codes([UPC_OK, UPC_LOW])
+        w._rebuild_bulk_category_menu()
+        menu_texts = [a.text() for a in w.bulk_category_menu.actions()]
+        self.assertIn(target_cat, menu_texts)
+        self.assertEqual(w._set_selected_category(target_cat), 2)
+        self.assertEqual(w.db.get(UPC_OK)["category"], target_cat)
+        self.assertEqual(w.db.get(UPC_LOW)["category"], target_cat)
+
+        # export selected CSV + JSON
+        w._select_codes([UPC_OK, UPC_LOW])
+        csv_path = self.tmp / "selected.csv"
+        self.assertEqual(w.export_selected_to(csv_path, "csv"), 2)
+        csv_lines = csv_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(csv_lines), 3)
+        self.assertIn(UPC_OK, csv_lines[1] + csv_lines[2])
+        json_path = self.tmp / "selected.json"
+        self.assertEqual(w.export_selected_to(json_path, "json"), 2)
+        import json as _json
+        exported = _json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual({r["upc"] for r in exported}, {UPC_OK, UPC_LOW})
+        # context menu advertises the new bulk actions
+        labels = [item[0] for item in w._context_menu_actions()]
+        self.assertIn("Mark discontinued", labels)
+        self.assertIn("Export selected as CSV…", labels)
+        self.assertIn("Move to…", labels)
+
+    def test_inline_edit_price_and_quantity_commit(self):
+        w = self.win
+        self._seed()
+        srp_col = w._column_index("srp")
+        cost_col = w._column_index("cost")
+        qty_col = w._column_index("qty")
+        delegate = w.table.itemDelegateForColumn(srp_col)
+        self.assertIsInstance(delegate, InlineEditDelegate)
+        self.assertTrue(w.table.editTriggers() & QAbstractItemView.EditTrigger.DoubleClicked)
+        row = w.model.index_of_key(UPC_OK)
+        w._on_inline_edit_commit(row, srp_col, 4.25)
+        self.assertAlmostEqual(w.db.get(UPC_OK)["srp"], 4.25)
+        row = w.model.index_of_key(UPC_OK)
+        w._on_inline_edit_commit(row, cost_col, 2.75)
+        self.assertAlmostEqual(w.db.get(UPC_OK)["cost"], 2.75)
+        row = w.model.index_of_key(UPC_OK)
+        w._on_inline_edit_commit(row, qty_col, 12)
+        self.assertEqual(w.db.get(UPC_OK)["quantity_on_hand"], 12)
+        self.assertIn("SRP set to 4.25", w.log_text())
+        self.assertIn("quantity set to 12", w.log_text())
+        # double-clicking a price cell starts inline editing instead of the dialog
+        w._refresh_keep_selection([UPC_OK], prefer=UPC_OK)
+        row = w.model.index_of_key(UPC_OK)
+        idx = w.model.index(row, srp_col)
+        before_dialogs = len(getattr(w, "_details_dialogs", []))
+        w._on_row_double_clicked(idx)
+        QApplication.processEvents()
+        # no modal details dialog opened for inline-editable columns
+        self.assertFalse(w._details_dialogs[before_dialogs:]
+                         if hasattr(w, "_details_dialogs") else [])
+
+    def test_settings_dialog_saves_prefs_confirm_table_font_and_theme(self):
+        from PySide6.QtCore import QSettings
+        from suiteqt import theme
+        w = self.win
+        self._seed()
+        settings = QSettings(str(self.tmp / "settings.ini"), QSettings.Format.IniFormat)
+        w.preferences = Preferences(settings)
+        base_pt = w.table.font().pointSizeF()
+        dlg = w._open_settings()
+        self.assertIsInstance(dlg, SettingsDialog)
+        self.assertTrue(dlg.isVisible())
+        dlg._set_combo_data(dlg.theme_combo, "dark")
+        dlg._set_combo_data(dlg.font_combo, 1.15)
+        dlg.refresh_spin.setValue(45)
+        dlg.confirm_check.setChecked(False)
+        self.assertGreaterEqual(dlg.default_aisle_combo.findText("Default"), 0)
+        dlg._set_combo_data(dlg.default_aisle_combo, "Default")
+        dlg.save()
+        QApplication.processEvents()
+        self.assertEqual(w.preferences.get("theme"), "dark")
+        self.assertEqual(w.preferences.get("table_font_scale"), 1.15)
+        self.assertEqual(w.preferences.get("auto_refresh_seconds"), 45)
+        self.assertFalse(w.preferences.get("confirm_before_delete"))
+        self.assertEqual(w.preferences.get("default_aisle"), "Default")
+        self.assertEqual(theme.current_theme_mode(), "dark")
+        self.assertAlmostEqual(w.table.font().pointSizeF(), base_pt * 1.15, places=1)
+        self.assertEqual(w._auto_refresh_ms(), 45_000)
+        # confirm-before-delete off skips the blocking prompt
+        with patch.object(QMessageBox, "question", side_effect=AssertionError("prompted")):
+            self.assertTrue(w.ask_confirm("Delete", "Really?"))
+        # restore defaults / light theme for later tests
+        w.preferences.set("confirm_before_delete", True)
+        apply_theme(APP, mode="light")
+        self.assertEqual(theme.current_theme_mode(), "light")
 
 
 if __name__ == "__main__":

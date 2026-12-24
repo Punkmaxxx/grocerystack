@@ -47,10 +47,11 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from suiteqt.dialogs import DiagnosticsDialog, TextReportDialog  # noqa: E402
+from suiteqt.preferences import Preferences, SettingsDialog  # noqa: E402
 from suiteqt.prefs import WindowState, ui_settings  # noqa: E402
 from suiteqt.shortcuts import add_shortcut, shortcut_help_text  # noqa: E402
 from suiteqt.tableview import notify  # noqa: E402
-from suiteqt.theme import apply_theme  # noqa: E402
+from suiteqt.theme import apply_table_font, apply_theme  # noqa: E402
 from suiteqt.widgets import ActivityLog, button, label  # noqa: E402
 
 import qt_logic as ql  # noqa: E402
@@ -79,6 +80,7 @@ class BridgeApp(QMainWindow):
                  copos_db=None, data_dir=None, parent=None):
         super().__init__(parent)
         self._prefs = ui_settings()
+        self.preferences = Preferences(self._prefs)
         self.setWindowTitle("CoPOS Bridge — Data Table Converter")
         self.resize(1200, 820)
         self.setMinimumSize(980, 660)
@@ -149,6 +151,7 @@ class BridgeApp(QMainWindow):
 
         self.setCentralWidget(central)
         help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Settings…", self._open_settings)
         help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
         help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
@@ -165,6 +168,22 @@ class BridgeApp(QMainWindow):
             self, "Ctrl+Shift+Tab", self._prev_tab, "prev_tab", allow_in_text=True))
         self._bridge_shortcuts.append(add_shortcut(
             self, "F5", self._refresh_current_tab, "refresh", allow_in_text=True))
+        self._bridge_shortcuts.append(add_shortcut(
+            self, "Ctrl+,", self._open_settings, "settings", allow_in_text=True))
+
+    def _open_settings(self):
+        dlg = SettingsDialog(
+            self, self.preferences, app_name="CoPOS Bridge",
+            show_sync=False, show_email=False, on_save=self._apply_preferences)
+        self._settings_dialog = dlg
+        dlg.show()
+        return dlg
+
+    def _apply_preferences(self, data=None) -> None:
+        from PySide6.QtWidgets import QTableView
+        for view in self.findChildren(QTableView):
+            apply_table_font(view)
+        self.log("Settings saved.")
 
     def _next_tab(self) -> None:
         count = self.tabs.count()
@@ -266,6 +285,8 @@ class BridgeApp(QMainWindow):
         self.activity.log(message)
 
     def ask_yes_no(self, title: str, text: str) -> bool:
+        if not self.preferences.get("confirm_before_delete"):
+            return True
         result = QMessageBox.question(
             self, title, text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

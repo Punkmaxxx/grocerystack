@@ -21,11 +21,12 @@ for _p in (str(APP_DIR), str(REPO_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QItemSelectionModel, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QHeaderView
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QMessageBox
 
 from suiteqt.tableview import copy_cell, copy_selection
+from suiteqt.preferences import Preferences, SettingsDialog
 from suiteqt.theme import apply_theme
 from suiteqt.widgets import StatusPillDelegate
 import app as app_module
@@ -459,6 +460,210 @@ class SpoilageEnhancementTests(unittest.TestCase):
         w.confirm_send_email = lambda summary: True
         w._send_email_now()
         self.assertEqual(started, ["manual"])
+
+
+class SpoilageNewWaveTests(unittest.TestCase):
+    """GUI features #11 bulk actions, #14 dashboard cards, #16a compact menus, #20 settings."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="spoilage-new-wave-")
+        self.tmp = Path(self._tmp.name)
+        self.ref = self.tmp / "ref"
+        self.ref.mkdir()
+        self.win = SpoilageMainWindow(
+            store_path=self.tmp / "spoilage.db", reference_dir=self.ref,
+            parity=False, auto_timer=False,
+            mail_config_path=self.tmp / "mail.json",
+            sync_config_path=self.tmp / "sync.json",
+            workflow_session_path=self.tmp / "workflow.json")
+        self.win.resize(1120, 760)
+        self.win.show()
+        QTest.qWait(20)
+
+    def tearDown(self):
+        try:
+            self.win.close()
+        except Exception:
+            pass
+        apply_theme(APP, mode="light")
+        self._tmp.cleanup()
+
+    def _seed(self):
+        w = self.win
+        self.recs = []
+        cases = [
+            ("99900026200", "Expired Milk", TODAY, 4),
+            ("99900026201", "Tomorrow Eggs", TODAY + timedelta(days=1), 2),
+            ("99900026202", "Red Flag Juice", TODAY + timedelta(days=3), 20),
+        ]
+        for seed, title, exp, qty in cases:
+            upc = _valid_upc(seed)
+            ok, rec = w.save_entry(_product(upc, title), None,
+                                   exp.isoformat(), qty, "shelf")
+            self.assertTrue(ok)
+            self.recs.append(rec)
+        w.refresh_list()
+
+    def _select_rows(self, rows):
+        w = self.win
+        sel = w.table.selectionModel()
+        sel.clearSelection()
+        flags = (QItemSelectionModel.SelectionFlag.Select
+                 | QItemSelectionModel.SelectionFlag.Rows)
+        for row in rows:
+            sel.select(w.table_model.index(row, 0), flags)
+        APP.processEvents()
+
+    def test_dashboard_cards_forecast_red_flags_waste_and_click_filter(self):
+        w = self.win
+        self._seed()
+        data = w._dashboard_data()
+        self.assertEqual(len(data["days"]), 7)
+        self.assertEqual(data["days"][0]["label"], "Today")
+        self.assertEqual(data["days"][0]["units"], 4)
+        self.assertEqual(data["days"][1]["units"], 2)
+        self.assertEqual(data["days"][3]["units"], 20)
+        self.assertGreaterEqual(data["red_flag_count"], 1)
+        self.assertGreaterEqual(data["red_flag_units"], 20)
+        self.assertEqual(w.dashboard.days, data["days"])
+
+        # clicking a bar filters the table to that expiration date; clicking again clears
+        w.refresh_list()
+        w.grab()
+        APP.processEvents()
+        bar_map = {iso: rect for rect, iso in w.dashboard._bar_rects}
+        self.assertIn(TODAY.isoformat(), bar_map)
+        QTest.mouseClick(w.dashboard, Qt.MouseButton.LeftButton,
+                         pos=bar_map[TODAY.isoformat()].center())
+        APP.processEvents()
+        self.assertEqual(w._dashboard_day_filter, TODAY.isoformat())
+        self.assertEqual(len(w.table_model.rows), 1)
+        self.assertEqual(w.table_model.rows[0]["upc"], _valid_upc("99900026200"))
+        self.assertIn("Date filter", w.dashboard_filter_label.text())
+        w._on_dashboard_day_clicked(TODAY.isoformat())
+        self.assertIsNone(w._dashboard_day_filter)
+        self.assertEqual(len(w.table_model.rows), 3)
+
+        # red-flag card filters to flagged UPCs; clicking again clears
+        w._on_dashboard_red_flag_clicked()
+        self.assertTrue(w._dashboard_red_flag_only)
+        self.assertEqual([r["upc"] for r in w.table_model.rows],
+                         [_valid_upc("99900026202")])
+        w._on_dashboard_red_flag_clicked()
+        self.assertEqual(len(w.table_model.rows), 3)
+
+        # waste trend reads thrown-away history from the local store
+        w.apply_throwaway(self.recs[0]["id"], 2)
+        data = w._dashboard_data()
+        self.assertGreaterEqual(data["waste_recent"], 2)
+        self.assertGreaterEqual(w.waste_recent if hasattr(w, "waste_recent") else 0, 0)
+        # clear filters button also clears dashboard filters
+        w._on_dashboard_red_flag_clicked()
+        w.clear_filters_btn.click()
+        self.assertFalse(w._dashboard_red_flag_only)
+        self.assertIsNone(w._dashboard_day_filter)
+
+    def test_multi_select_bulk_throw_away_export_and_delete(self):
+        w = self.win
+        self._seed()
+        import json as _json
+        self._select_rows([0, 1, 2])
+        groups = w.selected_groups()
+        self.assertEqual(len(groups), 3)
+        # export selected CSV + JSON before throwing away
+        csv_path = self.tmp / "selected.csv"
+        ok, msg = w.export_selected_to(str(csv_path), "csv")
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(csv_path.read_text(encoding="utf-8").splitlines()), 4)
+        json_path = self.tmp / "selected.json"
+        ok, msg = w.export_selected_to(str(json_path), "json")
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(_json.loads(json_path.read_text(encoding="utf-8"))), 3)
+        self.assertIn("selected entries", msg)
+        # bulk throw away marks remaining units for every selected entry
+        w._confirm_prompt = lambda title, text: True
+        changed = w._throw_away_groups(groups)
+        self.assertEqual(changed, 3)
+        entries = w.store.list_entries()
+        self.assertEqual(len(entries), 3)
+        for row in entries:
+            self.assertEqual(row["thrown_away"], row["quantity"])
+        self.assertIn("selected entry", w.log_edit.toPlainText().lower())
+        # bulk delete removes every lot in selected groups
+        w.refresh_list()
+        rows = list(range(w.table_model.rowCount()))
+        self._select_rows(rows)
+        deleted = w._delete_groups(w.selected_groups())
+        self.assertEqual(deleted, 3)
+        self.assertEqual(w.store.list_entries(), [])
+        self.assertIn("Deleted 3 selected", w.log_edit.toPlainText())
+        # keyboard-ish entry point picks the bulk path when multiple rows are selected
+        ok, rec1 = w.save_entry(_product(_valid_upc("99900026210"), "One"), None,
+                                TODAY.isoformat(), 1, "shelf")
+        ok2, rec2 = w.save_entry(_product(_valid_upc("99900026211"), "Two"), None,
+                                 TODAY.isoformat(), 1, "shelf")
+        self.assertTrue(ok and ok2)
+        w.refresh_list()
+        self._select_rows([0, 1])
+        w._throw_away_selected()
+        self.assertEqual(sum(1 for r in w.store.list_entries()
+                             if int(r.get("thrown_away") or 0) > 0), 2)
+
+    def test_compact_menus_settings_confirm_and_toggles(self):
+        from PySide6.QtGui import QAction
+        from suiteqt import theme
+        w = self.win
+        self._seed()
+        for attr in ("entries_btn", "email_menu_btn", "data_menu_btn", "columns_btn"):
+            self.assertIsNotNone(getattr(w, attr).menu(), attr)
+        self.assertIsInstance(w.details_btn, QAction)
+        self.assertIsInstance(w.throw_btn, QAction)
+        self.assertIsInstance(w.email_btn, QAction)
+        menus = [a.menu() for a in w.menuBar().actions() if a.menu() is not None]
+        self.assertTrue(any("Settings…" in [b.text() for b in m.actions()]
+                            for m in menus))
+        self.assertIn("settings", w._suite_shortcuts)
+
+        settings = QSettings(str(self.tmp / "settings.ini"), QSettings.Format.IniFormat)
+        w.preferences = Preferences(settings)
+        base_pt = w.table.font().pointSizeF()
+        dlg = w._open_settings()
+        self.assertIsInstance(dlg, SettingsDialog)
+        self.assertTrue(dlg.isVisible())
+        dlg._set_combo_data(dlg.theme_combo, "dark")
+        dlg._set_combo_data(dlg.font_combo, 1.15)
+        dlg.refresh_spin.setValue(60)
+        dlg.confirm_check.setChecked(False)
+        dlg.auto_sync_check.setChecked(False)
+        dlg.scheduled_email_check.setChecked(False)
+        dlg.save()
+        APP.processEvents()
+        self.assertEqual(w.preferences.get("theme"), "dark")
+        self.assertEqual(w.preferences.get("table_font_scale"), 1.15)
+        self.assertEqual(w.preferences.get("auto_refresh_seconds"), 60)
+        self.assertFalse(w.preferences.get("confirm_before_delete"))
+        self.assertFalse(w.preferences.get("auto_sync"))
+        self.assertFalse(w.preferences.get("scheduled_email"))
+        self.assertEqual(theme.current_theme_mode(), "dark")
+        self.assertAlmostEqual(w.table.font().pointSizeF(), base_pt * 1.15, places=1)
+        # confirm-before-delete off skips the question prompt
+        with patch.object(QMessageBox, "question",
+                          side_effect=AssertionError("prompted")) as q:
+            self.assertTrue(w._confirm_prompt("Delete", "Really?"))
+            self.assertEqual(q.call_count, 0)
+        # auto-sync / scheduled-email toggles short-circuit before config access
+        w._load_sync_config = lambda: (_ for _ in ()).throw(
+            AssertionError("auto sync should be disabled"))
+        w._maybe_sync_auto()
+        w._load_mail_config = lambda: (_ for _ in ()).throw(
+            AssertionError("scheduled email should be disabled"))
+        w._check_scheduled_email()
+        # restore defaults / light theme
+        w.preferences.set("confirm_before_delete", True)
+        w.preferences.set("auto_sync", True)
+        w.preferences.set("scheduled_email", True)
+        apply_theme(APP, mode="light")
+        self.assertEqual(theme.current_theme_mode(), "light")
 
 
 if __name__ == "__main__":

@@ -42,13 +42,16 @@ only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
   menu copy (Copy UPC / row TSV / selection TSV), non-blocking toasts, and
   consistent Interactive heading widths (no conflicting Stretch on register
   tables); a cart line whose item is deleted no longer breaks totals (shows
-  `removed`).
+  `removed`). The 4.1 item list uses ExtendedSelection (Ctrl/Shift-click):
+  **Delete** removes all selected items after one confirmation and the
+  right-click menu offers **Delete selected** / **Export selected as CSV…**
+  (also testable via `export_selected_items_to(path)`).
 - **Layout**: `copos_sim_qt/` (`app.py`, `copos_bridge.py`, `copos_models.py`,
   `copos_style.py`, `tests/`), shared `suiteqt/` + `suiteqt/tests/` (framework,
   workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
   are absent).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_sim_qt/tests` (**37/37**) and `… -s suiteqt/tests` (**45/45**). Needs
+  copos_sim_qt/tests` (**39/39**) and `… -s suiteqt/tests` (**51/51**). Needs
   PySide6. `test_copos_sim.py` (**42/42**, `xvfb-run -a python3 -m unittest
   test_copos_sim -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime

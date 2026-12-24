@@ -98,6 +98,7 @@ DEFAULT_SHORTCUTS = [
     ("Delete", "Delete selected row(s) (confirms)"),
     ("Ctrl+Z", "Undo history"),
     ("Ctrl+E", "Export CSV"),
+    ("Ctrl+,", "Open Settings"),
 ]
 
 

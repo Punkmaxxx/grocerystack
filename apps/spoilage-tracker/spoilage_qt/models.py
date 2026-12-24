@@ -155,7 +155,7 @@ class ExpiryTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.BackgroundRole:
             if level in LEVEL_COLORS:
                 return QColor(LEVEL_COLORS[level][0])
-            return QColor(PAL["card"]) if index.row() % 2 == 0 else QColor("#FAFAFA")
+            return QColor(PAL["card"]) if index.row() % 2 == 0 else QColor(PAL["row_odd"])
         if role == Qt.ItemDataRole.ForegroundRole and level in LEVEL_COLORS:
             return QColor(LEVEL_COLORS[level][1])
         if role == Qt.ItemDataRole.FontRole:

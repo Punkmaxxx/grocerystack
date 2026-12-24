@@ -7,20 +7,25 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
+    QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
 
 from suiteqt import theme
 from suiteqt.theme import BADGE_COLORS, PAL
-
 MONO_FONT = theme.mono_font()
 
 
@@ -44,6 +49,38 @@ def button(text: str, slot=None, kind: str = "", tooltip: str | None = None) -> 
     if tooltip:
         btn.setToolTip(tooltip)
     return btn
+
+
+def menu_button(text: str, tooltip: str | None = None, kind: str = "",
+                parent=None) -> tuple[QPushButton, QMenu]:
+    """Compact toolbar dropdown: returns (button, menu) with menu attached."""
+    btn = QPushButton(text, parent)
+    if kind:
+        btn.setObjectName(kind)
+    if tooltip:
+        btn.setToolTip(tooltip)
+    menu = QMenu(btn)
+    btn.setMenu(menu)
+    return btn, menu
+
+
+def add_menu_action(menu: QMenu, text: str, slot=None, *, checkable: bool = False,
+                    enabled: bool = True, tooltip: str | None = None):
+    """Add a QAction whose callback never receives Qt's checked bool.
+
+    Slots with optional positional arguments break when connected directly to
+    ``QAction.triggered`` (Qt passes ``checked=False``); wrapping in a lambda
+    with a throwaway argument keeps the slot signature safe.
+    """
+    act = menu.addAction(text)
+    if checkable:
+        act.setCheckable(True)
+    if slot is not None:
+        act.triggered.connect(lambda _checked=False, _s=slot: _s())
+    if tooltip:
+        act.setToolTip(tooltip)
+    act.setEnabled(bool(enabled))
+    return act
 
 
 def hline() -> QFrame:
@@ -186,7 +223,125 @@ class StatusPillDelegate(QAbstractItemDelegate):
         return QSize(self.width_hint, 30)
 
 
+class InlineEditDelegate(QStyledItemDelegate):
+    """Edit one table cell in place and commit through a callback.
+
+    ``on_commit(row, column, value)`` is invoked after the editor commits
+    (scheduled with a 0 ms timer so the view can safely reset its model inside
+    the handler).  Kinds: ``"number"`` (QDoubleSpinBox), ``"int"`` (QSpinBox),
+    ``"combo"`` (QComboBox over ``items``) or ``"text"`` (QLineEdit).
+
+    The model itself is never modified by the delegate; the owning window
+    validates and writes through its service layer, then refreshes the list.
+    """
+
+    def __init__(self, on_commit=None, kind: str = "number",
+                 minimum: float = 0.0, maximum: float = 10_000_000.0,
+                 decimals: int = 2, prefix: str = "", items=None, parent=None):
+        super().__init__(parent)
+        self.on_commit = on_commit
+        self.kind = kind
+        self.minimum = float(minimum)
+        self.maximum = float(maximum)
+        self.decimals = int(decimals)
+        self.prefix = prefix
+        self.items = list(items or [])
+
+    # -- editor lifecycle ----------------------------------------------
+    def createEditor(self, parent, option, index):  # noqa: N802 - Qt API
+        if self.kind == "int":
+            editor = QSpinBox(parent)
+            editor.setRange(int(self.minimum), int(self.maximum))
+            editor.setSingleStep(1)
+            return editor
+        if self.kind in ("number", "float"):
+            editor = QDoubleSpinBox(parent)
+            editor.setRange(self.minimum, self.maximum)
+            editor.setDecimals(self.decimals)
+            if self.prefix:
+                editor.setPrefix(self.prefix)
+            return editor
+        if self.kind == "combo":
+            editor = QComboBox(parent)
+            editor.addItems([str(item) for item in self.items])
+            return editor
+        editor = QLineEdit(parent)
+        return editor
+
+    def setEditorData(self, editor, index):  # noqa: N802 - Qt API
+        raw = index.data(Qt.ItemDataRole.EditRole)
+        if raw is None:
+            raw = index.data(Qt.ItemDataRole.DisplayRole)
+        text = "" if raw is None else str(raw)
+        if self.kind == "int":
+            value = _parse_int(text)
+            editor.setValue(value if value is not None else int(self.minimum))
+        elif self.kind in ("number", "float"):
+            value = _parse_number(text)
+            editor.setValue(value if value is not None else self.minimum)
+            try:
+                editor.setSpecialValueText("")
+            except Exception:
+                pass
+        elif self.kind == "combo":
+            idx = editor.findText(text.strip())
+            if idx >= 0:
+                editor.setCurrentIndex(idx)
+            else:
+                editor.setCurrentIndex(0)
+        else:
+            editor.setText(text)
+
+    def setModelData(self, editor, model, index):  # noqa: N802 - Qt API
+        value = self.editor_value(editor)
+        row, col = int(index.row()), int(index.column())
+        if self.on_commit is not None:
+            # Defer so a model reset inside the handler never runs while Qt is
+            # still closing the editor for this index.
+            QTimer.singleShot(0, lambda: self._fire(row, col, value))
+
+    def _fire(self, row: int, col: int, value) -> None:
+        try:
+            self.on_commit(row, col, value)
+        except RuntimeError:
+            pass
+
+    def editor_value(self, editor):
+        if self.kind == "int":
+            return int(editor.value())
+        if self.kind in ("number", "float"):
+            return round(float(editor.value()), max(0, self.decimals))
+        if self.kind == "combo":
+            return editor.currentText().strip()
+        return editor.text().strip()
+
+    def updateEditorGeometry(self, editor, option, index):  # noqa: N802 - Qt API
+        editor.setGeometry(option.rect)
+
+
+def _parse_number(text: str):
+    cleaned = str(text or "").strip().replace("$", "").replace(",", "")
+    cleaned = cleaned.lstrip("£€¥").strip()
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _parse_int(text: str):
+    value = _parse_number(text)
+    if value is None:
+        return None
+    try:
+        return int(round(value))
+    except (TypeError, ValueError):
+        return None
+
+
 __all__ = [
     "label", "button", "hline", "box_label", "mono_label", "table_card",
     "ActivityLog", "KpiCard", "StatusPillDelegate", "MONO_FONT",
+    "menu_button", "add_menu_action", "InlineEditDelegate",
 ]

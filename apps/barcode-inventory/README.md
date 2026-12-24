@@ -41,10 +41,28 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
   `data/`; never run automatically).
 - **Compact toolbar**: discontinued flag lives only in the product edit dialog;
-  main-screen qty `+1/-1` buttons and the redundant Tools dropdown were
-  removed. Search, Category selector, Re-lookup and Delete share one row;
-  Undo, Data quality, Populate from CoPOS, Move to, Add/Manage categories,
-  Price batches and Category changes are direct toolbar buttons.
+  main-screen qty `+1/-1` buttons were removed, and the long button rows are
+  now grouped dropdown sets (**Databases ▾** new/edit/Move to, **Sync ▾** Sync
+  Data/Live Mode, **Product ▾** Details/Add/Export CSV-JSON/Export selected/
+  Mark-Clear discontinued, **Tools ▾** Data quality/Populate from CoPOS/Price
+  batches/Category changes/Undo changes, **Categories ▾** Add/Manage, **Audit
+  ▾** Audit catalog/Audit inventory/Anomalies/Reset, **Columns ▾**) plus
+  **Bulk ▾** on the search row (Set category submenu, discontinued, Export
+  selected, Move to). Search, Category selector, Re-lookup, Delete and Bulk
+  share one row.
+- **Bulk actions + inline editing (#11/#16)**: the table keeps
+  ExtendedSelection (Ctrl/Shift-click) and adds Export selected CSV/JSON,
+  Mark/Clear discontinued, bulk Set category (dynamic submenu) and Move to;
+  the same actions are on the right-click menu. Double-clicking SRP, Cost or
+  Qty edits that single cell inline through `suiteqt.widgets.InlineEditDelegate`
+  (validated via `inventory_db`; Details… remains for complex edits; Category
+  keeps its inline dropdown).
+- **Settings + dark theme (#20)**: Help → Settings… (or `Ctrl+,`) opens the
+  shared `suiteqt.preferences.SettingsDialog`: theme light/dark/system, table
+  font size, default aisle, auto-refresh interval, confirm-before-delete,
+  auto-sync toggle; saved under `QSettings` `settings/*` and applied live
+  (incl. `default_aisle` when no database/remembered choice exists,
+  `confirm_before_delete` confirmation gate and live refresh interval).
 - **Table UX**: per-cell status pills (`OK` / `LOW` / `OUT`, audit `New` /
   `Missing`, `Not found`, `Discontinued`); **Columns ▾** menu (show/hide, drag
   reorder, reset, persisted with `QSettings`); sticky/frozen UPC column
@@ -72,13 +90,14 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
 - **System-following typography**: `suiteqt/theme.py` reads the desktop's
   font family, point size and GNOME `text-scaling-factor` (e.g. 85%) from
   `gsettings` and derives all QSS/inline sizes from that effective base size,
-  matching the system UI instead of a fixed DejaVu size. The toolbar/status
-  controls use separate rows so button labels are never clipped. Overrides
+  matching the system UI instead of a fixed DejaVu size. Light/dark/system
+  palettes share the same QSS builder (dark palette + pills + row tints swap
+  in place); theme mode and table text scale persist in QSettings. Overrides
   for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  inventory_qt/tests` (**183/183**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**45/45**). Needs PySide6 (e.g.
+  inventory_qt/tests` (**186/186**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**51/51**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
   existing `test_inventory.py` (**172/172**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.

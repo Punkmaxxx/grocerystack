@@ -1,16 +1,16 @@
 {
-  "generated_at": "2026-12-24T13:17:35+00:00",
+  "generated_at": "2026-12-24T14:06:33+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
   "upstreams": {
     "barcode-inventory": {
-      "commit": "0e3e7b5c445487306454d3bd438a69b6f768a7a0",
+      "commit": "5e0987c4e6e5733f3b17930dcf6fcfd26b7cc879",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
-      "tracked_files": 55,
-      "synced_files": 54,
+      "tracked_files": 56,
+      "synced_files": 55,
       "excluded_files": 1,
       "snapshot_source": "head",
       "stripped_changes": [],
@@ -31,12 +31,12 @@
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "d0853fc84678004148f9c90b6535e5e8fa31c6eb",
+      "commit": "d1b5b9cea989ed20d1c13ec633994a1a7fc1cdac",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
-      "tracked_files": 155,
-      "synced_files": 153,
+      "tracked_files": 157,
+      "synced_files": 155,
       "excluded_files": 2,
       "snapshot_source": "head",
       "stripped_changes": [],
@@ -97,12 +97,12 @@
       "dest": "apps/spoilage-tracker"
     },
     "copos-sim": {
-      "commit": "c7bc593b7c1e942a3f4ec3c25d248a72b36653ad",
+      "commit": "0700c6c2bd5d645119baee869721da186363d137",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
-      "tracked_files": 35,
-      "synced_files": 34,
+      "tracked_files": 36,
+      "synced_files": 35,
       "excluded_files": 1,
       "snapshot_source": "head",
       "stripped_changes": [],
@@ -131,12 +131,12 @@
       "dest": "apps/copos-sim"
     },
     "copos-bridge": {
-      "commit": "63ac2e040f81a45c53121f6a0b2e52b7b6d9d427",
+      "commit": "287064aa5a2d967ddd0fa52b8cba699e6e5ce11d",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
-      "tracked_files": 78,
-      "synced_files": 77,
+      "tracked_files": 79,
+      "synced_files": 78,
       "excluded_files": 1,
       "snapshot_source": "head",
       "stripped_changes": [],

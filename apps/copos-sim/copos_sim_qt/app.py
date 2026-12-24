@@ -25,7 +25,9 @@ parity with the Tk simulator holds.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as _dt
+import json
 import os
 import sys
 from pathlib import Path
@@ -435,10 +437,11 @@ class CoposMainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - layout cosmetics only
             pass
 
-    def _make_table(self, columns, row_key: str):
+    def _make_table(self, columns, row_key: str, single: bool = True,
+                    extra_actions=None):
         model = ListTableModel(columns, [], row_key=row_key)
         view = QTableView()
-        configure_table_view(view, model)
+        configure_table_view(view, model, select_rows=True, single=single)
         view.setFont(mono_font(10))
         view.verticalHeader().setDefaultSectionSize(22)
         for idx, col in enumerate(columns):
@@ -447,7 +450,9 @@ class CoposMainWindow(QMainWindow):
                     idx, StatusPillDelegate(width_hint=max(74, col.width),
                                             parent=view))
         install_table_copy(view, cell_label="item code" if "code" in
-                           [c.key for c in columns] else "cell")
+                           [c.key for c in columns] else "cell",
+                           extra_actions=extra_actions,
+                           select_on_context_menu=bool(extra_actions))
         return view, model
 
     # ------------------------------------------------------------------ sources
@@ -1214,7 +1219,9 @@ class CoposMainWindow(QMainWindow):
         self.content_layout.addLayout(top)
 
         self._items_columns = item_columns()
-        self.items_table, self.items_model = self._make_table(self._items_columns, "code")
+        self.items_table, self.items_model = self._make_table(
+            self._items_columns, "code", single=False,
+            extra_actions=self._items_context_actions)
         self.items_table.doubleClicked.connect(lambda _idx: self._edit_selected_item())
         self.items_table.horizontalHeader().sectionClicked.connect(self._on_items_header_clicked)
         self.content_layout.addWidget(self.items_table, 1)
@@ -1260,6 +1267,21 @@ class CoposMainWindow(QMainWindow):
         self.items_count_label.setText(f"{len(rows)} item(s) found{suffix} / {total} total")
         return rows
 
+    def _selected_item_codes(self):
+        if self.screen != "items":
+            return []
+        sel = self.items_table.selectionModel().selectedRows()
+        rows = sorted({idx.row() for idx in sel})
+        if not rows and self.items_table.currentIndex().row() >= 0:
+            rows = [self.items_table.currentIndex().row()]
+        codes = []
+        for row in rows:
+            record = self.items_model.row_at(row)
+            code = row_val(record, "code") if record else None
+            if code and code not in codes:
+                codes.append(code)
+        return codes
+
     def _selected_item_code(self):
         if self.screen != "items":
             return None
@@ -1269,6 +1291,15 @@ class CoposMainWindow(QMainWindow):
             return None
         record = self.items_model.row_at(row)
         return row_val(record, "code") if record else None
+
+    def _items_context_actions(self):
+        codes = self._selected_item_codes()
+        writable = bool(codes) and not self.is_readonly()
+        return [
+            ("Delete selected", self._delete_selected_item, writable),
+            ("Export selected as CSV…", self._export_selected_items_ui,
+             bool(codes)),
+        ]
 
     def _edit_selected_item(self):
         if not self._writable("editing items"):
@@ -1282,11 +1313,66 @@ class CoposMainWindow(QMainWindow):
     def _delete_selected_item(self):
         if not self._writable("deleting items"):
             return
-        code = self._selected_item_code()
-        if not code:
+        codes = self._selected_item_codes()
+        if not codes:
             self.set_status("Select an item row first, then choose [Delete].")
             return
-        self.delete_item_code(code, confirm=True)
+        if len(codes) > 1:
+            if not self.confirm_fn(
+                    "Delete items",
+                    f"Delete {len(codes)} selected items?\n\n"
+                    + ", ".join(codes[:8]) + (" …" if len(codes) > 8 else "")):
+                return
+            deleted = 0
+            for code in codes:
+                if self.delete_item_code(code, confirm=False):
+                    deleted += 1
+            if deleted:
+                self.set_status(f"Deleted {deleted} selected item(s).")
+            return
+        self.delete_item_code(codes[0], confirm=True)
+
+    def export_selected_items_to(self, path: str) -> int:
+        """Write the currently selected item rows to a CSV file."""
+        codes = self._selected_item_codes()
+        rows = [row for row in self.items_model.rows
+                if row_val(row, "code") in codes] if self.items_model else []
+        if not rows:
+            self.set_status("Select at least one item row to export.")
+            return 0
+        fieldnames = []
+        for row in rows:
+            for key in row.keys():
+                if key not in fieldnames:
+                    fieldnames.append(key)
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=fieldnames,
+                                        extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(rows)
+        except OSError as exc:
+            self.set_status(f"*** EXPORT FAILED: {exc} ***")
+            return 0
+        self.set_status(f"Exported {len(rows)} selected item(s) to {path}")
+        try:
+            notify(self, f"Exported {len(rows)} selected items", kind="success")
+        except Exception:
+            pass
+        return len(rows)
+
+    def _export_selected_items_ui(self) -> None:
+        codes = self._selected_item_codes()
+        if not codes:
+            self.set_status("Select at least one item row to export.")
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export selected CoPOS items as CSV",
+            str(Path.home() / "copos-selected-items.csv"),
+            "CSV file (*.csv)")
+        if not path:
+            return
+        self.export_selected_items_to(path)
 
     def delete_item_code(self, code: str, confirm: bool = True):
         if not self._writable("deleting items"):

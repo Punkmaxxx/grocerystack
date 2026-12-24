@@ -1786,5 +1786,56 @@ class UiEnhancementTests(PortTestCase):
         dlg.close()
 
 
+class BulkItemsMultiSelectTests(PortTestCase):
+    def test_items_multi_select_export_and_delete(self):
+        from PySide6.QtCore import QItemSelectionModel
+        win = self.make_window()
+        win.show_items()
+        idxs = [win.items_model.index_of_key(code)
+                for code in (ALPHA, BETA, BULK)]
+        self.assertTrue(all(i >= 0 for i in idxs))
+        sel = win.items_table.selectionModel()
+        sel.clearSelection()
+        flags = (QItemSelectionModel.SelectionFlag.Select
+                 | QItemSelectionModel.SelectionFlag.Rows)
+        for row in idxs:
+            sel.select(win.items_model.index(row, 0), flags)
+        APP.processEvents()
+        self.assertEqual(set(win._selected_item_codes()), {ALPHA, BETA, BULK})
+        path = self.path("selected-items.csv")
+        self.assertEqual(win.export_selected_items_to(path), 3)
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("Exported 3 selected item(s)", win.status_text)
+        # bulk delete confirms once then removes every selected item
+        prompts = []
+        win.confirm_fn = lambda title, text: (prompts.append((title, text)), True)[1]
+        win._delete_selected_item()
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Delete 3 selected items?", prompts[0][1])
+        self.assertEqual(win._selected_item_codes(), [])
+        self.assertIsNone(win.db.get_item(ALPHA))
+        self.assertIsNone(win.db.get_item(BETA))
+        self.assertIsNotNone(win.db.get_item(SALE_ITEM))
+        self.assertIn("Deleted 3 selected item(s).", win.status_text)
+
+    def test_items_multi_select_delete_cancel_and_context_actions(self):
+        win = self.make_window()
+        win.show_items()
+        idxs = [win.items_model.index_of_key(code) for code in (ALPHA, BETA)]
+        sel = win.items_table.selectionModel()
+        flags = (sel.SelectionFlag.Select | sel.SelectionFlag.Rows)
+        for row in idxs:
+            sel.select(win.items_model.index(row, 0), flags)
+        APP.processEvents()
+        labels = [item[0] for item in win._items_context_actions()]
+        self.assertIn("Delete selected", labels)
+        self.assertIn("Export selected as CSV…", labels)
+        win.confirm_fn = lambda title, text: False
+        win._delete_selected_item()
+        self.assertIsNotNone(win.db.get_item(ALPHA))
+        self.assertIsNotNone(win.db.get_item(BETA))
+
+
 if __name__ == "__main__":
     unittest.main()

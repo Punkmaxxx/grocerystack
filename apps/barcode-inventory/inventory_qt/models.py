@@ -131,13 +131,22 @@ def tag_for_row(row: dict, idx: int, audit_mode: bool = False,
     return tag
 
 
+def _tag_colors(tag: str):
+    """Resolve row tint dynamically so light/dark theme changes apply."""
+    if tag == "even":
+        return PAL["card"], None
+    if tag == "odd":
+        return PAL["row_odd"], None
+    return TAG_COLORS.get(tag, (PAL["card"], None))
+
+
 def decorate_row(row: dict, idx: int, audit_mode: bool = False,
                  scanned=frozenset(), new_set=frozenset(),
                  db_label: str = "") -> dict:
     """Attach display/tint fields used by the table columns."""
     out = dict(row)
     tag = tag_for_row(out, idx, audit_mode, scanned, new_set)
-    bg, fg = TAG_COLORS.get(tag, (ROW_EVEN_BG, None))
+    bg, fg = _tag_colors(tag)
     out["_tag"] = tag
     out["_bg"] = bg
     out["_fg"] = fg

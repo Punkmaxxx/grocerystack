@@ -1,4 +1,4 @@
-"""Shared light macOS-inspired theme (palette + QSS + system-font sizing).
+"""Shared light/dark macOS-inspired theme (palette + QSS + system-font sizing).
 
 Mirrors the ``MAC`` constants used by the shipping Tk apps so the PySide6
 ports stay visually consistent.  Typography follows the desktop environment:
@@ -8,6 +8,10 @@ font); all QSS and inline sizes are derived from that effective base size, so
 the PySide6 apps match system text instead of imposing a fixed DejaVu Sans size.
 CoPOS apps that need the terminal blue-screen look override this with their own
 QSS (see apps/copos_sim).
+
+Theme mode (light / dark / system) and table font scale are persisted under
+``QSettings`` keys ``settings/theme`` / ``settings/table_font_scale`` (see
+:mod:`suiteqt.preferences`) and applied by :func:`apply_theme`.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import sys
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
-PAL = {
+PAL_LIGHT = {
     "bg": "#F5F5F7",
     "card": "#FFFFFF",
     "sidebar": "#E8E8ED",
@@ -35,18 +39,66 @@ PAL = {
     "border": "#D2D2D7",
     "separator": "#E5E5EA",
     "error_text": "#991B1B",
+    # QSS detail colours (overridden in dark mode)
+    "row_odd": "#FAFAFA",
+    "item_border": "#F0F0F3",
+    "disabled_bg": "#F8F8FA",
+    "disabled_fg": "#B3B3B8",
+    "disabled_input_fg": "#A0A0A6",
+    "primary_disabled_bg": "#A9CBF8",
+    "primary_disabled_fg": "#F4F8FF",
+    "danger_hover_bg": "#FFE5E3",
+    "checked_fg": "#FFFFFF",
 }
 
+PAL_DARK = {
+    "bg": "#1C1C1E",
+    "card": "#2C2C2E",
+    "sidebar": "#3A3A3C",
+    "accent": "#0A84FF",
+    "accent_hover": "#409CFF",
+    "green": "#30D158",
+    "red": "#FF453A",
+    "orange": "#FF9F0A",
+    "yellow": "#FFD60A",
+    "text": "#F2F2F7",
+    "secondary": "#A1A1A6",
+    "tertiary": "#636366",
+    "border": "#48484A",
+    "separator": "#38383A",
+    "error_text": "#FF7B72",
+    "row_odd": "#252527",
+    "item_border": "#333336",
+    "disabled_bg": "#2A2A2C",
+    "disabled_fg": "#6B6B70",
+    "disabled_input_fg": "#7C7C82",
+    "primary_disabled_bg": "#1E4C7A",
+    "primary_disabled_fg": "#9FB8D4",
+    "danger_hover_bg": "#4A1F1C",
+    "checked_fg": "#FFFFFF",
+}
+
+# Mutable module-level palette: updated in place by apply_theme() so modules
+# that did ``from suiteqt.theme import PAL`` see the active colours.
+PAL = dict(PAL_LIGHT)
+
 # (background, foreground) for expiry-level rows — same colors as the Tk tags.
-LEVEL_COLORS = {
+LEVEL_COLORS_LIGHT = {
     "expired": ("#FFD6D6", "#8B0000"),
     "today": ("#FFE0E0", "#991B1B"),
     "tomorrow": ("#FFEDD5", "#9A3412"),
     "two_days": ("#FEF9C3", "#854D0E"),
 }
+LEVEL_COLORS_DARK = {
+    "expired": ("#4A1F1F", "#FFB4AB"),
+    "today": ("#442024", "#FFB4AB"),
+    "tomorrow": ("#4A2A18", "#FFC49B"),
+    "two_days": ("#413C16", "#F5DF7A"),
+}
+LEVEL_COLORS = dict(LEVEL_COLORS_LIGHT)
 
 # Generic semantic badge colors (text, background) for status pills
-BADGE_COLORS = {
+_BADGE_BASE = {
     "ok": ("#166534", "#DCFCE7"),
     "good": ("#166534", "#DCFCE7"),
     "warn": ("#92400E", "#FEF3C7"),
@@ -79,8 +131,45 @@ BADGE_COLORS = {
     "discontinued": ("#92400E", "#FEF3C7"),
     "created": ("#166534", "#DCFCE7"),
     "skipped": ("#4B5563", "#E5E7EB"),
-    "warning": ("#92400E", "#FEF3C7"),
 }
+
+_BADGE_DARK_SWAP = {
+    "ok": ("#86EFAC", "#14532D"),
+    "good": ("#86EFAC", "#14532D"),
+    "warn": ("#FCD34D", "#4A3A12"),
+    "warning": ("#FCD34D", "#4A3A12"),
+    "bad": ("#FCA5A5", "#5B1F1F"),
+    "error": ("#FCA5A5", "#5B1F1F"),
+    "info": ("#93C5FD", "#1E3A5F"),
+    "muted": ("#D1D5DB", "#374151"),
+    "low": ("#FCD34D", "#4A3A12"),
+    "out": ("#FCA5A5", "#5B1F1F"),
+    "expired": ("#FCA5A5", "#5B1F1F"),
+    "missing": ("#FCD34D", "#4A3A12"),
+    "not found": ("#FCD34D", "#4A3A12"),
+    "unknown": ("#FCD34D", "#4A3A12"),
+    "conflict": ("#FCD34D", "#4A3A12"),
+    "variance": ("#FCD34D", "#4A3A12"),
+    "duplicate": ("#FCD34D", "#4A3A12"),
+    "new": ("#86EFAC", "#14532D"),
+    "found": ("#86EFAC", "#14532D"),
+    "matched": ("#93C5FD", "#1E3A5F"),
+    "update": ("#93C5FD", "#1E3A5F"),
+    "unchanged": ("#D1D5DB", "#374151"),
+    "active": ("#86EFAC", "#14532D"),
+    "inactive": ("#D1D5DB", "#374151"),
+    "today": ("#FCA5A5", "#5B1F1F"),
+    "tomorrow": ("#FCD34D", "#4A3A12"),
+    "two_days": ("#F5DF7A", "#4A4316"),
+    "upcoming": ("#FCD34D", "#4A3A12"),
+    "discontinued": ("#FCD34D", "#4A3A12"),
+    "created": ("#86EFAC", "#14532D"),
+    "skipped": ("#D1D5DB", "#374151"),
+}
+BADGE_COLORS_LIGHT = dict(_BADGE_BASE)
+BADGE_COLORS_DARK = dict(_BADGE_BASE)
+BADGE_COLORS_DARK.update(_BADGE_DARK_SWAP)
+BADGE_COLORS = dict(BADGE_COLORS_LIGHT)
 
 MONO_FONT_FAMILY = "DejaVu Sans Mono"
 UI_FONT_FAMILY = "DejaVu Sans"
@@ -93,6 +182,9 @@ _THEME = {
     "base_pt": BASE_FONT_PT,
     "font_scale": 1.0,
     "source_pt": BASE_FONT_PT,
+    "mode": "light",
+    "mode_setting": "system",
+    "table_font_scale": 1.0,
 }
 
 
@@ -237,72 +329,96 @@ def mono_font(scale: float = 1.0, bold: bool = False) -> QFont:
     return font
 
 
+def table_font(scale: float | None = None) -> QFont:
+    """Font for table views: base UI font multiplied by the table text scale."""
+    if scale is None:
+        scale = float(_THEME.get("table_font_scale", 1.0) or 1.0)
+    font = QFont(_THEME["ui_family"])
+    font.setPointSizeF(max(5.0, _THEME["base_pt"] * float(scale)))
+    return font
+
+
+def apply_table_font(view, scale: float | None = None) -> QFont:
+    """Apply the configured table font to a QTableView + its header."""
+    font = table_font(scale)
+    try:
+        view.setFont(font)
+        view.horizontalHeader().setFont(font)
+        view.verticalHeader().setFont(font)
+    except (AttributeError, RuntimeError):
+        pass
+    return font
+
+
 # ---------------------------------------------------------------------------
-# QSS (built from the effective base font size)
+# QSS (built from the effective base font size + active palette)
 # ---------------------------------------------------------------------------
 
 def build_qss(base_pt: float = BASE_FONT_PT,
-              mono_family: str = MONO_FONT_FAMILY) -> str:
+              mono_family: str = MONO_FONT_FAMILY,
+              pal: dict | None = None) -> str:
+    p = PAL if pal is None else pal
+
     def px(scale: float) -> str:
         return f"{font_px(scale, base_pt):.1f}px"
 
     mono_stack = (
         f'"{mono_family}", "Ubuntu Sans Mono", "DejaVu Sans Mono", '
-        '"Noto Sans Mono", monospace'
+        f'"Noto Sans Mono", monospace'
     )
     return f"""
-QMainWindow, QDialog {{ background: {PAL['bg']}; }}
-QWidget#root {{ background: {PAL['bg']}; }}
-QWidget#toolbar {{ background: {PAL['bg']}; }}
-QLabel {{ color: {PAL['text']}; background: transparent; }}
+QMainWindow, QDialog {{ background: {p['bg']}; }}
+QWidget#root {{ background: {p['bg']}; }}
+QWidget#toolbar {{ background: {p['bg']}; }}
+QLabel {{ color: {p['text']}; background: transparent; }}
 QLabel#title {{ font-size: {px(1.55)}; font-weight: 700; }}
-QLabel#subtitle, QLabel#muted, QLabel#hint {{ color: {PAL['secondary']}; font-size: {px(0.92)}; }}
-QLabel#redFlag {{ color: {PAL['error_text']}; font-weight: 700; font-size: {px(0.92)}; }}
-QLabel#error {{ color: {PAL['red']}; font-size: {px(0.92)}; }}
-QLabel#okStatus {{ color: {PAL['green']}; font-size: {px(0.92)}; }}
+QLabel#subtitle, QLabel#muted, QLabel#hint {{ color: {p['secondary']}; font-size: {px(0.92)}; }}
+QLabel#redFlag {{ color: {p['error_text']}; font-weight: 700; font-size: {px(0.92)}; }}
+QLabel#error {{ color: {p['red']}; font-size: {px(0.92)}; }}
+QLabel#okStatus {{ color: {p['green']}; font-size: {px(0.92)}; }}
 QLabel#dialogTitle {{ font-size: {px(1.25)}; font-weight: 700; }}
 QLabel#sectionTitle {{ font-size: {px(0.92)}; font-weight: 700; }}
 QLabel#summary {{ font-size: {px(0.92)}; font-weight: 700; }}
 QLabel#mono {{ font-family: {mono_stack}; font-size: {px(0.92)}; }}
 QLabel#bigPrompt {{ font-size: {px(1.10)}; font-weight: 700; }}
 QLabel#prefillNote, QLabel#boxText {{
-    background: {PAL['bg']}; color: {PAL['text']}; padding: 5px 8px; border-radius: 6px; font-size: {px(0.85)};
+    background: {p['bg']}; color: {p['text']}; padding: 5px 8px; border-radius: 6px; font-size: {px(0.85)};
 }}
-QLabel#kpiCaption {{ color: {PAL['secondary']}; font-size: {px(0.85)}; }}
+QLabel#kpiCaption {{ color: {p['secondary']}; font-size: {px(0.85)}; }}
 QLabel#kpiValue {{ font-size: {px(1.50)}; font-weight: 700; }}
 QFrame#card, QFrame#tableCard, QFrame#panel {{
-    background: {PAL['card']}; border: 1px solid {PAL['border']}; border-radius: 10px;
+    background: {p['card']}; border: 1px solid {p['border']}; border-radius: 10px;
 }}
-QFrame#hline {{ background: {PAL['separator']}; max-height: 1px; min-height: 1px; border: 0; }}
-QPushButton {{
-    background: {PAL['card']}; color: {PAL['text']}; border: 1px solid {PAL['border']};
+QFrame#hline {{ background: {p['separator']}; max-height: 1px; min-height: 1px; border: 0; }}
+QPushButton, QToolButton {{
+    background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
     border-radius: 6px; padding: 5px 10px; font-weight: 500;
 }}
-QPushButton:hover {{ background: {PAL['sidebar']}; }}
-QPushButton:pressed {{ background: {PAL['border']}; }}
-QPushButton#primary {{ background: {PAL['accent']}; border-color: {PAL['accent']}; color: #FFFFFF; font-weight: 600; }}
-QPushButton#primary:hover {{ background: {PAL['accent_hover']}; border-color: {PAL['accent_hover']}; }}
-QPushButton#primary:disabled {{ background: #A9CBF8; border-color: #A9CBF8; color: #F4F8FF; }}
-QPushButton#link {{ background: transparent; border: 0; color: {PAL['accent']}; padding: 2px 6px; }}
+QPushButton:hover, QToolButton:hover {{ background: {p['sidebar']}; }}
+QPushButton:pressed, QToolButton:pressed {{ background: {p['border']}; }}
+QPushButton#primary {{ background: {p['accent']}; border-color: {p['accent']}; color: {p['checked_fg']}; font-weight: 600; }}
+QPushButton#primary:hover {{ background: {p['accent_hover']}; border-color: {p['accent_hover']}; }}
+QPushButton#primary:disabled {{ background: {p['primary_disabled_bg']}; border-color: {p['primary_disabled_bg']}; color: {p['primary_disabled_fg']}; }}
+QPushButton#link {{ background: transparent; border: 0; color: {p['accent']}; padding: 2px 6px; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
-QPushButton#danger {{ color: {PAL['red']}; }}
-QPushButton#danger:hover {{ background: #FFE5E3; border-color: {PAL['red']}; }}
-QPushButton#danger:disabled {{ color: #B3B3B8; }}
-QPushButton:disabled {{ color: #B3B3B8; background: #F8F8FA; border-color: {PAL['separator']}; }}
-QToolButton {{ background: {PAL['card']}; border: 1px solid {PAL['border']}; border-radius: 6px; padding: 5px 8px; }}
-QToolButton:hover {{ background: {PAL['sidebar']}; }}
+QPushButton#danger {{ color: {p['red']}; }}
+QPushButton#danger:hover {{ background: {p['danger_hover_bg']}; border-color: {p['red']}; }}
+QPushButton#danger:disabled {{ color: {p['disabled_fg']}; }}
+QPushButton:disabled, QToolButton:disabled {{ color: {p['disabled_fg']}; background: {p['disabled_bg']}; border-color: {p['separator']}; }}
+QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}
+QPushButton#filterChip:checked {{ background: {p['accent']}; color: {p['checked_fg']}; border-color: {p['accent']}; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit, QTableWidget, QTableView, QListWidget, QTreeWidget {{
-    background: {PAL['card']}; color: {PAL['text']}; border: 1px solid {PAL['border']};
-    border-radius: 6px; padding: 4px 7px; selection-background-color: {PAL['accent']};
-    selection-color: #FFFFFF;
+    background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
+    border-radius: 6px; padding: 4px 7px; selection-background-color: {p['accent']};
+    selection-color: {p['checked_fg']};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{
-    border: 1px solid {PAL['accent']};
+    border: 1px solid {p['accent']};
 }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
-    color: #A0A0A6; background: #F8F8FA;
+    color: {p['disabled_input_fg']}; background: {p['disabled_bg']};
 }}
-QComboBox QAbstractItemView {{ background: {PAL['card']}; selection-background-color: {PAL['accent']}; selection-color: #fff; }}
+QComboBox QAbstractItemView {{ background: {p['card']}; selection-background-color: {p['accent']}; selection-color: #fff; }}
 QPlainTextEdit#noteBox {{ padding: 7px; }}
 QPlainTextEdit#logBox {{
     font-family: {mono_stack}; font-size: {px(0.92)}; padding: 7px;
@@ -310,44 +426,45 @@ QPlainTextEdit#logBox {{
 QTextEdit#reportBox, QPlainTextEdit#reportBox {{
     font-family: {mono_stack}; font-size: {px(0.92)}; padding: 9px;
 }}
-QTableView {{ border: 0; outline: 0; gridline-color: {PAL['separator']}; }}
-QTableView::item {{ padding: 3px 5px; border-bottom: 1px solid #F0F0F3; }}
+QTableView {{ border: 0; outline: 0; gridline-color: {p['separator']}; }}
+QTableView::item {{ padding: 3px 5px; border-bottom: 1px solid {p['item_border']}; }}
 QHeaderView::section {{
-    background: {PAL['sidebar']}; color: {PAL['text']}; font-weight: 600; font-size: {px(0.92)};
-    border: 0; border-bottom: 1px solid {PAL['border']}; padding: 5px 7px;
+    background: {p['sidebar']}; color: {p['text']}; font-weight: 600; font-size: {px(0.92)};
+    border: 0; border-bottom: 1px solid {p['border']}; padding: 5px 7px;
 }}
-QTableCornerButton::section {{ background: {PAL['sidebar']}; border: 0; }}
+QTableCornerButton::section {{ background: {p['sidebar']}; border: 0; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {PAL['tertiary']}; border-radius: 4px; min-height: 26px; }}
+QScrollBar::handle:vertical {{ background: {p['tertiary']}; border-radius: 4px; min-height: 26px; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: {PAL['tertiary']}; border-radius: 4px; min-width: 26px; }}
+QScrollBar::handle:horizontal {{ background: {p['tertiary']}; border-radius: 4px; min-width: 26px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
-QMenu {{ background: {PAL['card']}; border: 1px solid {PAL['border']}; border-radius: 8px; padding: 4px; }}
+QMenu {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 5px 20px 5px 10px; border-radius: 5px; }}
-QMenu::item:selected {{ background: {PAL['accent']}; color: #FFFFFF; }}
-QMenu::separator {{ height: 1px; background: {PAL['separator']}; margin: 4px 8px; }}
-QTabWidget::pane {{ border: 1px solid {PAL['border']}; border-radius: 10px; background: {PAL['card']}; top: -1px; }}
+QMenu::item:selected {{ background: {p['accent']}; color: {p['checked_fg']}; }}
+QMenu::item:disabled {{ color: {p['disabled_fg']}; }}
+QMenu::separator {{ height: 1px; background: {p['separator']}; margin: 4px 8px; }}
+QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 10px; background: {p['card']}; top: -1px; }}
 QTabBar::tab {{
-    background: transparent; color: {PAL['secondary']}; padding: 6px 12px; border: 0;
+    background: transparent; color: {p['secondary']}; padding: 6px 12px; border: 0;
     border-bottom: 2px solid transparent; font-weight: 600;
 }}
-QTabBar::tab:selected {{ color: {PAL['accent']}; border-bottom: 2px solid {PAL['accent']}; }}
-QTabBar::tab:hover {{ color: {PAL['text']}; }}
-QCheckBox, QRadioButton {{ color: {PAL['text']}; }}
+QTabBar::tab:selected {{ color: {p['accent']}; border-bottom: 2px solid {p['accent']}; }}
+QTabBar::tab:hover {{ color: {p['text']}; }}
+QCheckBox, QRadioButton {{ color: {p['text']}; }}
 QGroupBox {{
-    border: 1px solid {PAL['border']}; border-radius: 8px; margin-top: 12px;
-    padding: 10px 8px 8px 8px; background: {PAL['card']}; font-weight: 600;
+    border: 1px solid {p['border']}; border-radius: 8px; margin-top: 12px;
+    padding: 10px 8px 8px 8px; background: {p['card']}; font-weight: 600;
 }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {PAL['text']}; }}
-QMessageBox {{ background: {PAL['bg']}; }}
-QMessageBox QLabel {{ color: {PAL['text']}; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {p['text']}; }}
+QMessageBox {{ background: {p['bg']}; }}
+QMessageBox QLabel {{ color: {p['text']}; }}
 QToolTip {{
-    background: {PAL['card']}; color: {PAL['text']}; border: 1px solid {PAL['border']};
+    background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
     padding: 4px 6px;
 }}
-QStatusBar {{ background: {PAL['bg']}; color: {PAL['secondary']}; }}
+QStatusBar {{ background: {p['bg']}; color: {p['secondary']}; }}
 QStatusBar::item {{ border: 0; }}
-QSplitter::handle {{ background: {PAL['separator']}; }}
+QSplitter::handle {{ background: {p['separator']}; }}
 """
 
 
@@ -355,29 +472,116 @@ QSS = build_qss()
 
 
 def light_palette() -> QPalette:
+    return _palette_from(PAL_LIGHT)
+
+
+def dark_palette() -> QPalette:
+    return _palette_from(PAL_DARK)
+
+
+def _palette_from(src: dict) -> QPalette:
     pal = QPalette()
-    pal.setColor(QPalette.ColorRole.Window, QColor(PAL["bg"]))
-    pal.setColor(QPalette.ColorRole.WindowText, QColor(PAL["text"]))
-    pal.setColor(QPalette.ColorRole.Base, QColor(PAL["card"]))
-    pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#FAFAFA"))
-    pal.setColor(QPalette.ColorRole.Text, QColor(PAL["text"]))
-    pal.setColor(QPalette.ColorRole.Button, QColor(PAL["card"]))
-    pal.setColor(QPalette.ColorRole.ButtonText, QColor(PAL["text"]))
-    pal.setColor(QPalette.ColorRole.Highlight, QColor(PAL["accent"]))
+    pal.setColor(QPalette.ColorRole.Window, QColor(src["bg"]))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor(src["text"]))
+    pal.setColor(QPalette.ColorRole.Base, QColor(src["card"]))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(src["row_odd"]))
+    pal.setColor(QPalette.ColorRole.Text, QColor(src["text"]))
+    pal.setColor(QPalette.ColorRole.Button, QColor(src["card"]))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor(src["text"]))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(src["accent"]))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
-    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(PAL["secondary"]))
-    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(PAL["card"]))
-    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(PAL["text"]))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(src["secondary"]))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(src["card"]))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(src["text"]))
+    for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text,
+                 QPalette.ColorRole.ButtonText):
+        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor(src["disabled_fg"]))
     return pal
 
 
-def apply_theme(app: QApplication) -> None:
-    """Apply Fusion style + light palette + system-following typography/QSS."""
+def _apply_palette(mode: str) -> None:
+    """Swap the shared PAL / LEVEL_COLORS / BADGE_COLORS dicts in place."""
+    if mode == "dark":
+        PAL.clear(); PAL.update(PAL_DARK)
+        LEVEL_COLORS.clear(); LEVEL_COLORS.update(LEVEL_COLORS_DARK)
+        BADGE_COLORS.clear(); BADGE_COLORS.update(BADGE_COLORS_DARK)
+    else:
+        PAL.clear(); PAL.update(PAL_LIGHT)
+        LEVEL_COLORS.clear(); LEVEL_COLORS.update(LEVEL_COLORS_LIGHT)
+        BADGE_COLORS.clear(); BADGE_COLORS.update(BADGE_COLORS_LIGHT)
+
+
+def current_theme_mode() -> str:
+    """Active concrete mode: ``"light"`` or ``"dark"``."""
+    return str(_THEME.get("mode") or "light")
+
+
+def resolve_theme_mode(app=None, mode: str | None = None, settings=None,
+                       env=None) -> str:
+    """Resolve the concrete light/dark mode from setting, env or OS."""
+    env = os.environ if env is None else env
+    requested = mode
+    if requested is None:
+        requested = str(env.get("SUITEQT_THEME") or "").strip().lower()
+    if requested not in ("light", "dark", "system"):
+        requested = ""
+    if not requested:
+        try:
+            if settings is None:
+                from suiteqt.prefs import ui_settings
+                settings = ui_settings()
+            if settings is not None:
+                requested = str(settings.value("settings/theme", "system") or "system").strip().lower()
+        except Exception:
+            requested = ""
+    if requested not in ("light", "dark", "system"):
+        requested = "system"
+    if requested == "system":
+        detected = "light"
+        try:
+            from PySide6.QtCore import Qt
+            if app is not None:
+                hints = app.styleHints()
+                if hints.colorScheme() == Qt.ColorScheme.Dark:
+                    detected = "dark"
+        except Exception:
+            detected = "light"
+        return detected
+    return requested
+
+
+def apply_theme(app: QApplication, mode: str | None = None,
+                settings=None) -> None:
+    """Apply Fusion style + active palette (light/dark/system) + typography."""
     spec = resolve_theme_font(app)
     _THEME.update(spec)
+    setting_value = None
+    try:
+        if settings is None:
+            from suiteqt.prefs import ui_settings
+            settings = ui_settings()
+        if settings is not None:
+            setting_value = str(settings.value("settings/theme", "system") or "system")
+            scale_raw = settings.value("settings/table_font_scale", 1.0)
+            try:
+                scale = float(scale_raw)
+            except (TypeError, ValueError):
+                scale = 1.0
+            _THEME["table_font_scale"] = max(0.75, min(1.6, scale))
+    except Exception:
+        pass
+    concrete = resolve_theme_mode(app, mode=mode, settings=settings,
+                                  env=os.environ if mode is None else {})
+    if mode is not None:
+        # Explicit mode wins even over env/settings.
+        concrete = "dark" if str(mode).lower() == "dark" else (
+            "light" if str(mode).lower() == "light" else concrete)
+    _THEME["mode"] = concrete
+    _THEME["mode_setting"] = setting_value or (mode or "system")
+    _apply_palette(concrete)
     global QSS
-    QSS = build_qss(spec["base_pt"], spec["mono_family"])
+    QSS = build_qss(spec["base_pt"], spec["mono_family"], pal=PAL)
     app.setStyle("Fusion")
-    app.setPalette(light_palette())
+    app.setPalette(dark_palette() if concrete == "dark" else light_palette())
     app.setFont(ui_font())
     app.setStyleSheet(QSS)
