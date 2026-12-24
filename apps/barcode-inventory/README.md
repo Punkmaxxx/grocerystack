@@ -44,7 +44,7 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   inventory_qt/tests` (**174/174**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
-  existing `test_inventory.py` (**171/171**, `xvfb-run -a python3 -m unittest
+  existing `test_inventory.py` (**172/172**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);

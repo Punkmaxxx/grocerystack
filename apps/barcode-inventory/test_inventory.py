@@ -32,6 +32,30 @@ from scanner_app import (DetailPopover, InventoryAuditDialog, ScannerApp,
                           is_rapid_sequence, needs_lookup_highlight, sort_rows)
 
 
+class TestEnvPathOverrides(unittest.TestCase):
+    def test_barcode_db_dir_and_workflow_session_env_overrides(self):
+        import workflow_client
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "shared-db"
+            session = Path(td) / "cfg" / "workflow-session.json"
+            with mock.patch.dict(os.environ, {
+                    "BARCODE_DB_DIR": str(target),
+                    "WORKFLOW_SESSION_PATH": str(session)}):
+                reg = DatabaseRegistry()
+                self.assertEqual(reg.base_dir, target)
+                self.assertEqual(reg.legacy_path, target.parent / "inventory.db")
+                cat = inventory_db.CategoryRegistry()
+                self.assertEqual(cat.base_dir, target)
+                client = workflow_client.WorkflowClient(
+                    base_url="https://store.example.invalid")
+                self.assertEqual(client.state_path, session)
+            with mock.patch.dict(os.environ, {"BARCODE_DB_DIR": ""}):
+                fallback = DatabaseRegistry()
+                self.assertEqual(
+                    fallback.base_dir,
+                    Path(inventory_db.__file__).resolve().parent / "databases")
+
+
 class TestGtinValidation(unittest.TestCase):
     def test_valid_codes(self):
         for code in ("012000161155",     # UPC-A (LIFEWTR example)

@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import queue
 import sys
 import threading
@@ -205,8 +206,12 @@ class InventoryMainWindow(QMainWindow):
         self.lookup_retry_delay = float(lookup_retry_delay)
         self._lookup_sleep = lookup_sleep or time.sleep
         self._db_closed = False
-        self.workflow_state_path = (Path(workflow_state_path) if workflow_state_path
-                                    else REPO / "workflow-session.json")
+        if workflow_state_path is not None:
+            self.workflow_state_path = Path(workflow_state_path)
+        elif os.environ.get("WORKFLOW_SESSION_PATH"):
+            self.workflow_state_path = Path(os.environ["WORKFLOW_SESSION_PATH"]).expanduser()
+        else:
+            self.workflow_state_path = REPO / "workflow-session.json"
         self.cloud_config_path = (Path(cloud_config_path) if cloud_config_path
                                   else cloud_sync.config_path())
         self.cloud_api = cloud_api if cloud_api is not None else cloud_sync

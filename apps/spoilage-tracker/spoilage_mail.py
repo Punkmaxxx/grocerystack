@@ -37,7 +37,14 @@ from pathlib import Path
 from spoilage_db import (BASE_DIR, REPORT_DAYS, daily_report_text,
                          red_flag_items)
 
-DEFAULT_MAIL_CONFIG = BASE_DIR / "spoilage-mail.json"
+def default_mail_config() -> Path:
+    env = os.environ.get("SPOILAGE_MAIL_CONFIG")
+    if env and str(env).strip():
+        return Path(env).expanduser()
+    return BASE_DIR / "spoilage-mail.json"
+
+
+DEFAULT_MAIL_CONFIG = default_mail_config()
 DEFAULT_DAILY_TIME = "07:00"
 DEFAULT_FREQUENCY = "daily"
 REPORT_FREQUENCY_OPTIONS = (
@@ -153,7 +160,7 @@ def load_mail_config(path=None, env=None) -> MailConfig:
     """Load mail settings from spoilage-mail.json then env overrides."""
     env = os.environ if env is None else env
     cfg = MailConfig()
-    cfg_path = Path(path) if path else DEFAULT_MAIL_CONFIG
+    cfg_path = Path(path) if path else default_mail_config()
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
@@ -217,7 +224,7 @@ def save_mail_settings(emails, daily_time=None, frequency=None,
     caller explicitly passed one (send then reports missing recipients via
     problems()).
     """
-    cfg_path = Path(path) if path else DEFAULT_MAIL_CONFIG
+    cfg_path = Path(path) if path else default_mail_config()
     cleaned = split_recipients(emails)
     data: dict = {}
     try:

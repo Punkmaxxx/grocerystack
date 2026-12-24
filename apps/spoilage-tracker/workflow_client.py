@@ -160,7 +160,12 @@ class WorkflowClient:
     def __init__(self, base_url: str | None = None, state_path: str | Path | None = None, timeout: float = 15.0, repo_dir=None):
         self.repo_dir = Path(repo_dir).resolve() if repo_dir else Path(__file__).resolve().parent
         self.base_url = (base_url or load_workflow_base_url(self.repo_dir)).rstrip("/")
-        self.state_path = Path(state_path) if state_path else (self.repo_dir / "workflow-session.json")
+        if state_path is not None:
+            self.state_path = Path(state_path)
+        elif os.environ.get("WORKFLOW_SESSION_PATH"):
+            self.state_path = Path(os.environ["WORKFLOW_SESSION_PATH"]).expanduser()
+        else:
+            self.state_path = self.repo_dir / "workflow-session.json"
         self.timeout = timeout
         self.cookies = http.cookiejar.CookieJar()
         self.identity: dict | None = None

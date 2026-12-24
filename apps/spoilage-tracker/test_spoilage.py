@@ -57,6 +57,30 @@ def make_stock_ref_db(path: Path, rows: list[tuple]) -> None:
     con.close()
 
 
+class TestEnvPathOverrides(unittest.TestCase):
+    def test_spoilage_env_overrides_default_paths_and_session(self):
+        import workflow_client
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            env = {
+                "SPOILAGE_STORE": str(base / "data" / "spoilage.db"),
+                "SPOILAGE_REFERENCE_DIR": str(base / "dbs"),
+                "SPOILAGE_MAIL_CONFIG": str(base / "cfg" / "mail.json"),
+                "SPOILAGE_SYNC_CONFIG": str(base / "cfg" / "sync.json"),
+                "WORKFLOW_SESSION_PATH": str(base / "cfg" / "workflow-session.json"),
+            }
+            with patch.dict(os.environ, env):
+                self.assertEqual(sd.default_store_path(), base / "data" / "spoilage.db")
+                self.assertEqual(sd.default_reference_dir(), base / "dbs")
+                self.assertEqual(sm.default_mail_config(), base / "cfg" / "mail.json")
+                self.assertEqual(ss.default_sync_config(), base / "cfg" / "sync.json")
+                client = workflow_client.WorkflowClient(
+                    base_url="https://store.example.invalid")
+                self.assertEqual(client.state_path, base / "cfg" / "workflow-session.json")
+        with patch.dict(os.environ, {"SPOILAGE_MAIL_CONFIG": ""}):
+            self.assertEqual(sm.default_mail_config(), Path(sm.BASE_DIR) / "spoilage-mail.json")
+
+
 class TempDirCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="spoilage-test-")

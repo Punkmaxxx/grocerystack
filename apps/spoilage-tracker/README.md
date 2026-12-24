@@ -94,7 +94,7 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   spoilage_qt/tests` (**42/42**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6. The
-  existing `test_spoilage.py` (**57/57**, `xvfb-run -a python3 -m unittest
+  existing `test_spoilage.py` (**58/58**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);

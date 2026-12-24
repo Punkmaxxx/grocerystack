@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 import threading
 import time
@@ -91,13 +92,24 @@ class SpoilageMainWindow(QMainWindow):
         self.store = sd.SpoilageStore(store_path)
         self.catalog = sd.ReferenceCatalog(reference_dir)
         self.parity_enabled = bool(parity)
-        self.mail_config_path = (Path(mail_config_path) if mail_config_path
-                                 else Path(sm.DEFAULT_MAIL_CONFIG))
-        self.sync_config_path = (Path(sync_config_path) if sync_config_path
-                                 else Path(ss.DEFAULT_SYNC_CONFIG))
-        self.workflow_session_path = (Path(workflow_session_path)
-                                      if workflow_session_path
-                                      else Path(TRACKER_DIR) / "workflow-session.json")
+        if mail_config_path is not None:
+            self.mail_config_path = Path(mail_config_path)
+        elif os.environ.get("SPOILAGE_MAIL_CONFIG"):
+            self.mail_config_path = Path(os.environ["SPOILAGE_MAIL_CONFIG"]).expanduser()
+        else:
+            self.mail_config_path = Path(sm.DEFAULT_MAIL_CONFIG)
+        if sync_config_path is not None:
+            self.sync_config_path = Path(sync_config_path)
+        elif os.environ.get("SPOILAGE_SYNC_CONFIG"):
+            self.sync_config_path = Path(os.environ["SPOILAGE_SYNC_CONFIG"]).expanduser()
+        else:
+            self.sync_config_path = Path(ss.DEFAULT_SYNC_CONFIG)
+        if workflow_session_path is not None:
+            self.workflow_session_path = Path(workflow_session_path)
+        elif os.environ.get("WORKFLOW_SESSION_PATH"):
+            self.workflow_session_path = Path(os.environ["WORKFLOW_SESSION_PATH"]).expanduser()
+        else:
+            self.workflow_session_path = Path(TRACKER_DIR) / "workflow-session.json"
         self._workers: list = []
         self._email_busy = False
         self._sync_busy = False

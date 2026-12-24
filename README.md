@@ -131,7 +131,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results: data/Tk — inventory 171/171, spoilage 57/57, copos-sim
+Snapshot test results: data/Tk — inventory 172/172, spoilage 58/58, copos-sim
 42/42, copos-bridge 55/55 + integration 1/1; PySide6 — inventory_qt 174/174,
 spoilage_qt 42/42, copos_sim_qt 33/33, copos_bridge_qt 34/34, suiteqt 36/36 in
 each app; web 112/112 — all passing after sanitization.

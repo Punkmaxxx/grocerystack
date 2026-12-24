@@ -47,7 +47,14 @@ from spoilage_db import (BASE_DIR, REPORT_DAYS, ReferenceCatalog,
                          SpoilageStore, daily_report_text, default_store_path,
                          enrich_entry, export_rows)
 
-DEFAULT_SYNC_CONFIG = BASE_DIR / "spoilage-sync.json"
+def default_sync_config() -> Path:
+    env = os.environ.get("SPOILAGE_SYNC_CONFIG")
+    if env and str(env).strip():
+        return Path(env).expanduser()
+    return BASE_DIR / "spoilage-sync.json"
+
+
+DEFAULT_SYNC_CONFIG = default_sync_config()
 GITHUB_API = "https://api.github.com"
 UPLOAD_FILES = ("reference.json", "spoilage.db", "report.json", "report.txt")
 
@@ -99,7 +106,7 @@ def load_sync_config(path=None, env=None) -> SyncConfig:
     """Load sync settings from spoilage-sync.json then env overrides."""
     env = os.environ if env is None else env
     cfg = SyncConfig()
-    cfg_path = Path(path) if path else DEFAULT_SYNC_CONFIG
+    cfg_path = Path(path) if path else default_sync_config()
     try:
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):

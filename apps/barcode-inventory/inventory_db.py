@@ -603,6 +603,14 @@ def infer_category(raw_category="", title="", brand="", description="",
     return ""
 
 
+def default_databases_dir() -> Path:
+    """Default labeled database folder: ``$BARCODE_DB_DIR`` else ./databases."""
+    env = os.environ.get("BARCODE_DB_DIR")
+    if env and str(env).strip():
+        return Path(env).expanduser()
+    return Path(__file__).resolve().parent / DATABASES_DIRNAME
+
+
 class CategoryRegistry:
     """Persistent shared list of allowed product categories.
 
@@ -613,7 +621,7 @@ class CategoryRegistry:
 
     def __init__(self, base_dir=None):
         if base_dir is None:
-            base_dir = Path(__file__).resolve().parent / DATABASES_DIRNAME
+            base_dir = default_databases_dir()
         self.base_dir = Path(base_dir)
         self.path = self.base_dir / "categories.json"
 
@@ -1152,7 +1160,7 @@ class DatabaseRegistry:
 
     def __init__(self, base_dir=None):
         if base_dir is None:
-            base_dir = Path(__file__).resolve().parent / DATABASES_DIRNAME
+            base_dir = default_databases_dir()
         self.base_dir = Path(base_dir)
         self.legacy_path = self.base_dir.parent / "inventory.db"
 
