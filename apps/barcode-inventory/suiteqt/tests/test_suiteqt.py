@@ -18,10 +18,19 @@ if str(REPO_ROOT) not in sys.path:
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMainWindow, QTableView, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QTableView,
+    QWidget,
+)
 
 from suiteqt import upstream
-from suiteqt.dialogs import PromptDialog, TextReportDialog
+from suiteqt.dialogs import BaseDialog, DiagnosticsDialog, PromptDialog, TextReportDialog
+from suiteqt.prefs import WindowState, ui_settings
+from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text
 from suiteqt.models import (
     Column,
     ListTableModel,
@@ -536,6 +545,121 @@ class WorkerTests(unittest.TestCase):
         APP.processEvents()
         self.assertEqual(results, [6])
         self.assertNotIn(worker, owner._workers)
+
+
+class PrefsShortcutsGuardTests(unittest.TestCase):
+    def test_window_state_round_trip_and_ui_settings(self):
+        with tempfile.TemporaryDirectory(prefix="suiteqt-prefs-") as td:
+            path = os.path.join(td, "settings.ini")
+            settings = QSettings(path, QSettings.Format.IniFormat)
+            w1 = QMainWindow()
+            w1.resize(717, 543)
+            w1.show()
+            QApplication.processEvents()
+            saved_size = (w1.width(), w1.height())
+            state = WindowState(w1, "inventory", settings=settings, restore=False)
+            state.set_value("search", "milk")
+            state.set_value("sort_col", "title")
+            state.set_value("sort_desc", True)
+            w1.close()
+            state.save()
+            settings.sync()
+            w2 = QMainWindow()
+            state2 = WindowState(w2, "inventory", settings=settings)
+            self.assertEqual(state2.value("search"), "milk")
+            self.assertEqual(state2.value("sort_col"), "title")
+            self.assertTrue(state2.value("sort_desc", False, type=bool))
+            self.assertEqual((w2.width(), w2.height()), saved_size)
+        # offscreen test runs skip persistence unless explicitly enabled
+        with patch.dict(os.environ, {"SUITEQT_PERSIST_UI": ""}):
+            self.assertIsNone(ui_settings())
+
+    def test_search_shortcuts_and_text_input_guard(self):
+        win = QMainWindow()
+        edit = QLineEdit()
+        win.setCentralWidget(edit)
+        win.show()
+        calls = {"refresh": 0, "clear": 0, "undo": 0}
+        install_search_shortcuts(win, edit, refresh=lambda: calls.__setitem__(
+            "refresh", calls["refresh"] + 1), clear=lambda: calls.__setitem__(
+            "clear", calls["clear"] + 1))
+        self.assertIn("search", win._suite_shortcuts)
+        self.assertIn("refresh", win._suite_shortcuts)
+        win._suite_shortcuts["refresh"].activated.emit()
+        self.assertEqual(calls["refresh"], 1)
+        edit.setText("apple")
+        QTest.keyClick(edit, Qt.Key.Key_Escape)
+        self.assertEqual(edit.text(), "")
+        self.assertEqual(calls["clear"], 1)
+        add_shortcut(win, "Ctrl+Z", lambda: calls.__setitem__(
+            "undo", calls["undo"] + 1), "undo")
+        with patch.object(QApplication, "focusWidget", return_value=edit):
+            win._suite_shortcuts["undo"].activated.emit()
+        self.assertEqual(calls["undo"], 0)  # text field keeps its own undo
+        with patch.object(QApplication, "focusWidget", return_value=win):
+            win._suite_shortcuts["undo"].activated.emit()
+        self.assertEqual(calls["undo"], 1)
+        win.close()
+
+    def test_base_dialog_unsaved_guard_and_accept_bypass(self):
+        class DirtyDialog(BaseDialog):
+            def __init__(self):
+                super().__init__(None, "Dirty")
+                self.dirty = False
+
+            def is_dirty(self):
+                return self.dirty
+
+        dlg = DirtyDialog()
+        dlg.dirty = True
+        dlg.show()
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.No) as q:
+            dlg.reject()
+            q.assert_called_once()
+            self.assertTrue(dlg.isVisible())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes) as q:
+            dlg.reject()
+            q.assert_called_once()
+            self.assertFalse(dlg.isVisible())
+        dlg2 = DirtyDialog()
+        dlg2.dirty = True
+        dlg2.show()
+        with patch.object(QMessageBox, "question") as q:
+            dlg2.accept()
+            q.assert_not_called()
+            self.assertFalse(dlg2.isVisible())
+
+
+
+    def test_diagnostics_dialog_copy_refresh_and_shortcut_help(self):
+        text = shortcut_help_text([("Ctrl+Tab", "Next tab")])
+        self.assertIn("Ctrl+F", text)
+        self.assertIn("Ctrl+Tab", text)
+        state = {"text": "line one\nline two"}
+        dlg = DiagnosticsDialog(None, "Health", lambda: state["text"])
+        dlg.show()
+        self.assertIn("line one", dlg.text())
+        dlg._copy()
+        self.assertEqual(QApplication.clipboard().text(), dlg.text())
+        self.assertIn("Copied", dlg.status_label.text())
+        state["text"] = "refreshed report"
+        self.assertEqual(dlg.refresh(), "refreshed report")
+        self.assertIn("refreshed report", dlg.text())
+        self.assertEqual(dlg.refresh_btn.text(), "Refresh")
+        dlg.reject()
+        self.assertFalse(dlg.isVisible())
+
+    def test_dirty_guard_skips_hidden_dialogs(self):
+        class DirtyDialog(BaseDialog):
+            def is_dirty(self):
+                return True
+        dlg = DirtyDialog()
+        with patch.object(QMessageBox, "question") as q:
+            dlg.close()
+            q.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

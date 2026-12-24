@@ -1758,5 +1758,33 @@ class UiEnhancementTests(PortTestCase):
         self.assertIn("$0.00", win.gross_label.text())
 
 
+
+    def test_items_search_shortcuts_esc_clear_and_window_state(self):
+        from PySide6.QtTest import QTest
+        win, direct = self.make_pair()
+        win.show_items()
+        self.assertIn("search", win._suite_shortcuts)
+        self.assertIn("refresh", win._suite_shortcuts)
+        win.search_edit.setText("definitely-no-such-item")
+        self.assertEqual(win.items_count_label.text().strip() != "", True)
+        QTest.keyClick(win.search_edit, Qt.Key.Key_Escape)
+        self.assertEqual(win.search_edit.text(), "")
+        win._suite_shortcuts["refresh"].activated.emit()
+        self.assertIsNotNone(win._window_state)
+
+
+
+    def test_help_diagnostics_dialog(self):
+        win, direct = self.make_pair()
+        win.show_help()
+        text = win._diagnostics_text()
+        self.assertIn("CoPOS Simulator", text)
+        self.assertIn("Database:", text)
+        dlg = win.show_diagnostics()
+        self.assertTrue(dlg.isVisible())
+        self.assertIn("CoPOS Simulator", dlg.text())
+        dlg.close()
+
+
 if __name__ == "__main__":
     unittest.main()

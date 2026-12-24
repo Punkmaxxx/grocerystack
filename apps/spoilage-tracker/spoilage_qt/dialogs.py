@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from tracker_bridge import sd, sm
 from models import format_logged
+from suiteqt.dialogs import BaseDialog, DiagnosticsDialog, TextReportDialog
 from suiteqt.theme import mono_font
 
 
@@ -81,11 +82,9 @@ def _product_bits(product: dict, title: str) -> str:
     return " · ".join(bits)
 
 
-class _BaseDialog(QDialog):
+class _BaseDialog(BaseDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.result = None
-        self.setModal(True)
 
 
 # ── Delivery / edit expiration dialog ────────────────────────────────
@@ -160,7 +159,13 @@ class ExpiryDialog(_BaseDialog):
         self.date_edit.returnPressed.connect(self._submit)
         self.qty_edit.returnPressed.connect(self._submit)
         self._update_stock_hint()
+        self._baseline = (self.date_edit.text(), self.qty_edit.text(),
+                          self.location_combo.currentText())
         QTimer.singleShot(20, self.date_edit.setFocus)
+
+    def is_dirty(self) -> bool:
+        return (self.date_edit.text(), self.qty_edit.text(),
+                self.location_combo.currentText()) != self._baseline
 
     def _update_stock_hint(self) -> None:
         total = int(self.stock.get("total") or 0)
@@ -244,7 +249,12 @@ class ThrowawayDialog(_BaseDialog):
         btns.addWidget(self.save_btn)
         outer.addSpacing(8)
         outer.addLayout(btns)
+        self._baseline_qty = int(self.qty_spin.value())
+        self._initial_spin_value = int(self.qty_spin.value())
         QTimer.singleShot(20, self.qty_spin.setFocus)
+
+    def is_dirty(self) -> bool:
+        return int(self.qty_spin.value()) != self._baseline_qty
 
     def _submit(self):
         units = int(self.qty_spin.value())
@@ -333,7 +343,13 @@ class StockAuditDialog(_BaseDialog):
         self.shelf_spin.valueChanged.connect(lambda _v: self._update_result())
         self.back_spin.valueChanged.connect(lambda _v: self._update_result())
         self._update_result()
+        self._baseline_counts = (int(self.shelf_spin.value()),
+                                 int(self.back_spin.value()))
         QTimer.singleShot(20, self.shelf_spin.setFocus)
+
+    def is_dirty(self) -> bool:
+        return (int(self.shelf_spin.value()),
+                int(self.back_spin.value())) != self._baseline_counts
 
     def _update_result(self) -> None:
         s, b = int(self.shelf_spin.value()), int(self.back_spin.value())

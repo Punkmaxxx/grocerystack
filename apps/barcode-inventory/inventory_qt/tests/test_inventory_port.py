@@ -813,6 +813,7 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         dlg2.set_field("srp", "bad")
         self.assertFalse(dlg2._save())
         self.assertIn("SRP must be a number", dlg2.error_label.text())
+        dlg2.set_field("srp", "1.5")  # restore before close (unsaved guard test lives below)
         dlg.close()
         dlg2.close()
 

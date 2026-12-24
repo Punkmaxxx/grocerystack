@@ -63,6 +63,10 @@ class MappingDialog(BaseDialog):
         outer.addLayout(button_row(cancel_btn, save_btn))
         self.code_edit.setMaxLength(8)
         self.description_edit.setMaxLength(30)
+        self._initial_values = self.values()
+
+    def is_dirty(self) -> bool:
+        return self.values() != self._initial_values
 
     def values(self) -> dict:
         return {

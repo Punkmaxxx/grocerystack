@@ -69,6 +69,11 @@ Suite desktop apps.
   workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
   are absent). `qt_logic.py` demo-copy helpers remain available for tests and
   optional `data/` demos; `main()` no longer auto-generates demo files.
+- **Workflow polish (Qt-native)**: QSettings window state + last tab;
+  drag-and-drop CoPOS export files onto the Import tab (or anywhere on the
+  window, switching to Import) with auto-preview; unsaved-change guard on
+  Mapping edits; Help→Keyboard shortcuts (`Ctrl+Tab`/`Ctrl+Shift+Tab`/`F5`
+  tab refresh) and Help→Health & diagnostics local report.
 - **Table UX + parity fixes**: per-cell Status pills across Export/Import/
   Amend tabs, Ctrl+C + context menu copy (Copy UPC / row TSV / selection
   TSV), non-blocking toasts, uniform Interactive headings, and Import tab
@@ -82,7 +87,7 @@ Suite desktop apps.
   text; overrides `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_bridge_qt/tests` (**37/37**) and `… -s suiteqt/tests` (**40/40**).
+  copos_bridge_qt/tests` (**39/39**) and `… -s suiteqt/tests` (**45/45**).
   Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays
   green with `xvfb-run -a python3 -m unittest test_copos_bridge
   test_integration_copos_sim -q`.

@@ -35,6 +35,9 @@ only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
   flags/defaults stay (`--db`, `--demo`, `--today`, `--app-db`, `--source`;
   default `copos-sim.db` and sibling `barcode-inventory/databases`). If
   PySide6 cannot be imported the launcher warns and falls back to Tk.
+- **Workflow polish (Qt-native)**: QSettings window state persistence; item
+  search match counts + `Ctrl+F`/`Esc`/`F5` shortcuts; Help→Keyboard shortcuts
+  and Help→Health & diagnostics local report.
 - **Table UX + parity fixes**: per-cell item Status pills, Ctrl+C + context
   menu copy (Copy UPC / row TSV / selection TSV), non-blocking toasts, and
   consistent Interactive heading widths (no conflicting Stretch on register
@@ -45,7 +48,7 @@ only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
   workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
   are absent).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_sim_qt/tests` (**35/35**) and `… -s suiteqt/tests` (**40/40**). Needs
+  copos_sim_qt/tests` (**37/37**) and `… -s suiteqt/tests` (**45/45**). Needs
   PySide6. `test_copos_sim.py` (**42/42**, `xvfb-run -a python3 -m unittest
   test_copos_sim -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime

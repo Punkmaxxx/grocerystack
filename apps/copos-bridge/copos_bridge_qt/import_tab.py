@@ -37,6 +37,7 @@ class ImportTab(QWidget):
         self.plan = None
         self._plan_sig = None
         self.counts_comparison = None
+        self.setAcceptDrops(True)
         self._build_ui()
 
     # -- layout ----------------------------------------------------------
@@ -256,6 +257,37 @@ class ImportTab(QWidget):
             self.counts_status.setText("Counts: scope changed — Compare counts again.")
 
     # -- file list -------------------------------------------------------
+    # -- drag & drop CoPOS files -----------------------------------------
+    @staticmethod
+    def _local_url_paths(mime_data) -> list[str]:
+        if not mime_data.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime_data.urls()
+                if u.isLocalFile() and u.toLocalFile()]
+
+    def dragEnterEvent(self, event):  # noqa: N802 - Qt API
+        if self._local_url_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802 - Qt API
+        if self._local_url_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802 - Qt API
+        paths = self._local_url_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        added = self.add_import_files(paths)
+        if added:
+            notify(self, f"Added {added} file(s) to import", "success")
+            self.preview_import()
+        event.acceptProposedAction()
+
     def _add_files_clicked(self):
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Choose CoPOS files",

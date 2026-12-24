@@ -57,12 +57,14 @@ from PySide6.QtWidgets import (
 from tracker_bridge import TRACKER_DIR, ip, sd, sm, ss, wc
 
 from dialogs import (
+    DiagnosticsDialog,
     EntryDetailsDialog,
     ExpiryDialog,
     InventoryCheckDialog,
     RecipientsDialog,
     ReportDialog,
     StockAuditDialog,
+    TextReportDialog,
     ThrowawayDialog,
     UndoHistoryDialog,
 )
@@ -84,6 +86,8 @@ from models import (
     sort_rows,
 )
 from suiteqt.scan import ScannerBurstFilter
+from suiteqt.prefs import WindowState, ui_settings
+from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text
 from suiteqt.theme import PAL, apply_theme
 from suiteqt.workflow_ui import open_workflow_window
 
@@ -96,6 +100,7 @@ class SpoilageMainWindow(QMainWindow):
                  sync_config_path=None, workflow_session_path=None,
                  auto_timer: bool = True):
         super().__init__()
+        self._prefs = ui_settings()
         self.store = sd.SpoilageStore(store_path)
         self.catalog = sd.ReferenceCatalog(reference_dir)
         self.parity_enabled = bool(parity)
@@ -167,9 +172,33 @@ class SpoilageMainWindow(QMainWindow):
         self.setMinimumSize(1020, 700)
 
         self._build_ui()
+        self._window_state = WindowState(self, "spoilage", settings=self._prefs)
         self._refresh_source_choices()
+        saved_source = self._window_state.value("source")
+        if saved_source and self.source_combo.findText(str(saved_source)) >= 0:
+            self.source_combo.blockSignals(True)
+            self.source_combo.setCurrentText(str(saved_source))
+            self.source_combo.blockSignals(False)
+        saved_search = str(self._window_state.value("search", "") or "")
+        if saved_search:
+            self.search_edit.blockSignals(True)
+            self.search_edit.setText(saved_search)
+            self.search_edit.blockSignals(False)
+        saved_filters = str(self._window_state.value("quick_filters", "") or "")
+        for key in saved_filters.split(","):
+            chip = self.filter_chips.get(key)
+            if chip is not None:
+                chip.blockSignals(True)
+                chip.setChecked(True)
+                chip.blockSignals(False)
+        saved_sort = self._window_state.value("sort_col")
+        if saved_sort and str(saved_sort) in COL_INDEX:
+            self._sort_col = str(saved_sort)
+            self._sort_desc = bool(self._window_state.value(
+                "sort_desc", False, type=bool))
         self._apply_workflow_permissions()
         self.refresh_list()
+        self._install_shortcuts()
 
         self.key_filter = ScannerBurstFilter(
             on_scan=lambda code: (self._handle_code(code)
@@ -190,6 +219,8 @@ class SpoilageMainWindow(QMainWindow):
         self._log(f"Store: {self.store.path}")
         self._log_config_state()
         self._log("Scan a UPC/EAN to log an expiration date and incoming stock.")
+        self._log("Shortcuts: Ctrl+F search · Esc clear · F5 refresh · F2 edit · "
+                  "Delete · Ctrl+Z undo · Ctrl+E export CSV")
         self._log(
             "PySide6 port: data layer + stock parity reuse the shipping "
             "spoilage_db / inventory_parity / spoilage_mail / spoilage_sync modules; "
@@ -214,6 +245,9 @@ class SpoilageMainWindow(QMainWindow):
         outer = QVBoxLayout(root)
         outer.setContentsMargins(20, 14, 20, 10)
         outer.setSpacing(8)
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
+        help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
         # Header
         header = QWidget()
@@ -354,14 +388,51 @@ class SpoilageMainWindow(QMainWindow):
         search_label = QLabel("Search:")
         self.search_edit = QLineEdit()
         self.search_edit.setFixedWidth(380)
-        self.search_edit.textChanged.connect(lambda _t: self.refresh_list())
+        self.search_edit.setToolTip("Ctrl+F focus search · Esc clear · F5 refresh")
+        self.search_edit.textChanged.connect(self._on_search_changed)
         search_hint = QLabel("product, brand, UPC, category, source")
         search_hint.setObjectName("hint")
+        self.match_label = QLabel("")
+        self.match_label.setObjectName("hint")
         shr.addWidget(search_label)
         shr.addWidget(self.search_edit)
         shr.addWidget(search_hint)
+        shr.addWidget(self.match_label)
         shr.addStretch(1)
         outer.addWidget(search_row)
+
+        # Quick filter chips (persisted in QSettings)
+        chip_row = QWidget()
+        cr = QHBoxLayout(chip_row)
+        cr.setContentsMargins(0, 0, 0, 0)
+        cr.setSpacing(6)
+        chip_label = QLabel("Quick filters:")
+        chip_label.setObjectName("muted")
+        cr.addWidget(chip_label)
+        self.filter_chips: dict[str, QPushButton] = {}
+        chip_style = (
+            f"QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}"
+            f" QPushButton#filterChip:checked {{ background: {PAL['accent']};"
+            f" color: #FFFFFF; border-color: {PAL['accent']}; }}")
+        for key, title, tip in (
+            ("expiring", "Expiring ≤3d", "Expired, today, tomorrow or in two days"),
+            ("expired", "Expired", "Already expired lots only"),
+            ("backstock", "Backstock only", "Rows with remaining backstock and no shelf stock"),
+            ("shelf", "Shelf only", "Rows with remaining shelf stock and no backstock"),
+        ):
+            chip = QPushButton(title)
+            chip.setObjectName("filterChip")
+            chip.setCheckable(True)
+            chip.setToolTip(tip)
+            chip.setStyleSheet(chip_style)
+            chip.toggled.connect(lambda _c: self._on_quick_filter_toggled())
+            cr.addWidget(chip)
+            self.filter_chips[key] = chip
+        self.clear_filters_btn = QPushButton("Clear filters")
+        self.clear_filters_btn.clicked.connect(self._clear_quick_filters)
+        cr.addWidget(self.clear_filters_btn)
+        cr.addStretch(1)
+        outer.addWidget(chip_row)
 
         # Expiration table card
         table_card = QFrame()
@@ -567,7 +638,102 @@ class SpoilageMainWindow(QMainWindow):
         self.source_combo.blockSignals(False)
 
     def _on_source_changed(self, _text: str) -> None:
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value("source", self.source_combo.currentText())
         self.refresh_list()
+
+    def _on_search_changed(self, _text: str = "") -> None:
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value("search", self.search_edit.text())
+        self.refresh_list()
+
+    def _active_quick_filters(self) -> set[str]:
+        return {key for key, chip in getattr(self, "filter_chips", {}).items()
+                if chip.isChecked()}
+
+    def _on_quick_filter_toggled(self) -> None:
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value(
+                "quick_filters", ",".join(sorted(self._active_quick_filters())))
+        self.refresh_list()
+
+    def _clear_quick_filters(self) -> None:
+        for chip in getattr(self, "filter_chips", {}).values():
+            chip.blockSignals(True)
+            chip.setChecked(False)
+            chip.blockSignals(False)
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value("quick_filters", "")
+        self.refresh_list()
+
+    def _show_shortcuts_help(self):
+        dlg = TextReportDialog(self, "Keyboard shortcuts",
+                               shortcut_help_text(), width=620, height=360)
+        dlg.setModal(False)
+        dlg.show()
+        self._shortcuts_dialog = dlg
+        return dlg
+
+    def _diagnostics_text(self) -> str:
+        lines = [
+            "Spoilage Tracker — local health & diagnostics",
+            "==============================================",
+            f"Store: {self.store.path}",
+            f"Reference folder: {self.catalog.reference_dir}",
+            f"Reference products: {self.catalog.product_count} in "
+            f"{len(self.catalog.labels)} database(s) [{', '.join(self.catalog.labels) or 'none'}]",
+            f"Reference warnings: {len(self.catalog.errors)}",
+            f"Displayed rows: {len(getattr(self, 'display_rows', []))}",
+            f"Source filter: {self.source_combo.currentText() if hasattr(self, 'source_combo') else ''}",
+            f"Search: {self.search_edit.text() if hasattr(self, 'search_edit') else ''!r}",
+            f"Sort: {self._sort_col} {'desc' if self._sort_desc else 'asc'}",
+        ]
+        try:
+            counts = self.store.stats(today=date.today(), days_ahead=sd.REPORT_DAYS)
+            lines.append(
+                f"Store totals: {counts.get('entries')} entries · {counts.get('units')} units · "
+                f"{counts.get('expiring')} expiring · {counts.get('expired')} expired")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"Store totals unavailable: {exc}")
+        ident = getattr(self, "workflow_identity", None)
+        if ident:
+            user = ident.get("user") or {}
+            lines.append(
+                f"Workflow: {ident.get('name') or user.get('name') or 'signed in'} · "
+                f"role {ident.get('role') or user.get('role') or 'unknown'}")
+        else:
+            lines.append("Workflow: not signed in (offline defaults)")
+        lines.extend([
+            f"Parity mirror enabled: {self.parity_enabled}",
+            f"Mail config: {self.mail_config_path}",
+            f"Sync config: {self.sync_config_path}",
+            f"Workflow session: {self.workflow_session_path}",
+            f"Background tick: {self._auto_timer_enabled}",
+            f"Email busy: {self._email_busy} · Sync busy: {self._sync_busy}",
+            f"Last email attempt: {self._last_email_attempt or 'never'}",
+            f"Last sync attempt: {self._last_sync_attempt or 'never'}",
+            f"Tracker files: {TRACKER_DIR}",
+        ])
+        return "\n".join(lines)
+
+    def _show_diagnostics(self):
+        dlg = DiagnosticsDialog(
+            self, "Health & diagnostics — Spoilage Tracker", self._diagnostics_text)
+        dlg.setModal(False)
+        dlg.show()
+        self._diagnostics_dialog = dlg
+        return dlg
+
+    def _install_shortcuts(self) -> None:
+        install_search_shortcuts(
+            self, getattr(self, "search_edit", None),
+            refresh=lambda: self.refresh_list(prefer_id=self._selected_id()),
+        )
+        add_shortcut(self, "F2", self._edit_selected, "edit")
+        add_shortcut(self, "Delete", self._delete_selected, "delete")
+        add_shortcut(self, "Ctrl+Z", self._show_undo_history, "undo")
+        add_shortcut(self, "Ctrl+E", lambda: self._export("csv"), "export",
+                     allow_in_text=True)
 
     def _filtered_rows(self, sorted_for_display: bool = True) -> list[dict]:
         source = self.source_combo.currentText() if hasattr(self, "source_combo") else ""
@@ -583,6 +749,21 @@ class SpoilageMainWindow(QMainWindow):
         query = self.search_edit.text() if hasattr(self, "search_edit") else ""
         rows = sd.filter_entries(rows, query)
         rows = sd.group_entries(rows)
+        active = self._active_quick_filters()
+        if active:
+            if "expiring" in active:
+                rows = [r for r in rows
+                        if r.get("level") in ("expired", "today", "tomorrow", "two_days")]
+            if "expired" in active:
+                rows = [r for r in rows if r.get("level") == "expired"]
+            if "backstock" in active:
+                rows = [r for r in rows
+                        if int(r.get("backstock_remaining") or 0) > 0
+                        and int(r.get("shelf_remaining") or 0) == 0]
+            if "shelf" in active:
+                rows = [r for r in rows
+                        if int(r.get("shelf_remaining") or 0) > 0
+                        and int(r.get("backstock_remaining") or 0) == 0]
         if sorted_for_display:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         return rows
@@ -617,6 +798,12 @@ class SpoilageMainWindow(QMainWindow):
         rows = self._filtered_rows()
         self.display_rows = rows
         self.table_model.set_rows(rows)
+        if hasattr(self, "match_label"):
+            query = self.search_edit.text() if hasattr(self, "search_edit") else ""
+            if query.strip():
+                self.match_label.setText(f"{len(rows)} match(es)")
+            else:
+                self.match_label.setText(f"{len(rows)} group(s)")
         header = self.table.horizontalHeader()
         header.setSortIndicator(
             COL_INDEX[self._sort_col],
@@ -678,6 +865,9 @@ class SpoilageMainWindow(QMainWindow):
         else:
             self._sort_col = key
             self._sort_desc = False
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value("sort_col", self._sort_col)
+            self._window_state.set_value("sort_desc", bool(self._sort_desc))
         self.refresh_list(prefer_key=self.current_group.get("key") if self.current_group else None)
 
     def _on_selection_changed(self, current, _previous) -> None:

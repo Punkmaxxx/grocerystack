@@ -53,6 +53,15 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   headings use consistent Interactive resizing (no Stretch column or
   duplicate sort arrows). Product Details opens non-modally and supports
   Enter = Save & close (Ctrl+Enter in multiline fields).
+- **Workflow polish (Qt-native)**: window geometry/state, last search, sort
+  column/order, quick-filter chips and recent databases persist per user via
+  QSettings (skipped under offscreen test backends); quick filter chips
+  (`Missing info`, `Low stock`, `Discontinued`), visible match counts in the
+  search row, keyboard shortcuts (`Ctrl+F`, `Esc`, `F5`, `F2`, `Delete`,
+  `Ctrl+Z`, `Ctrl+E`) with a Help → Keyboard shortcuts sheet, unsaved-changes
+  guard on product Details (discard prompt; Enter/Ctrl+Enter still save),
+  Help → Health & diagnostics (local, copyable, no telemetry), and Recent
+  databases menu in File.
 - **Parity fixes**: Audit inventory defaults to the sibling Spoilage Tracker
   store and **Open Spoilage check ↗** launches it; scanner bursts work while
   the product table has focus; the audit count dialog detects a scanner burst
@@ -67,8 +76,8 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  inventory_qt/tests` (**179/179**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**40/40**). Needs PySide6 (e.g.
+  inventory_qt/tests` (**183/183**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**45/45**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
   existing `test_inventory.py` (**172/172**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.

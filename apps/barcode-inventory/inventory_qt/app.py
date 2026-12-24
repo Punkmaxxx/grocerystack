@@ -85,6 +85,8 @@ from suiteqt.tableview import (  # noqa: E402
     notify,
 )
 from suiteqt.layouts import FlowLayout  # noqa: E402
+from suiteqt.prefs import WindowState, ui_settings  # noqa: E402
+from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text  # noqa: E402
 
 from bridge import UPSTREAM_DIR, cloud_agent as ca_mod, cloud_sync, dq, idb, spoilage_bridge  # noqa: E402
 from bridge import workflow_client as wf_client  # noqa: E402
@@ -103,11 +105,13 @@ from cloud_ui import (  # noqa: E402
 from copos_populate_qt import open_copos_populate_dialog  # noqa: E402
 from dialogs import (  # noqa: E402
     AuditAnomaliesDialog,
+    DiagnosticsDialog,
     EditDatabasesDialog,
     InventoryAuditDialog,
     ManualAddDialog,
     MoveToDatabaseDialog,
     ProductDetailsDialog,
+    TextReportDialog,
     UndoHistoryDialog,
     default_fetch_image,
 )
@@ -220,6 +224,7 @@ class InventoryMainWindow(QMainWindow):
                  lookup_retry_delay: float = 0.8, lookup_sleep=None,
                  sync_background=None, sync_interval=None):
         super().__init__()
+        self._prefs = ui_settings()
         self.offline = bool(offline)
         self.lookup_provider = lookup_provider or offline_lookup_provider
         self.spoilage_db_path = spoilage_db_path
@@ -278,8 +283,14 @@ class InventoryMainWindow(QMainWindow):
                 self.label = idb.display_label(idb.slugify(label))
             else:
                 labels = self.registry.list_labels()
-                self.label = "Default" if "Default" in labels else (
-                    labels[0] if labels else "Default")
+                saved_db = None
+                if self._prefs is not None:
+                    saved_db = self._prefs.value("ui/inventory/database")
+                if saved_db and str(saved_db) in labels:
+                    self.label = str(saved_db)
+                else:
+                    self.label = "Default" if "Default" in labels else (
+                        labels[0] if labels else "Default")
             if self.workflow_identity:
                 allowed_wf = self._workflow_allowed_labels(self.registry.list_labels())
                 if allowed_wf and self.label not in allowed_wf:
@@ -338,10 +349,31 @@ class InventoryMainWindow(QMainWindow):
         self._live_results: queue.Queue = queue.Queue()
 
         self._build_ui()
+        self._window_state = WindowState(self, "inventory", settings=self._prefs)
+        saved_sort = self._window_state.value("sort_col")
+        if saved_sort and any(c.key == saved_sort for c in self.columns):
+            self._sort_col = str(saved_sort)
+            self._sort_desc = bool(self._window_state.value(
+                "sort_desc", False, type=bool))
+            self._update_heading_indicators()
+        saved_search = str(self._window_state.value("search", "") or "")
+        if saved_search and hasattr(self, "search_entry"):
+            self.search_entry.blockSignals(True)
+            self.search_entry.setText(saved_search)
+            self.search_entry.blockSignals(False)
+        saved_filters = str(self._window_state.value("quick_filters", "") or "")
+        for key in saved_filters.split(","):
+            chip = getattr(self, "filter_chips", {}).get(key)
+            if chip is not None:
+                chip.blockSignals(True)
+                chip.setChecked(True)
+                chip.blockSignals(False)
         self._refresh_db_choices()
         self._apply_workflow_permissions()
         self.refresh_list()
         self._update_window_title()
+        self._remember_recent_database(self.label)
+        self._install_shortcuts()
 
         self.scan_filter = ScannerBurstFilter(
             self._on_burst_scan,
@@ -353,6 +385,8 @@ class InventoryMainWindow(QMainWindow):
 
         self._log(f"Ready. Database '{self.label}': {self.db_path}")
         self._log("Scan with the barcode reader, or type/paste a UPC and press Enter.")
+        self._log("Shortcuts: Ctrl+F search · Esc clear · F5 refresh · F2 details · "
+                  "Delete · Ctrl+Z undo · Ctrl+E export CSV")
         self.scan_entry.setFocus()
         self._lookup_worker = threading.Thread(
             target=self._queue_worker, daemon=True, name="lookup-queue")
@@ -525,8 +559,12 @@ class InventoryMainWindow(QMainWindow):
         self.search_entry = QLineEdit()
         self.search_entry.setPlaceholderText("UPC, product, brand, category")
         self.search_entry.setMinimumWidth(180)
-        self.search_entry.textChanged.connect(lambda _t: self.refresh_list())
+        self.search_entry.setToolTip("Ctrl+F focus search · Esc clear · F5 refresh")
+        self.search_entry.textChanged.connect(self._on_search_changed)
         search_row.addWidget(self.search_entry, 1)
+        self.match_label = label("", "muted")
+        self.match_label.setMinimumWidth(84)
+        search_row.addWidget(self.match_label)
         search_row.addSpacing(8)
         search_row.addWidget(label("Category:", "muted"))
         self.table_cat_combo = QComboBox()
@@ -541,6 +579,34 @@ class InventoryMainWindow(QMainWindow):
         search_row.addWidget(self.delete_btn)
         self.action_buttons = [self.relookup_btn, self.delete_btn]
         layout.addLayout(search_row)
+
+        # Quick filter chips (persisted in QSettings)
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(6)
+        filter_row.addWidget(label("Quick filters:", "muted"))
+        self.filter_chips: dict[str, QPushButton] = {}
+        chip_style = (
+            f"QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}"
+            f" QPushButton#filterChip:checked {{ background: {PAL['accent']};"
+            f" color: #FFFFFF; border-color: {PAL['accent']}; }}")
+        for key, title, tip in (
+            ("missing", "Missing info",
+             "Products missing lookup status, vendor, category, cost or SRP"),
+            ("low", "Low stock", "Low or out-of-stock quantities (≤2 units)"),
+            ("discontinued", "Discontinued", "Products flagged discontinued"),
+        ):
+            chip = QPushButton(title)
+            chip.setObjectName("filterChip")
+            chip.setCheckable(True)
+            chip.setToolTip(tip)
+            chip.setStyleSheet(chip_style)
+            chip.toggled.connect(lambda _c, _k=key: self._on_quick_filter_toggled())
+            filter_row.addWidget(chip)
+            self.filter_chips[key] = chip
+        self.clear_filters_btn = button("Clear filters", self._clear_quick_filters)
+        filter_row.addWidget(self.clear_filters_btn)
+        filter_row.addStretch(1)
+        layout.addLayout(filter_row)
 
         # ── Product table ──
         self.columns = table_columns()
@@ -586,6 +652,7 @@ class InventoryMainWindow(QMainWindow):
         file_menu.addAction("New database…", self._new_database_ui)
         file_menu.addAction("Edit databases…", self._edit_databases_ui)
         file_menu.addAction("Add product…", self._open_manual_add)
+        self.recent_menu = file_menu.addMenu("Recent databases")
         file_menu.addSeparator()
         file_menu.addAction("Export CSV…", lambda: self._export_ui("csv"))
         file_menu.addAction("Export JSON…", lambda: self._export_ui("json"))
@@ -598,6 +665,10 @@ class InventoryMainWindow(QMainWindow):
         audit_menu.addAction("Audit inventory", self.toggle_inventory_audit_mode)
         audit_menu.addAction("Anomalies", self.show_audit_anomalies)
         audit_menu.addAction("Reset audit marks", lambda: self._reset_audit_marks())
+
+        help_menu = menu_bar.addMenu("Help")
+        help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
+        help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
         # Every tool has a direct button; no redundant Tools dropdown/menu.
         # Keep QAction aliases for programmatic callers/tests.
@@ -647,6 +718,185 @@ class InventoryMainWindow(QMainWindow):
         self.stats_label.setText(
             f"{s['products']} products  ·  {s['identified']} identified  ·  "
             f"{s['units']} units on hand")
+
+    # ------------------------------------------------------------------
+    # UI preferences, search, shortcuts
+    # ------------------------------------------------------------------
+    def _set_ui_pref(self, name: str, value) -> None:
+        if getattr(self, "_window_state", None) is not None:
+            self._window_state.set_value(name, value)
+        elif self._prefs is not None:
+            self._prefs.setValue(f"ui/inventory/{name}", value)
+
+    def _update_match_label(self, rows: list[dict], query: str) -> None:
+        if not hasattr(self, "match_label"):
+            return
+        q = (query or "").strip()
+        if q:
+            self.match_label.setText(f"{len(rows)} match(es)")
+        else:
+            self.match_label.setText(f"{len(rows)} shown")
+
+    def _on_search_changed(self, _text: str = "") -> None:
+        if hasattr(self, "search_entry"):
+            self._set_ui_pref("search", self.search_entry.text())
+        self.refresh_list()
+
+    def _active_quick_filters(self) -> set[str]:
+        return {key for key, chip in getattr(self, "filter_chips", {}).items()
+                if chip.isChecked()}
+
+    def _on_quick_filter_toggled(self) -> None:
+        active = sorted(self._active_quick_filters())
+        self._set_ui_pref("quick_filters", ",".join(active))
+        self.refresh_list()
+
+    def _clear_quick_filters(self) -> None:
+        for chip in getattr(self, "filter_chips", {}).values():
+            chip.blockSignals(True)
+            chip.setChecked(False)
+            chip.blockSignals(False)
+        self._set_ui_pref("quick_filters", "")
+        self.refresh_list()
+
+    def _passes_quick_filters(self, row: dict) -> bool:
+        active = self._active_quick_filters()
+        if not active:
+            return True
+        if "missing" in active:
+            complete = (
+                row.get("lookup_status") == "found"
+                and bool(row.get("brand")) and bool(row.get("vendor"))
+                and bool(row.get("category"))
+                and row.get("cost") not in (None, "")
+                and row.get("srp") not in (None, ""))
+            if complete:
+                return False
+        if "low" in active and status_display(row) not in ("LOW", "OUT"):
+            return False
+        if "discontinued" in active and not idb.coerce_flag_safe(
+                row.get("discontinued")):
+            return False
+        return True
+
+    def _recent_databases(self) -> list[str]:
+        raw = self._window_state.value("recent_databases", "") if getattr(self, "_window_state", None) else ""
+        if not raw:
+            return []
+        try:
+            data = json.loads(str(raw))
+        except (TypeError, ValueError):
+            data = [x.strip() for x in str(raw).split(",") if x.strip()]
+        if not isinstance(data, list):
+            return []
+        return [str(x) for x in data if str(x).strip()][:8]
+
+    def _remember_recent_database(self, label: str) -> None:
+        if not label:
+            return
+        recent = [x for x in self._recent_databases() if x != label]
+        recent.insert(0, label)
+        recent = recent[:8]
+        self._set_ui_pref("recent_databases", json.dumps(recent))
+        self._rebuild_recent_menu()
+
+    def _rebuild_recent_menu(self) -> None:
+        menu = getattr(self, "recent_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        recent = self._recent_databases()
+        if not recent:
+            empty = menu.addAction("No recent databases")
+            empty.setEnabled(False)
+            return
+        try:
+            existing = set(self.registry.list_labels())
+        except Exception:  # noqa: BLE001
+            existing = set()
+        for label in recent:
+            missing = label not in existing
+            act = menu.addAction(f"{label} (missing)" if missing else label)
+            act.setEnabled(not missing)
+            if not missing:
+                act.triggered.connect(lambda checked=False, l=label: self._switch_db(l))
+        menu.addSeparator()
+        clear = menu.addAction("Clear recent databases")
+        clear.triggered.connect(lambda checked=False: self._clear_recent_databases())
+
+    def _clear_recent_databases(self) -> None:
+        self._set_ui_pref("recent_databases", "[]")
+        self._rebuild_recent_menu()
+
+    def _show_shortcuts_help(self):
+        dlg = TextReportDialog(self, "Keyboard shortcuts",
+                               shortcut_help_text(), width=620, height=360)
+        dlg.setModal(False)
+        dlg.show()
+        self._shortcuts_dialog = dlg
+        return dlg
+
+    def _diagnostics_text(self) -> str:
+        lines = [
+            "Barcode Inventory — local health & diagnostics",
+            "================================================",
+            f"Database: {self.label}",
+            f"Database path: {getattr(self, 'db_path', '')}",
+            f"All databases view: {self._is_all_databases()}",
+            f"Rows loaded: {len(getattr(self.model, 'rows', []))}",
+        ]
+        try:
+            counts = self.db.stats()
+            lines.append(
+                f"Database totals: {counts.get('products')} products · "
+                f"{counts.get('identified')} identified · {counts.get('units')} units")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"Database totals unavailable: {exc}")
+        try:
+            labels = self.registry.list_labels()
+            lines.append(f"Labeled databases ({len(labels)}): {', '.join(labels)}")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"Registry unavailable: {exc}")
+        ident = getattr(self, "workflow_identity", None)
+        if ident:
+            user = ident.get("user") or {}
+            lines.append(
+                f"Workflow: {ident.get('name') or user.get('name') or 'signed in'} · "
+                f"role {ident.get('role') or user.get('role') or 'unknown'}")
+        else:
+            lines.append("Workflow: not signed in (offline defaults)")
+        lines.append(
+            f"Cloud sync: {self.cloud_status_text or 'not connected'}"
+            f" · Live Mode: {self.live_mode}")
+        pending = sum(len(v) for v in getattr(self, "_pending_jobs", {}).values())
+        lines.append(f"Pending lookups: {pending} · Lookup offline: {self.offline}")
+        try:
+            lines.append(f"Spoilage store: {self.spoilage_db_path or spoilage_bridge.default_spoilage_store_path()}")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"Spoilage store: unavailable ({exc})")
+        lines.append(f"Workflow session: {self.workflow_state_path}")
+        lines.append(f"Cloud config: {self.cloud_config_path}")
+        lines.append(f"App files: {HERE}")
+        return "\n".join(lines)
+
+    def _show_diagnostics(self):
+        dlg = DiagnosticsDialog(
+            self, "Health & diagnostics — Barcode Inventory", self._diagnostics_text)
+        dlg.setModal(False)
+        dlg.show()
+        self._diagnostics_dialog = dlg
+        return dlg
+
+    def _install_shortcuts(self) -> None:
+        install_search_shortcuts(
+            self, getattr(self, "search_entry", None),
+            refresh=lambda: self.refresh_list(prefer_code=self.selected_code()),
+        )
+        add_shortcut(self, "F2", self.show_selected_details, "edit")
+        add_shortcut(self, "Delete", self._delete_selected, "delete")
+        add_shortcut(self, "Ctrl+Z", self._show_undo_history, "undo")
+        add_shortcut(self, "Ctrl+E", lambda: self._export_ui("csv"), "export",
+                     allow_in_text=True)
 
     # ------------------------------------------------------------------
     # Labeled databases
@@ -779,6 +1029,8 @@ class InventoryMainWindow(QMainWindow):
         self.db = self._open_label_db(new_label)
         self.label = new_label
         self.db_path = self.db.path
+        self._set_ui_pref("database", self.label)
+        self._remember_recent_database(self.label)
         self._refresh_db_choices()
         if hasattr(self, "header_db_label"):
             self.header_db_label.setText(self.label)
@@ -1410,6 +1662,7 @@ class InventoryMainWindow(QMainWindow):
     def _refresh_all_databases_list(self, prefer_code: str | None = None) -> list[dict]:
         query = self.search_entry.text() if hasattr(self, "search_entry") else ""
         rows = [r for r in self._all_rows if self._all_row_matches(r, query)]
+        rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         decorated = []
@@ -1420,6 +1673,7 @@ class InventoryMainWindow(QMainWindow):
         self._rows = decorated
         self.model.row_key = "_row_key"
         self.model.set_rows(decorated)
+        self._update_match_label(decorated, query)
         if prefer_code:
             self._select_codes([prefer_code], prefer=prefer_code)
         self.update_stats()
@@ -2401,6 +2655,7 @@ class InventoryMainWindow(QMainWindow):
             return self._refresh_all_databases_list(prefer_code)
         query = self.search_entry.text() if hasattr(self, "search_entry") else ""
         rows = self.db.search(query, limit=1000)
+        rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         marks = self._audit_marks_for()
@@ -2413,6 +2668,7 @@ class InventoryMainWindow(QMainWindow):
         self._rows = decorated
         self.model.row_key = "upc"
         self.model.set_rows(decorated)
+        self._update_match_label(decorated, query)
         if prefer_code and not keep_codes:
             keep_codes = [prefer_code]
         if keep_codes:
@@ -2531,6 +2787,8 @@ class InventoryMainWindow(QMainWindow):
         else:
             self._sort_col = column
             self._sort_desc = False
+        self._set_ui_pref("sort_col", self._sort_col or "")
+        self._set_ui_pref("sort_desc", bool(self._sort_desc))
         self._update_heading_indicators()
         selected = self.selected_code()
         self.refresh_list(prefer_code=selected)

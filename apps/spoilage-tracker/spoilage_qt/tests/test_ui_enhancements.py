@@ -254,5 +254,113 @@ class SpoilageEnhancementTests(unittest.TestCase):
         self.assertIn("conflict(s) 2", summary)
 
 
+
+    def test_search_shortcuts_match_counts_and_unsaved_guards(self):
+        from PySide6.QtWidgets import QMessageBox
+        from dialogs import ExpiryDialog, StockAuditDialog
+        w = self.win
+        self._seed()
+        self.assertEqual(w.match_label.text(), "6 group(s)")
+        w.search_edit.setText(self.upcs[0][-6:])
+        self.assertEqual(w.match_label.text(), "1 match(es)")
+        for key in ("search", "refresh", "edit", "delete", "undo", "export"):
+            self.assertIn(key, w._suite_shortcuts)
+        w._suite_shortcuts["refresh"].activated.emit()
+        QTest.keyClick(w.search_edit, Qt.Key.Key_Escape)
+        self.assertEqual(w.search_edit.text(), "")
+        self.assertEqual(w.match_label.text(), "6 group(s)")
+        # ExpiryDialog unsaved guard
+        upc = self.upcs[0]
+        exp = ExpiryDialog(w, _product(upc, "Expired Milk"),
+                           lambda d, q, loc: (True, {"date": d, "qty": q}))
+        exp.show()
+        exp.date_edit.setText((TODAY + timedelta(days=9)).isoformat())
+        self.assertTrue(exp.is_dirty())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.No) as q:
+            exp.reject()
+            q.assert_called_once()
+            self.assertTrue(exp.isVisible())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes):
+            exp.reject()
+            self.assertFalse(exp.isVisible())
+        # StockAuditDialog unsaved guard
+        group = {"upc": upc, "expiration_date": (TODAY - timedelta(days=2)).isoformat(),
+                 "title": "Expired Milk", "shelf_remaining": 1,
+                 "backstock_remaining": 0, "quantity": 1,
+                 "shelf_quantity": 1, "backstock_quantity": 0,
+                 "shelf_thrown": 0, "backstock_thrown": 0, "lots": []}
+        audit = StockAuditDialog(w, _product(upc, "Expired Milk"), group,
+                                 lambda s, b: (True, {"ok": True}))
+        audit.show()
+        audit.shelf_spin.setValue(3)
+        self.assertTrue(audit.is_dirty())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes) as q:
+            audit.reject()
+            q.assert_called_once()
+            self.assertFalse(audit.isVisible())
+
+    def test_window_state_search_and_sort_persist_with_settings(self):
+        ini = self.tmp / "ui-settings.ini"
+        env = {"SUITEQT_PERSIST_UI": "1", "SUITEQT_SETTINGS_PATH": str(ini)}
+        kw = dict(store_path=self.tmp / "persist.db", reference_dir=self.ref,
+                  parity=False, auto_timer=False,
+                  mail_config_path=self.tmp / "mail.json",
+                  sync_config_path=self.tmp / "sync.json",
+                  workflow_session_path=self.tmp / "workflow.json")
+        with patch.dict(os.environ, env, clear=False):
+            w1 = SpoilageMainWindow(**kw)
+            w1.resize(1100, 740)
+            w1.show()
+            QTest.qWait(20)
+            upc = _valid_upc("99900026200")
+            ok, _ = w1.save_entry(_product(upc, "Persisted Yogurt"), None,
+                                  (TODAY + timedelta(days=3)).isoformat(), 2, "shelf")
+            self.assertTrue(ok)
+            search_text = upc[-6:]
+            w1.search_edit.setText(search_text)
+            w1._on_header_click(COL_INDEX["title"])
+            self.assertEqual(w1._sort_col, "title")
+            w1.close()
+            QApplication.processEvents()
+            w2 = SpoilageMainWindow(**kw)
+            w2.show()
+            QTest.qWait(20)
+            self.assertEqual(w2.search_edit.text(), search_text)
+            self.assertEqual(w2._sort_col, "title")
+            self.assertEqual(w2._window_state.value("search"), search_text)
+            self.assertEqual(len(w2.display_rows), 1)
+            self.assertEqual(w2.display_rows[0]["upc"], upc)
+            w2.close()
+            QApplication.processEvents()
+
+
+
+    def test_quick_filters_diagnostics_and_shortcut_help(self):
+        w = self.win
+        self._seed()
+        for key in ("expiring", "expired", "backstock", "shelf"):
+            self.assertIn(key, w.filter_chips)
+        w.filter_chips["expiring"].setChecked(True)
+        self.assertEqual(len(w.display_rows), 4)  # expired/today/tomorrow/two_days
+        w.filter_chips["expired"].setChecked(True)  # AND -> expired only
+        self.assertEqual(len(w.display_rows), 1)
+        w.clear_filters_btn.click()
+        self.assertEqual(len(w.display_rows), 6)
+        text = w._diagnostics_text()
+        self.assertIn("Spoilage Tracker", text)
+        self.assertIn("Store:", text)
+        dlg = w._show_diagnostics()
+        self.assertTrue(dlg.isVisible())
+        self.assertIn("Spoilage Tracker", dlg.text())
+        dlg.close()
+        help_dlg = w._show_shortcuts_help()
+        self.assertTrue(help_dlg.isVisible())
+        self.assertIn("Ctrl+F", help_dlg.text)
+        help_dlg.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

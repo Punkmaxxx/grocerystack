@@ -38,7 +38,9 @@ from PySide6.QtWidgets import (
 
 from suiteqt.dialogs import (
     BaseDialog,
+    DiagnosticsDialog,
     PromptDialog,
+    TextReportDialog,
     add_form_row,
     button_row,
     form_grid,
@@ -287,6 +289,19 @@ class ProductDetailsDialog(BaseDialog):
                        + [self.category_combo, self.discontinued_check,
                           self.manually_populated_check]):
             widget.installEventFilter(self)
+        self._baseline = self._form_snapshot()
+
+    def _form_snapshot(self):
+        return (
+            tuple(self.line_edits[k].text() for k in sorted(self.line_edits)),
+            tuple(self.text_edits[k].toPlainText() for k in sorted(self.text_edits)),
+            self.category_combo.currentText(),
+            bool(self.discontinued_check.isChecked()),
+            bool(self.manually_populated_check.isChecked()),
+        )
+
+    def is_dirty(self) -> bool:
+        return self._form_snapshot() != self._baseline
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API
         if event.type() == QEvent.Type.KeyPress:
@@ -499,6 +514,7 @@ class ProductDetailsDialog(BaseDialog):
             return False
         self.row.update(result)
         self.refresh_info()
+        self._baseline = self._form_snapshot()
         self.status_label.setText("Saved ✓")
         if close_after:
             self.accept()

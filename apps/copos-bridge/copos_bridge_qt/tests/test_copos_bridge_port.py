@@ -2131,5 +2131,94 @@ class UiEnhancementTests(BridgeFixture):
         self.assertIn("Preview reset", tab.status_label.text())
 
 
+
+    def test_drag_drop_import_mapping_guard_and_window_state(self):
+        from PySide6.QtCore import QMimeData, QUrl
+        from PySide6.QtWidgets import QMessageBox
+        from qt_dialogs import MappingDialog
+
+        class FakeDrop:
+            def __init__(self, mime):
+                self._mime = mime
+                self.accepted = False
+                self.ignored = False
+
+            def mimeData(self):
+                return self._mime
+
+            def acceptProposedAction(self):
+                self.accepted = True
+
+            def ignore(self):
+                self.ignored = True
+
+        app = self.new_app()
+        itab = app.import_tab
+        p_items = self.write_dirty_items()
+        p_pricing = self.write_pricing_file()
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(p_items), QUrl.fromLocalFile(p_pricing)])
+        enter = FakeDrop(mime)
+        itab.dragEnterEvent(enter)
+        self.assertTrue(enter.accepted)
+        drop = FakeDrop(mime)
+        itab.dropEvent(drop)
+        self.assertTrue(drop.accepted)
+        self.assertEqual(len(itab.import_files), 2)
+        self.assertIn(os.path.basename(p_items), [os.path.basename(x) for x in itab.import_files])
+        # dropping on the window switches to Import and adds the file
+        app.tabs.setCurrentWidget(app.export_tab)
+        p_counts = self.write_counts()
+        mime2 = QMimeData()
+        mime2.setUrls([QUrl.fromLocalFile(p_counts)])
+        drop2 = FakeDrop(mime2)
+        app.dropEvent(drop2)
+        self.assertTrue(drop2.accepted)
+        self.assertIs(app.tabs.currentWidget(), itab)
+        self.assertIn(os.path.basename(p_counts), [os.path.basename(x) for x in itab.import_files])
+        # invalid mime ignored
+        bad = FakeDrop(QMimeData())
+        itab.dragEnterEvent(bad)
+        self.assertTrue(bad.ignored)
+        # MappingDialog dirty guard
+        dlg = MappingDialog(app, "Beverages", {
+            "code": "BEVA", "description": "Beverages", "department": "3",
+            "random_weight": "N", "margin": "", "vendor": "",
+            "cost": "", "price": ""})
+        dlg.show()
+        dlg.code_edit.setText("NEWCODE")
+        self.assertTrue(dlg.is_dirty())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.No) as q:
+            dlg.reject()
+            q.assert_called_once()
+            self.assertTrue(dlg.isVisible())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes):
+            dlg.reject()
+            self.assertFalse(dlg.isVisible())
+        self.assertIsNotNone(app._window_state)
+
+
+
+    def test_bridge_help_diagnostics_and_tab_shortcuts(self):
+        app = self.new_app()
+        self.assertIn("CoPOS Bridge", app._diagnostics_text())
+        self.assertIn("Mapping file:", app._diagnostics_text())
+        dlg = app._show_diagnostics()
+        self.assertTrue(dlg.isVisible())
+        dlg.close()
+        help_dlg = app._show_shortcuts_help()
+        self.assertTrue(help_dlg.isVisible())
+        self.assertIn("Ctrl+Tab", help_dlg.text)
+        help_dlg.close()
+        start = app.tabs.currentIndex()
+        app.tabs.setCurrentIndex(0)
+        app._bridge_shortcuts[0].activated.emit()
+        self.assertEqual(app.tabs.currentIndex(), 1)
+        app._bridge_shortcuts[1].activated.emit()
+        self.assertEqual(app.tabs.currentIndex(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

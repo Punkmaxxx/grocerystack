@@ -54,6 +54,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from suiteqt.dialogs import DiagnosticsDialog, TextReportDialog
+from suiteqt.prefs import WindowState, ui_settings
+from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text
 from copos_bridge import default_app_db_dir, simdb, sources
 from copos_models import (
     CATEGORY_SORT_KEYS,
@@ -179,6 +182,7 @@ class CoposMainWindow(QMainWindow):
     def __init__(self, db_path=None, demo=False, today=None, app_db_dir=None,
                  source="copos", seed_empty=True, confirm_fn=None, parent=None):
         super().__init__(parent)
+        self._prefs = ui_settings()
         self.db_path = os.path.abspath(str(db_path or DEFAULT_DB_PATH))
         self.sim_db = CoPOSSim(self.db_path)
         if demo or (seed_empty and self.sim_db.item_count() == 0):
@@ -217,9 +221,36 @@ class CoposMainWindow(QMainWindow):
         self.choice_buttons: list[tuple[str, QPushButton]] = []
         self.menu_option_buttons: list[tuple[str, QPushButton]] = []
         self._build_shell()
+        self._window_state = WindowState(self, "copos_sim", settings=self._prefs)
+        self._install_sim_shortcuts()
         self.show_main_menu()
         if source == "app":
             self.switch_source("app")
+
+    def _focus_item_search(self) -> None:
+        if self.screen != "items" or not hasattr(self, "search_edit"):
+            return
+        try:
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
+        except RuntimeError:
+            pass
+
+    def _refresh_item_shortcut(self) -> None:
+        if self.screen != "items" or not hasattr(self, "search_edit"):
+            return
+        try:
+            self.search_edit.text()
+        except RuntimeError:
+            return
+        self.refresh_items()
+
+    def _install_sim_shortcuts(self) -> None:
+        self._sim_shortcuts = []
+        self._sim_shortcuts.append(add_shortcut(
+            self, "Ctrl+F", self._focus_item_search, "search", allow_in_text=True))
+        self._sim_shortcuts.append(add_shortcut(
+            self, "F5", self._refresh_item_shortcut, "refresh", allow_in_text=True))
 
     # ------------------------------------------------------------------ shell
     def _ask_confirm(self, title: str, text: str) -> bool:
@@ -1172,7 +1203,9 @@ class CoposMainWindow(QMainWindow):
         top.setSpacing(6)
         top.addWidget(label("Query / Find:", FG, 10))
         self.search_edit = entry(34)
+        self.search_edit.setToolTip("Ctrl+F focus search · Esc clear · F5 refresh")
         self.search_edit.returnPressed.connect(lambda: self.refresh_items())
+        install_search_shortcuts(self, self.search_edit, add_keys=False)
         top.addWidget(self.search_edit)
         top.addWidget(bar_button("[Search (F6)]", lambda: self.refresh_items()))
         top.addStretch(1)
@@ -2454,9 +2487,52 @@ class CoposMainWindow(QMainWindow):
         self._clear()
         self._set_header("11", "Help and Resources")
         self.content_layout.addWidget(text_view(HELP_TEXT, wrap=True, size=10), 1)
+        extra_row = QHBoxLayout()
+        extra_row.setSpacing(6)
+        extra_row.addWidget(bar_button("[Health & diagnostics]",
+                                       self.show_diagnostics))
+        extra_row.addWidget(bar_button("[Keyboard shortcuts]",
+                                       self._show_shortcuts_help))
+        extra_row.addStretch(1)
+        self.content_layout.addLayout(extra_row)
         self._set_bar([("Back", self.show_main_menu), ("Main Menu", self.show_main_menu)])
         self.set_status("11 Help and Resources — F10 on the real CoPOS console shows the same menu map.")
         self.refresh_store_label()
+
+    def _show_shortcuts_help(self):
+        extra = [("F6", "Search item database"), ("Esc", "Back / clear search")]
+        dlg = TextReportDialog(self, "Keyboard shortcuts",
+                               shortcut_help_text(extra), width=640, height=400)
+        dlg.setModal(False)
+        dlg.show()
+        self._shortcuts_dialog = dlg
+        return dlg
+
+    def _diagnostics_text(self) -> str:
+        try:
+            items = self.db.item_count()
+        except Exception:
+            items = "unavailable"
+        return "\n".join([
+            "CoPOS Simulator — local health & diagnostics",
+            "=============================================",
+            f"Source mode: {self.source_mode}",
+            f"Read only: {self.is_readonly()}",
+            f"Database: {self.db_path}",
+            f"App database dir: {self.app_db_dir}",
+            f"Items: {items}",
+            f"Current screen: {self.screen}",
+            f"Today override: {self.today or 'system date'}",
+            f"Status: {self.status_text}",
+        ])
+
+    def show_diagnostics(self):
+        dlg = DiagnosticsDialog(
+            self, "Health & diagnostics — CoPOS Sim", self._diagnostics_text)
+        dlg.setModal(False)
+        dlg.show()
+        self._diagnostics_dialog = dlg
+        return dlg
 
     # ------------------------------------------------------------------ misc
     def seed_demo(self, today: str | None = None):

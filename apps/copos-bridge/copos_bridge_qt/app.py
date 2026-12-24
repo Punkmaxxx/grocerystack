@@ -46,6 +46,10 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
+from suiteqt.dialogs import DiagnosticsDialog, TextReportDialog  # noqa: E402
+from suiteqt.prefs import WindowState, ui_settings  # noqa: E402
+from suiteqt.shortcuts import add_shortcut, shortcut_help_text  # noqa: E402
+from suiteqt.tableview import notify  # noqa: E402
 from suiteqt.theme import apply_theme  # noqa: E402
 from suiteqt.widgets import ActivityLog, button, label  # noqa: E402
 
@@ -74,6 +78,7 @@ class BridgeApp(QMainWindow):
     def __init__(self, barcode_dir=None, mapping_path=None, store_path=None,
                  copos_db=None, data_dir=None, parent=None):
         super().__init__(parent)
+        self._prefs = ui_settings()
         self.setWindowTitle("CoPOS Bridge — Data Table Converter")
         self.resize(1200, 820)
         self.setMinimumSize(980, 660)
@@ -98,6 +103,14 @@ class BridgeApp(QMainWindow):
         self.backups_dialog = None
 
         self._build_ui()
+        self._window_state = WindowState(self, "copos_bridge", settings=self._prefs)
+        saved_tab = self._window_state.value("tab_index", 0, type=int)
+        if 0 <= int(saved_tab or 0) < self.tabs.count():
+            self.tabs.setCurrentIndex(int(saved_tab))
+        self.tabs.currentChanged.connect(
+            lambda i: self._window_state.set_value("tab_index", int(i)))
+        self.setAcceptDrops(True)
+        self._install_bridge_shortcuts()
         self._initial_load()
 
     # -- layout ----------------------------------------------------------
@@ -135,10 +148,118 @@ class BridgeApp(QMainWindow):
         root.addWidget(self.activity)
 
         self.setCentralWidget(central)
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Keyboard shortcuts", self._show_shortcuts_help)
+        help_menu.addAction("Health & diagnostics…", self._show_diagnostics)
 
     def _initial_load(self) -> None:
         self.header_status.setText(f"store: {os.path.basename(self.store_path)}")
         self.reload_export_preview()
+
+    # -- help / keyboard / diagnostics ------------------------------------
+    def _install_bridge_shortcuts(self) -> None:
+        self._bridge_shortcuts = []
+        self._bridge_shortcuts.append(add_shortcut(
+            self, "Ctrl+Tab", self._next_tab, "next_tab", allow_in_text=True))
+        self._bridge_shortcuts.append(add_shortcut(
+            self, "Ctrl+Shift+Tab", self._prev_tab, "prev_tab", allow_in_text=True))
+        self._bridge_shortcuts.append(add_shortcut(
+            self, "F5", self._refresh_current_tab, "refresh", allow_in_text=True))
+
+    def _next_tab(self) -> None:
+        count = self.tabs.count()
+        if count:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + 1) % count)
+
+    def _prev_tab(self) -> None:
+        count = self.tabs.count()
+        if count:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() - 1) % count)
+
+    def _refresh_current_tab(self) -> None:
+        current = self.tabs.currentWidget()
+        if current is self.export_tab:
+            self.reload_export_preview()
+        elif current is self.import_tab:
+            if self.import_tab.import_files:
+                self.import_tab.preview_import()
+        elif current is self.amend_tab:
+            if self.amend_tab.amend_plan:
+                self.amend_tab.preview_amend()
+
+    def _show_shortcuts_help(self):
+        extra = [("Ctrl+Tab", "Next tab"), ("Ctrl+Shift+Tab", "Previous tab"),
+                 ("F5", "Refresh current tab")]
+        dlg = TextReportDialog(self, "Keyboard shortcuts",
+                               shortcut_help_text(extra), width=640, height=400)
+        dlg.setModal(False)
+        dlg.show()
+        self._shortcuts_dialog = dlg
+        return dlg
+
+    def _diagnostics_text(self) -> str:
+        catalog = self.catalog or {}
+        lines = [
+            "CoPOS Bridge — local health & diagnostics",
+            "==========================================",
+            f"Barcode databases: {self.barcode_dir}",
+            f"Mapping file: {self.mapping_path}",
+            f"Bridge store: {self.store_path}",
+            f"CoPOS database: {self.copos_db}",
+            f"Data dir: {self.data_dir}",
+            f"Catalog databases: {len(catalog.get('databases') or [])}",
+            f"Selected scope: {self.selected_database_slugs() or 'all databases'}",
+            f"Amend module available: {self.amend_tab.available}",
+            f"Import files staged: {len(self.import_tab.import_files)}",
+        ]
+        try:
+            ledger = ql.bk.BackupLedger(self.barcode_dir)
+            records = [r for r in ledger.records(include_pruned=False)
+                       if r.get('event') in ('import', 'pre-restore')]
+            lines.append(f"Import backups kept: {len(records)} · ledger {ledger.ledger_path}")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"Backup ledger unavailable: {exc}")
+        return "\n".join(lines)
+
+    def _show_diagnostics(self):
+        dlg = DiagnosticsDialog(
+            self, "Health & diagnostics — CoPOS Bridge", self._diagnostics_text)
+        dlg.setModal(False)
+        dlg.show()
+        self._diagnostics_dialog = dlg
+        return dlg
+
+    # -- drag & drop CoPOS files anywhere on the window -------------------
+    @staticmethod
+    def _drop_local_paths(mime_data) -> list[str]:
+        if not mime_data.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime_data.urls()
+                if u.isLocalFile() and u.toLocalFile()]
+
+    def dragEnterEvent(self, event):  # noqa: N802 - Qt API
+        if self._drop_local_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802 - Qt API
+        if self._drop_local_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802 - Qt API
+        paths = self._drop_local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        self.tabs.setCurrentWidget(self.import_tab)
+        added = self.import_tab.add_import_files(paths)
+        if added:
+            notify(self, f"Added {added} file(s) to Import", "success")
+            self.import_tab.preview_import()
+        event.acceptProposedAction()
 
     # -- logging / message helpers (patchable in tests) -------------------
     def log(self, message: str) -> None:

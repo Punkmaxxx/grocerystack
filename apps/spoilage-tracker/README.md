@@ -96,6 +96,12 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   drag reorder + reset (QSettings), sticky Status column, Ctrl+C + context
   menu copy (Copy UPC / row TSV / selection TSV), non-blocking toasts, and
   consistent Interactive resizing for every heading (no Stretch column).
+- **Workflow polish (Qt-native)**: QSettings window geometry/state, last
+  search/source/sort and quick filters; quick-filter chips (`Expiring ≤3d`,
+  `Expired`, `Backstock only`, `Shelf only`) + visible match counts; keyboard
+  shortcuts (`Ctrl+F`, `Esc`, `F5`, `F2`, `Delete`, `Ctrl+Z`, `Ctrl+E`) with
+  Help→Keyboard shortcuts; unsaved-change guards on expiry/audit/throw-away
+  dialogs; Help→Health & diagnostics local report with Copy.
 - **Parity fixes**: startup no longer quits after 3 minutes (screenshot-only
   safety timer); audit-override deep links work even with a read-only /
   last-known identity; Enter on the Inventory check location page does
@@ -110,8 +116,8 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**45/45**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**40/40**). Needs PySide6. The
+  spoilage_qt/tests` (**48/48**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**45/45**). Needs PySide6. The
   existing `test_spoilage.py` (**58/58**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`

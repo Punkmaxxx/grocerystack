@@ -311,5 +311,141 @@ class InventoryEnhancementTests(unittest.TestCase):
         w._close_inline_category_editor()
 
 
+
+    def test_search_shortcut_match_count_edit_and_unsaved_guard(self):
+        from PySide6.QtWidgets import QMessageBox
+        w = self.win
+        self._seed()
+        self.assertEqual(w.match_label.text(), "4 shown")
+        w.search_entry.setText("Apple")
+        self.assertEqual(w.match_label.text(), "1 match(es)")
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_OK])
+        # search shortcut map + F5 refresh + Esc clears search
+        for key in ("search", "refresh", "edit", "delete", "undo", "export"):
+            self.assertIn(key, w._suite_shortcuts)
+        w._suite_shortcuts["refresh"].activated.emit()
+        QTest.keyClick(w.search_entry, Qt.Key.Key_Escape)
+        self.assertEqual(w.search_entry.text(), "")
+        self.assertEqual(w.match_label.text(), "4 shown")
+        # F2 opens the non-modal product details dialog
+        w.select_row(UPC_OK)
+        with patch.object(QApplication, "focusWidget", return_value=w.table):
+            w._suite_shortcuts["edit"].activated.emit()
+        self.assertTrue(w._details_dialogs)
+        dlg = w._details_dialogs[-1]
+        self.assertTrue(dlg.isVisible())
+        # editing + closing prompts to discard; cancelling keeps it open
+        dlg.set_field("brand", "Dirty Brand")
+        self.assertTrue(dlg.is_dirty())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.No) as q:
+            dlg.reject()
+            q.assert_called_once()
+            self.assertTrue(dlg.isVisible())
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes) as q:
+            dlg.reject()
+            q.assert_called_once()
+            self.assertFalse(dlg.isVisible())
+        self.assertEqual(w.db.get(UPC_OK)["brand"], "Test")
+
+    def test_window_state_search_and_sort_persist_with_settings(self):
+        ini = self.tmp / "ui-settings.ini"
+        env = {"SUITEQT_PERSIST_UI": "1", "SUITEQT_SETTINGS_PATH": str(ini)}
+        with patch.dict(os.environ, env, clear=False):
+            w1 = InventoryMainWindow(
+                databases_dir=self.dbdir, offline=True,
+                workflow_state_path=self.tmp / "workflow-session.json",
+                cloud_config_path=self.tmp / "cloud-sync.json")
+            w1.show()
+            QTest.qWait(15)
+            w1._seed() if hasattr(w1, "_seed") else None
+            w1.db.record_scan(UPC_OK, {
+                "title": "Persisted Juice", "brand": "Test", "category": "Beverages",
+                "size": "1 L", "srp": 3.5, "cost": 2.0,
+                "lookup_status": "found"}, [], 8)
+            w1.refresh_list()
+            w1.search_entry.setText("Persisted")
+            w1._sort_by("title")
+            self.assertEqual(w1._sort_col, "title")
+            w1.prepare_close()
+            w1.close()
+            QApplication.processEvents()
+            w2 = InventoryMainWindow(
+                databases_dir=self.dbdir, offline=True,
+                workflow_state_path=self.tmp / "workflow-session.json",
+                cloud_config_path=self.tmp / "cloud-sync.json")
+            w2.show()
+            QTest.qWait(15)
+            self.assertEqual(w2.search_entry.text(), "Persisted")
+            self.assertEqual(w2._sort_col, "title")
+            self.assertEqual(w2._window_state.value("search"), "Persisted")
+            self.assertEqual([r["upc"] for r in w2.model.rows], [UPC_OK])
+            w2.prepare_close()
+            w2.close()
+            QApplication.processEvents()
+
+
+
+    def test_quick_filters_diagnostics_and_shortcut_help(self):
+        w = self.win
+        self._seed()
+        w.db.update_fields(UPC_OK, {"discontinued": 1}, history=False)
+        w.refresh_list()
+        for key in ("missing", "low", "discontinued"):
+            self.assertIn(key, w.filter_chips)
+        w.filter_chips["discontinued"].setChecked(True)
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_OK])
+        w.filter_chips["low"].setChecked(True)  # AND: discontinued + low = none
+        self.assertEqual(w.model.rows, [])
+        w.clear_filters_btn.click()
+        self.assertEqual(len(w.model.rows), 4)
+        self.assertFalse(any(c.isChecked() for c in w.filter_chips.values()))
+        # diagnostics + shortcuts help dialogs
+        text = w._diagnostics_text()
+        self.assertIn("Barcode Inventory", text)
+        self.assertIn("Database path:", text)
+        dlg = w._show_diagnostics()
+        self.assertTrue(dlg.isVisible())
+        self.assertIn("Barcode Inventory", dlg.text())
+        dlg.close()
+        help_dlg = w._show_shortcuts_help()
+        self.assertTrue(help_dlg.isVisible())
+        self.assertIn("Ctrl+F", help_dlg.text)
+        help_dlg.close()
+
+
+
+    def test_recent_databases_menu_persists_and_clears(self):
+        ini = self.tmp / "recent-settings.ini"
+        env = {"SUITEQT_PERSIST_UI": "1", "SUITEQT_SETTINGS_PATH": str(ini)}
+        with patch.dict(os.environ, env, clear=False):
+            w = InventoryMainWindow(
+                databases_dir=self.dbdir, offline=True,
+                workflow_state_path=self.tmp / "workflow-session.json",
+                cloud_config_path=self.tmp / "cloud-sync.json")
+            w.show()
+            QTest.qWait(15)
+            ok, label = w.create_database("Dairy")
+            self.assertTrue(ok, label)
+            self.assertEqual(w.label, "Dairy")
+            w._switch_db("Default")
+            recent = w._recent_databases()
+            self.assertEqual(recent[:2], ["Default", "Dairy"])
+            texts = [a.text() for a in w.recent_menu.actions()]
+            self.assertIn("Default", texts)
+            self.assertIn("Dairy", texts)
+            # triggering the recent action switches back to that database
+            act = next(a for a in w.recent_menu.actions() if a.text() == "Dairy")
+            act.trigger()
+            self.assertEqual(w.label, "Dairy")
+            self.assertEqual(w._recent_databases()[0], "Dairy")
+            w._clear_recent_databases()
+            self.assertEqual(w._recent_databases(), [])
+            w.prepare_close()
+            w.close()
+            QApplication.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
