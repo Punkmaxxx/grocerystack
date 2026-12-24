@@ -135,14 +135,22 @@ class SpoilageEnhancementTests(unittest.TestCase):
             before = w.table.columnWidth(idx)
             w.table.setColumnWidth(idx, before + 30)
             self.assertEqual(w.table.columnWidth(idx), before + 30)
-        # sticky first column overlay aligns with Status column
+        # sticky first column overlay is hidden at scroll offset 0 (seam-free)
         frozen = w.table._suite_frozen
+        self.assertFalse(frozen.frozen.isVisible())
+        w.table.horizontalScrollBar().setValue(60)
+        QTest.qWait(10)
         self.assertTrue(frozen.frozen.isVisible())
         self.assertEqual(frozen.frozen.geometry().width(), w.table.columnWidth(0))
         w.column_controller.action_for("status").setChecked(False)
         self.assertFalse(frozen.frozen.isVisible())
         w.column_controller.action_for("status").setChecked(True)
+        w.table.horizontalScrollBar().setValue(60)
+        QTest.qWait(10)
         self.assertTrue(frozen.frozen.isVisible())
+        w.table.horizontalScrollBar().setValue(0)
+        QTest.qWait(10)
+        self.assertFalse(frozen.frozen.isVisible())
         # copy helpers wired
         w.table.selectRow(0)
         self.assertIn(self.upcs[0], copy_selection(w.table))
@@ -360,6 +368,97 @@ class SpoilageEnhancementTests(unittest.TestCase):
         self.assertTrue(help_dlg.isVisible())
         self.assertIn("Ctrl+F", help_dlg.text)
         help_dlg.close()
+
+
+
+    def test_context_menu_delete_throwaway_and_email_confirmation(self):
+        from PySide6.QtWidgets import QMenu
+        import suiteqt.tableview as tableview_mod
+        w = self.win
+        self._seed()
+        w.resize(1120, 760)
+        QTest.qWait(20)
+        self.assertTrue(w.table_model.rowCount() >= 2)
+        # right-click row 1 selects it and exposes Details/Edit/Thrown away/Delete
+        captured = {}
+        calls = []
+        w._edit_selected = lambda event=None: calls.append("edit")
+        w._throw_away_selected = lambda: calls.append("throw")
+        w._delete_selected = lambda: calls.append("delete")
+        w._show_details_selected = lambda: calls.append("details")
+
+        class FakeAction:
+            def __init__(self, text):
+                self._text = text
+                self._enabled = True
+
+            def text(self):
+                return self._text
+
+            def setEnabled(self, value):
+                self._enabled = bool(value)
+
+            def isEnabled(self):
+                return self._enabled
+
+        class FakeMenu:
+            def __init__(self, parent=None):
+                self.actions_list = []
+                self.return_text = None
+
+            def addAction(self, text):
+                act = FakeAction(text)
+                self.actions_list.append(act)
+                return act
+
+            def addSeparator(self):
+                pass
+
+            def exec(self, *args):
+                captured["texts"] = [a.text() for a in self.actions_list]
+                captured["enabled"] = {a.text(): a.isEnabled()
+                                       for a in self.actions_list}
+                for act in self.actions_list:
+                    if act.text() == captured.get("pick", "Delete entry…"):
+                        return act
+                return None
+
+        idx = w.table_model.index(1, COL_INDEX["upc"])
+        pos = w.table.visualRect(idx).center()
+        with patch.object(tableview_mod, "QMenu", FakeMenu):
+            w.table._suite_context_handler(pos)
+        self.assertEqual(w.table.currentIndex().row(), 1)
+        self.assertIn("Thrown away…", captured["texts"])
+        self.assertIn("Delete entry…", captured["texts"])
+        self.assertTrue(captured["enabled"]["Delete entry…"])
+        self.assertIn("delete", calls)
+        # Thrown away action also invokes the selected-row action
+        calls.clear()
+        captured["pick"] = "Thrown away…"
+        with patch.object(tableview_mod, "QMenu", FakeMenu):
+            w.table._suite_context_handler(pos)
+        self.assertEqual(calls, ["throw"])
+        # Send email requires confirmation (recipients shown; cancel sends nothing)
+        captured_confirm = []
+        started = []
+
+        class FakeMailCfg:
+            to_addrs = ["ops@example.invalid"]
+            def problems(self):
+                return []
+
+        w._load_mail_config = lambda: FakeMailCfg()
+        w._start_email_worker = lambda trigger="manual": started.append(trigger)
+        w.confirm_send_email = lambda summary: (
+            captured_confirm.append(summary), False)[1]
+        w._clear_log()
+        w._send_email_now()
+        self.assertFalse(started)
+        self.assertIn("ops@example.invalid", captured_confirm[0])
+        self.assertIn("cancelled", w.log_edit.toPlainText().lower())
+        w.confirm_send_email = lambda summary: True
+        w._send_email_now()
+        self.assertEqual(started, ["manual"])
 
 
 if __name__ == "__main__":

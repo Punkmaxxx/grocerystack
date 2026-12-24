@@ -472,7 +472,9 @@ class SpoilageMainWindow(QMainWindow):
         self.table._suite_columns = self.column_controller
         self.columns_btn.setMenu(
             self.column_controller.build_menu(self.columns_btn))
-        install_table_copy(self.table, cell_label="UPC")
+        install_table_copy(self.table, cell_label="UPC",
+                           extra_actions=self._context_menu_actions,
+                           select_on_context_menu=True)
         enable_frozen_first_column(self.table, sticky_key="status")
         tl.addWidget(self.table)
         outer.addWidget(table_card, 1)
@@ -665,6 +667,29 @@ class SpoilageMainWindow(QMainWindow):
         if getattr(self, "_window_state", None) is not None:
             self._window_state.set_value("quick_filters", "")
         self.refresh_list()
+
+    def _context_menu_actions(self):
+        has_group = self.current_group is not None
+        return [
+            ("Details…", self._show_details_selected,
+             bool(has_group and self.details_btn.isEnabled())),
+            ("Edit entry…", self._edit_selected,
+             bool(has_group and self.edit_btn.isEnabled())),
+            ("Thrown away…", self._throw_away_selected,
+             bool(has_group and self.throw_btn.isEnabled())),
+            ("Delete entry…", self._delete_selected,
+             bool(has_group and self.delete_btn.isEnabled())),
+        ]
+
+    def confirm_send_email(self, recipients_summary: str) -> bool:
+        answer = QMessageBox.question(
+            self, "Send spoilage report email",
+            "Send the coming-week spoilage report email now?\n\n"
+            f"{recipients_summary}\n\nThis sends immediately.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _show_shortcuts_help(self):
         dlg = TextReportDialog(self, "Keyboard shortcuts",
@@ -1753,6 +1778,25 @@ class SpoilageMainWindow(QMainWindow):
 
     def _send_email_now(self) -> None:
         if not self._workflow_perm("canSendReportEmail", True):
+            return
+        if self._email_busy:
+            self._log("Email is already being sent…")
+            return
+        try:
+            cfg = self._load_mail_config()
+        except Exception as exc:  # noqa: BLE001 - shown/logged in GUI
+            self._log(f"Email failed (manual): {exc}")
+            return
+        problems = cfg.problems()
+        if problems:
+            self._log("Email not configured: " + "; ".join(problems)
+                      + f" — edit Email recipients or create {self.mail_config_path}")
+            return
+        recipients = ", ".join(getattr(cfg, "to_addrs", []) or []) or (
+            "cloud recipient list when connected")
+        summary = f"Recipients: {recipients}\nReport source: {self.store.path}"
+        if not self.confirm_send_email(summary):
+            self._log("Manual email send cancelled.")
             return
         self._start_email_worker(trigger="manual")
 

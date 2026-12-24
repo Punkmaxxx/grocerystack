@@ -47,7 +47,8 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   Price batches and Category changes are direct toolbar buttons.
 - **Table UX**: per-cell status pills (`OK` / `LOW` / `OUT`, audit `New` /
   `Missing`, `Not found`, `Discontinued`); **Columns ▾** menu (show/hide, drag
-  reorder, reset, persisted with `QSettings`); sticky/frozen UPC column;
+  reorder, reset, persisted with `QSettings`); sticky/frozen UPC column
+  (overlay activates only after horizontal scrolling, avoiding seams/selection splits);
   Ctrl+C + context-menu copy (Copy UPC, row as TSV, selection as TSV);
   non-blocking toasts for saves/errors/syncs; responsive toolbar rows; all
   headings use consistent Interactive resizing (no Stretch column or

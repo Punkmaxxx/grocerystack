@@ -775,6 +775,7 @@ class MainWindowTests(TempDirCase):
                         "sent_to": "ops@example.com"}
 
             win._email_send = fake_send
+            win.confirm_send_email = lambda summary: True
             win._send_email_now()
             for worker in list(win._workers):
                 worker.wait(3000)
@@ -788,6 +789,7 @@ class MainWindowTests(TempDirCase):
 
             # — failing sender path logs the error and clears the busy flag
             win._email_send = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SMTP down"))
+            win.confirm_send_email = lambda summary: True
             win._send_email_now()
             for worker in list(win._workers):
                 worker.wait(3000)

@@ -392,7 +392,10 @@ class _FrozenFirstColumn(QObject):
         self.frozen.setHorizontalScrollMode(view.horizontalScrollMode())
         self.frozen.setVerticalScrollMode(view.verticalScrollMode())
         self.frozen.setShowGrid(False)
-        self.frozen.setStyleSheet("QTableView#frozenFirstColumn { border: 0; }")
+        self.frozen.setFrameShape(QFrame.Shape.NoFrame)
+        self.frozen.setContentsMargins(0, 0, 0, 0)
+        self.frozen.setStyleSheet(
+            "QTableView#frozenFirstColumn { border: 0; padding: 0; margin: 0; }")
         self.frozen.verticalHeader().hide()
         self.frozen.horizontalHeader().setStretchLastSection(False)
         self.frozen.horizontalHeader().setSectionsMovable(False)
@@ -410,6 +413,10 @@ class _FrozenFirstColumn(QObject):
         # sync scroll, rows, width and forwarded signals
         view.verticalScrollBar().valueChanged.connect(self._sync_vscroll_to_frozen)
         self.frozen.verticalScrollBar().valueChanged.connect(self._sync_vscroll_to_main)
+        view.horizontalScrollBar().valueChanged.connect(
+            lambda _value: self.refresh())
+        view.horizontalScrollBar().rangeChanged.connect(
+            lambda _min, _max: self.refresh())
         view.horizontalHeader().sectionResized.connect(self._on_header_resized)
         view.verticalHeader().sectionResized.connect(self._on_row_resized)
         view.model().modelReset.connect(self._on_model_reset)
@@ -445,11 +452,29 @@ class _FrozenFirstColumn(QObject):
             return controller.index_to_key.get(self._logical)
         return None
 
+    def _sticky_needed(self) -> bool:
+        """Only overlay the sticky column once the table scrolls horizontally.
+
+        At scroll offset 0 the real first column is already fully visible in
+        the main table; painting a second view over it creates the header/row
+        seam and split selection highlight users saw.  The overlay activates
+        only when the sticky column would scroll out of view.
+        """
+        try:
+            if self.view.isColumnHidden(self._logical):
+                return False
+            hbar = self.view.horizontalScrollBar()
+            return hbar.value() > 0
+        except RuntimeError:
+            return False
+
     def refresh(self) -> None:
         try:
             hidden = self.view.isColumnHidden(self._logical)
-            self.frozen.setVisible(not hidden and self.view.isVisible())
-            if hidden:
+            visible = (not hidden and self.view.isVisible()
+                       and self._sticky_needed())
+            self.frozen.setVisible(visible)
+            if not visible:
                 return
             self._configure_columns()
             self._sync_widths_and_geometry()
@@ -461,7 +486,7 @@ class _FrozenFirstColumn(QObject):
         header = self.view.horizontalHeader()
         width = max(30, self.view.columnWidth(self._logical))
         self.frozen.horizontalHeader().setFixedHeight(header.height())
-        self.frozen.setColumnWidth(self._logical, max(20, width - 0))
+        self.frozen.setColumnWidth(self._logical, max(20, width))
         vp = self.view.viewport().geometry()
         hdr = header.geometry()
         x = vp.x()
@@ -661,8 +686,16 @@ class _CopyFilter(QObject):
 
 
 def install_table_copy(view: QTableView, cell_label: str = "cell",
-                       include_headers: bool = False) -> _CopyFilter:
-    """Attach Ctrl+C, Copy shortcut and a right-click copy menu to *view*."""
+                       include_headers: bool = False,
+                       extra_actions=None,
+                       select_on_context_menu: bool = False) -> _CopyFilter:
+    """Attach Ctrl+C, Copy shortcut and a right-click copy menu to *view*.
+
+    ``extra_actions`` may be a list/callable returning ``(label, callback)``
+    or ``(label, callback, enabled)`` tuples appended after the copy actions.
+    ``select_on_context_menu`` selects the row under the cursor before the
+    menu opens so row actions target what the user right-clicked.
+    """
     filt = _CopyFilter(view, label=cell_label)
     view.installEventFilter(filt)
     view._suite_copy_filter = filt
@@ -675,6 +708,11 @@ def install_table_copy(view: QTableView, cell_label: str = "cell",
 
     def _on_context_menu(pos: QPoint) -> None:
         index = view.indexAt(pos)
+        sel = view.selectionModel()
+        if (select_on_context_menu and index.isValid() and sel is not None):
+            selected_rows = {idx.row() for idx in sel.selectedRows()}
+            if index.row() not in selected_rows:
+                view.selectRow(index.row())
         menu = QMenu(view)
         copy_cell_act = menu.addAction(f"Copy {cell_label}")
         copy_cell_act.setEnabled(index.isValid())
@@ -683,6 +721,20 @@ def install_table_copy(view: QTableView, cell_label: str = "cell",
         copy_sel_act = menu.addAction("Copy selection as TSV")
         sel = view.selectionModel()
         copy_sel_act.setEnabled(bool(sel and sel.selectedIndexes()))
+        extra_items = []
+        resolved_extra = (extra_actions() if callable(extra_actions)
+                          else extra_actions) or []
+        if resolved_extra:
+            menu.addSeparator()
+            for item in resolved_extra:
+                if len(item) >= 3:
+                    label_text, callback, enabled = item[0], item[1], bool(item[2])
+                else:
+                    label_text, callback = item[0], item[1]
+                    enabled = bool(sel and sel.selectedRows())
+                action = menu.addAction(str(label_text))
+                action.setEnabled(enabled)
+                extra_items.append((action, callback))
         chosen = menu.exec(view.viewport().mapToGlobal(pos))
         if chosen is copy_cell_act and index.isValid():
             copy_cell(view, index)
@@ -690,6 +742,11 @@ def install_table_copy(view: QTableView, cell_label: str = "cell",
             copy_row(view, index.row())
         elif chosen is copy_sel_act:
             copy_selection(view)
+        else:
+            for action, callback in extra_items:
+                if chosen is action:
+                    callback()
+                    break
 
     view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     view.customContextMenuRequested.connect(_on_context_menu)
