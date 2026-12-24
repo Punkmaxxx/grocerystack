@@ -551,11 +551,13 @@ class TestAllDatabasesView(WaveCase):
         self.assertFalse(w.scan_entry.isEnabled())
         self.assertFalse(w.add_btn.isEnabled())
         self.assertFalse(w.table_cat_combo.isEnabled())
-        self.assertFalse(w.discontinued_check.isEnabled())
+        self.assertFalse(hasattr(w, "discontinued_check"))
+        self.assertFalse(hasattr(w, "plus1_btn"))
+        self.assertFalse(hasattr(w, "minus1_btn"))
         # selecting row in all-view does not re-enable mutating controls
         w.select_row(f"default::{UPC_A}")
         self.assertFalse(w.table_cat_combo.isEnabled())
-        self.assertFalse(w.discontinued_check.isEnabled())
+        self.assertFalse(hasattr(w, "discontinued_check"))
         self.assertFalse(w.details_btn.isEnabled())
         self.assertEqual(w.selected_codes(), [f"default::{UPC_A}"])
         # exit back to current database

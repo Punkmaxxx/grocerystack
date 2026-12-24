@@ -949,7 +949,9 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertEqual(w.selected_codes(), [UPC_A])
         self.assertTrue(all(b.isEnabled() for b in w.action_buttons))
         self.assertTrue(w.table_cat_combo.isEnabled())
-        self.assertTrue(w.discontinued_check.isEnabled())
+        self.assertFalse(hasattr(w, "discontinued_check"))
+        self.assertFalse(hasattr(w, "plus1_btn"))
+        self.assertFalse(hasattr(w, "minus1_btn"))
         self.assertEqual(w.table_cat_combo.currentText(), "Beverages")
         self.assertEqual(w._adjust_qty(1), 3)
         self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 3)
@@ -1585,8 +1587,9 @@ class TestUndoExportDataQualityStubs(QtInventoryCase):
         self.assertFalse(hasattr(w, "stub_workflow"))
         self.assertFalse(hasattr(w, "stub_sync_data"))
         self.assertTrue(w.workflow_btn.isEnabled())
-        self.assertFalse("not wired" in (w.workflow_action.toolTip() or ""))
-        self.assertFalse("not wired" in (w.sync_action.toolTip() or ""))
+        self.assertFalse(hasattr(w, "tools_btn"))
+        self.assertEqual(w.price_batches_btn.text(), "Price batches…")
+        self.assertEqual(w.category_changes_btn.text(), "Category changes…")
         self.assertEqual(len(STUB_TOOLS), 4)
 
     def test_parity_roundtrip_reopen_upstream_inventorydb(self):
@@ -1730,11 +1733,11 @@ class TestWorkflowIntegration(QtInventoryCase):
         w.select_row(UPC_A)
         self.assertTrue(w.details_btn.isEnabled())
         self.assertFalse(w.relookup_btn.isEnabled())
-        self.assertTrue(w.plus1_btn.isEnabled())
-        self.assertTrue(w.minus1_btn.isEnabled())
         self.assertFalse(w.delete_btn.isEnabled())
         self.assertTrue(w.table_cat_combo.isEnabled())
-        self.assertTrue(w.discontinued_check.isEnabled())
+        self.assertFalse(hasattr(w, "discontinued_check"))
+        self.assertFalse(hasattr(w, "plus1_btn"))
+        self.assertFalse(hasattr(w, "minus1_btn"))
 
         # readonly: read access, only audit catalog / export remain
         rita = wf_identity("readonly", "rita", "Rita Readonly")
@@ -1761,7 +1764,7 @@ class TestWorkflowIntegration(QtInventoryCase):
         for btn in w2.action_buttons + [w2.details_btn]:
             self.assertFalse(btn.isEnabled(), btn.text())
         self.assertFalse(w2.table_cat_combo.isEnabled())
-        self.assertFalse(w2.discontinued_check.isEnabled())
+        self.assertFalse(hasattr(w2, "discontinued_check"))
 
         # manager: metadata / delete / relookup yes, admin-only no
         mona = wf_identity("manager", "mona", "Mona Manager")

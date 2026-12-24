@@ -47,7 +47,6 @@ from PySide6.QtCore import Qt, QTimer, QUrl, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -351,8 +350,8 @@ class InventoryMainWindow(QMainWindow):
         root.setObjectName("root")
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(20, 16, 20, 14)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 12, 16, 10)
+        layout.setSpacing(6)
 
         # ── Header: title + actions, with a separate status strip below so
         # long workflow/stats/cloud labels never get squeezed off the edge ──
@@ -459,26 +458,20 @@ class InventoryMainWindow(QMainWindow):
             "Move to:", self._move_selected_database,
             tooltip="Move selected products to another aisle database")
         row2_tools.addWidget(self.move_to_btn)
-        self.tools_btn = button("Tools ▾")
-        tools_menu = QMenu(self.tools_btn)
-        self.tool_actions: dict[str, QAction] = {}
-        tools_menu.addAction(self.undo_btn.text(), self._show_undo_history)
-        tools_menu.addAction(self.dq_btn.text(), self._show_data_quality)
-        tools_menu.addSeparator()
-        self.workflow_action = tools_menu.addAction(
-            "Workflow…", self._open_workflow_ui)
-        self.sync_action = tools_menu.addAction(
-            "Sync Data…", self._open_sync_data_ui)
-        self.live_action = tools_menu.addAction("Live Mode", self._toggle_live_mode)
-        tools_menu.addSeparator()
-        for key, title in STUB_TOOLS:
-            act = tools_menu.addAction(
-                title, lambda k=key: self._tool_handler(k)())
-            act.setToolTip(self._tool_tooltip(key))
-            self.tool_actions[key] = act
-        self.stub_actions = self.tool_actions
-        self.tools_btn.setMenu(tools_menu)
-        row2_tools.addWidget(self.tools_btn)
+        self.add_cat_btn = button("＋ Add category", self._add_category_ui)
+        row2_tools.addWidget(self.add_cat_btn)
+        self.manage_cat_btn = button(
+            "Manage categories…", self._manage_categories_ui,
+            tooltip="Rename or delete categories across local databases")
+        row2_tools.addWidget(self.manage_cat_btn)
+        self.price_batches_btn = button(
+            "Price batches…", lambda: self._open_price_batches_ui(),
+            tooltip="Draft, approve, schedule and rollback price batches")
+        row2_tools.addWidget(self.price_batches_btn)
+        self.category_changes_btn = button(
+            "Category changes…", lambda: self._open_category_changes_ui(),
+            tooltip="Submit and approve category rename/delete requests")
+        row2_tools.addWidget(self.category_changes_btn)
         row2_tools.addStretch(1)
         layout.addLayout(row2_tools)
 
@@ -496,53 +489,32 @@ class InventoryMainWindow(QMainWindow):
         scan_row.addWidget(self.scan_entry)
         self.add_btn = button("Add", self._manual_add, "primary")
         scan_row.addWidget(self.add_btn)
-        scan_row.addWidget(label("(Scanner bursts detected anywhere in the window)", "muted"))
+        scan_row.addWidget(label("HID scanner works anywhere in the window", "muted"))
         scan_row.addStretch(1)
         layout.addLayout(scan_row)
 
-        # ── Search row ──
+        # ── Search / category / selected-row actions row ──
         search_row = QHBoxLayout()
         search_row.addWidget(label("Search:", "muted"))
         self.search_entry = QLineEdit()
         self.search_entry.setPlaceholderText("UPC, product, brand, category")
-        self.search_entry.setMinimumWidth(280)
+        self.search_entry.setMinimumWidth(180)
         self.search_entry.textChanged.connect(lambda _t: self.refresh_list())
-        search_row.addWidget(self.search_entry)
-        search_row.addWidget(label("(UPC, product, brand, category)", "muted"))
-        search_row.addStretch(1)
-        self.add_cat_btn = button("＋ Add category", self._add_category_ui)
-        search_row.addWidget(self.add_cat_btn)
-        self.manage_cat_btn = button(
-            "Manage categories…", self._manage_categories_ui,
-            tooltip="Rename or delete categories across local databases")
-        search_row.addWidget(self.manage_cat_btn)
-        layout.addLayout(search_row)
-
-        # ── Quick edit / selected-row actions ──
-        sel_row = QHBoxLayout()
-        sel_row.addWidget(label("Category for selected product:", "muted"))
+        search_row.addWidget(self.search_entry, 1)
+        search_row.addSpacing(8)
+        search_row.addWidget(label("Category:", "muted"))
         self.table_cat_combo = QComboBox()
-        self.table_cat_combo.setMinimumWidth(170)
+        self.table_cat_combo.setMinimumWidth(160)
         self.table_cat_combo.setEnabled(False)
         self.table_cat_combo.activated.connect(
             lambda _i: self._apply_category_from_selection())
-        sel_row.addWidget(self.table_cat_combo)
-        self.discontinued_check = QCheckBox("Discontinued / no longer available")
-        self.discontinued_check.setEnabled(False)
-        self.discontinued_check.toggled.connect(self._toggle_discontinued_selected)
-        sel_row.addWidget(self.discontinued_check)
-        sel_row.addStretch(1)
+        search_row.addWidget(self.table_cat_combo)
         self.relookup_btn = button("↻ Re-lookup", self._refresh_selected)
-        self.plus1_btn = button("+1 Qty", lambda: self._adjust_qty(1))
-        self.minus1_btn = button("−1 Qty", lambda: self._adjust_qty(-1))
+        search_row.addWidget(self.relookup_btn)
         self.delete_btn = button("⌫ Delete", self._delete_selected, "danger")
-        self.action_buttons = [
-            self.relookup_btn, self.plus1_btn,
-            self.minus1_btn, self.delete_btn,
-        ]
-        for btn in (self.relookup_btn, self.plus1_btn, self.minus1_btn, self.delete_btn):
-            sel_row.addWidget(btn)
-        layout.addLayout(sel_row)
+        search_row.addWidget(self.delete_btn)
+        self.action_buttons = [self.relookup_btn, self.delete_btn]
+        layout.addLayout(search_row)
 
         # ── Product table ──
         self.columns = table_columns()
@@ -562,7 +534,7 @@ class InventoryMainWindow(QMainWindow):
         layout.addWidget(table_card(self.table), 1)
 
         # ── Activity log ──
-        self.activity_log = ActivityLog("Activity Log", height=110)
+        self.activity_log = ActivityLog("Activity Log", height=96)
         layout.addWidget(self.activity_log)
 
         # ── Menu bar ──
@@ -584,20 +556,16 @@ class InventoryMainWindow(QMainWindow):
         audit_menu.addAction("Anomalies", self.show_audit_anomalies)
         audit_menu.addAction("Reset audit marks", self._reset_audit_marks)
 
-        tools_bar = menu_bar.addMenu("Tools")
-        tools_bar.addAction("Undo changes…", self._show_undo_history)
-        tools_bar.addAction("Data quality…", self._show_data_quality)
-        tools_bar.addSeparator()
-        tools_bar.addAction("Workflow…", self._open_workflow_ui)
-        tools_bar.addAction("Sync Data…", self._open_sync_data_ui)
-        tools_bar.addAction("Live Mode", self._toggle_live_mode)
-        tools_bar.addSeparator()
+        # Every tool has a direct button; no redundant Tools dropdown/menu.
+        # Keep QAction aliases for programmatic callers/tests.
         self.menu_tool_actions: dict[str, QAction] = {}
         for key, title in STUB_TOOLS:
-            act = tools_bar.addAction(
-                title, lambda k=key: self._tool_handler(k)())
+            act = QAction(title, self)
+            act.triggered.connect(lambda checked=False, k=key: self._tool_handler(k)())
             act.setToolTip(self._tool_tooltip(key))
             self.menu_tool_actions[key] = act
+        self.tool_actions = self.menu_tool_actions
+        self.stub_actions = self.menu_tool_actions
 
         self._refresh_category_choices()
         self._style_live_button()
@@ -1077,6 +1045,10 @@ class InventoryMainWindow(QMainWindow):
             self.move_to_btn.setEnabled(
                 write_ok and self._workflow_perm("canEditProductMetadata", True)
                 and not all_view)
+        if hasattr(self, "price_batches_btn"):
+            self.price_batches_btn.setEnabled(not live and not all_view)
+        if hasattr(self, "category_changes_btn"):
+            self.category_changes_btn.setEnabled(not live and not all_view)
         self._update_action_buttons()
         if ident:
             user = ident.get("user") or {}
@@ -1426,14 +1398,14 @@ class InventoryMainWindow(QMainWindow):
                          "audit_btn", "inventory_audit_btn", "anomalies_btn",
                          "undo_btn", "dq_btn", "copos_populate_btn",
                          "move_to_btn", "add_cat_btn", "manage_cat_btn",
+                         "price_batches_btn", "category_changes_btn",
                          "manual_add_btn", "details_btn"):
                 widget = getattr(self, name, None)
                 if widget is not None:
                     widget.setEnabled(False)
             for btn in getattr(self, "action_buttons", []):
                 btn.setEnabled(False)
-            for name in ("scan_entry", "add_btn", "table_cat_combo",
-                         "discontinued_check"):
+            for name in ("scan_entry", "add_btn", "table_cat_combo"):
                 widget = getattr(self, name, None)
                 if widget is not None:
                     widget.setEnabled(False)
@@ -2446,8 +2418,7 @@ class InventoryMainWindow(QMainWindow):
         if hasattr(self, "details_btn"):
             self.details_btn.setEnabled(bool(codes) and write_ok)
         action_perms = (
-            ("canRelookup", True), ("canWriteInventory", True),
-            ("canWriteInventory", True), ("canDeleteInventory", True),
+            ("canRelookup", True), ("canDeleteInventory", True),
         )
         for idx, btn in enumerate(getattr(self, "action_buttons", [])):
             key, default = (action_perms[idx] if idx < len(action_perms)
@@ -2456,8 +2427,6 @@ class InventoryMainWindow(QMainWindow):
                            and self._workflow_perm(key, default))
         if hasattr(self, "table_cat_combo"):
             self.table_cat_combo.setEnabled(bool(codes) and write_ok)
-            if hasattr(self, "discontinued_check"):
-                self.discontinued_check.setEnabled(bool(codes) and write_ok)
         if hasattr(self, "move_to_btn"):
             self.move_to_btn.setEnabled(
                 bool(codes) and write_ok
@@ -2469,19 +2438,12 @@ class InventoryMainWindow(QMainWindow):
             self.table_cat_combo.setCurrentIndex(0)
             self.table_cat_combo.setEnabled(False)
             self.table_cat_combo.blockSignals(False)
-            self.discontinued_check.blockSignals(True)
-            self.discontinued_check.setChecked(False)
-            self.discontinued_check.setEnabled(False)
-            self.discontinued_check.blockSignals(False)
             return
         codes = self.selected_codes()
         if not codes:
             self.table_cat_combo.blockSignals(True)
             self.table_cat_combo.setCurrentIndex(0)
             self.table_cat_combo.blockSignals(False)
-            self.discontinued_check.blockSignals(True)
-            self.discontinued_check.setChecked(False)
-            self.discontinued_check.blockSignals(False)
             return
         rows = [self.db.get(c) for c in codes]
         rows = [r for r in rows if r]
@@ -2491,10 +2453,6 @@ class InventoryMainWindow(QMainWindow):
             idx = self.table_cat_combo.findText(cat)
             self.table_cat_combo.setCurrentIndex(idx if idx >= 0 else 0)
             self.table_cat_combo.blockSignals(False)
-        self.discontinued_check.blockSignals(True)
-        self.discontinued_check.setChecked(
-            bool(rows) and all(idb.coerce_flag_safe(r.get("discontinued")) for r in rows))
-        self.discontinued_check.blockSignals(False)
 
     def _on_header_clicked(self, section: int) -> None:
         if 0 <= section < len(self.columns):
@@ -3051,14 +3009,6 @@ class InventoryMainWindow(QMainWindow):
         if codes:
             self.refresh_list(prefer_code=codes[0], keep_codes=codes)
         return updated
-
-    def _toggle_discontinued_selected(self, checked: bool) -> None:
-        if self._guard_all_databases("edit products"):
-            return
-        codes = self.selected_codes()
-        if not codes:
-            return
-        self.set_discontinued(codes, 1 if checked else 0)
 
     # ------------------------------------------------------------------
     # Move to: bulk move selected products to another aisle database
