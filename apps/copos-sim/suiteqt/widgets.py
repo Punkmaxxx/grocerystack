@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from suiteqt.theme import BADGE_COLORS, MONO_FONT_FAMILY, PAL
+from suiteqt import theme
+from suiteqt.theme import BADGE_COLORS, PAL
 
-MONO_FONT = QFont(MONO_FONT_FAMILY, 10)
+MONO_FONT = theme.mono_font()
 
 
 # ── tiny factories ────────────────────────────────────────────────────
@@ -56,7 +57,7 @@ def box_label(text: str = "", obj: str = "prefillNote") -> QLabel:
     """Monospace plain-text block on the light inset background."""
     lab = QLabel(text)
     lab.setObjectName(obj)
-    lab.setFont(MONO_FONT)
+    lab.setFont(theme.mono_font())
     lab.setWordWrap(True)
     lab.setTextFormat(Qt.TextFormat.PlainText)
     return lab
@@ -64,7 +65,7 @@ def box_label(text: str = "", obj: str = "prefillNote") -> QLabel:
 
 def mono_label(text: str = "", obj: str = "mono", wrap: bool = False) -> QLabel:
     lab = label(text, obj, wrap=wrap)
-    lab.setFont(MONO_FONT)
+    lab.setFont(theme.mono_font())
     return lab
 
 
@@ -164,7 +165,7 @@ class StatusPillDelegate(QAbstractItemDelegate):
         painter.setBrush(QColor(bg))
         painter.drawRoundedRect(pill, 9, 9)
         painter.setPen(QColor(fg))
-        painter.setFont(QFont("DejaVu Sans", 8, QFont.Weight.Bold))
+        painter.setFont(theme.ui_font(0.85, bold=True))
         painter.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), status)
         painter.restore()
 

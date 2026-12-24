@@ -191,8 +191,10 @@ def set_sort_indicator(view: QTableView, columns: list[Column], key: str, descen
     view.horizontalHeader().setSortIndicator(idx, order)
 
 
-def qfont_strikeout(size: int = 10) -> QFont:
-    font = QFont("DejaVu Sans", size)
+def qfont_strikeout(size: float | None = None) -> QFont:
+    from suiteqt import theme
+
+    font = theme.ui_font() if size is None else theme.ui_font(float(size) / 10.0)
     font.setStrikeOut(True)
     return font
 

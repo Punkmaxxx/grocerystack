@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from suiteqt.dialogs import BaseDialog, button_row, form_grid, add_form_row
-from suiteqt.theme import PAL
+from suiteqt.theme import PAL, font_css
 from suiteqt.widgets import button, hline, label
 from suiteqt.workers import start_worker
 
@@ -94,12 +94,12 @@ class SyncDataDialog(BaseDialog):
         self.mode_descriptions: dict[str, QLabel] = {}
         for value, title, desc in self.MODES:
             rb = QRadioButton(title)
-            rb.setStyleSheet("font-weight: 700; font-size: 13px;")
+            rb.setStyleSheet(f"font-weight: 700; {font_css(1.0)}")
             rb.setChecked(value == "merge")
             modes_layout.addWidget(rb)
             desc_label = QLabel(desc)
             desc_label.setWordWrap(True)
-            desc_label.setStyleSheet(f"color: {PAL['secondary']}; font-size: 11px;")
+            desc_label.setStyleSheet(f"color: {PAL['secondary']}; {font_css(0.85)}")
             desc_label.setContentsMargins(24, 0, 0, 0)
             modes_layout.addWidget(desc_label)
             self.mode_buttons[value] = rb

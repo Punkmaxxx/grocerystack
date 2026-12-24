@@ -70,7 +70,7 @@ from suiteqt.models import (  # noqa: E402
     set_sort_indicator,
 )
 from suiteqt.scan import ScannerBurstFilter  # noqa: E402
-from suiteqt.theme import PAL, apply_theme  # noqa: E402
+from suiteqt.theme import PAL, apply_theme, font_css  # noqa: E402
 from suiteqt.widgets import (  # noqa: E402
     ActivityLog,
     button,
@@ -354,7 +354,8 @@ class InventoryMainWindow(QMainWindow):
         layout.setContentsMargins(20, 16, 20, 14)
         layout.setSpacing(8)
 
-        # ── Header ──
+        # ── Header: title + actions, with a separate status strip below so
+        # long workflow/stats/cloud labels never get squeezed off the edge ──
         header = QHBoxLayout()
         header.addWidget(label("Barcode Inventory", "title"))
         self.header_db_label = label(self.label, "subtitle")
@@ -362,34 +363,38 @@ class InventoryMainWindow(QMainWindow):
         header.addStretch(1)
         self.audit_status_label = label("", "muted")
         header.addWidget(self.audit_status_label)
-        self.workflow_badge = label("", "muted")
-        self.workflow_badge.setStyleSheet(
-            f"color: {PAL['tertiary']}; font-size: 11px;")
-        header.addWidget(self.workflow_badge)
         self.workflow_btn = button(
             "Workflow…", self._open_workflow_ui,
             tooltip="Sign in, inbox, tasks, users and access log")
         header.addWidget(self.workflow_btn)
+        layout.addLayout(header)
+
+        status_row = QHBoxLayout()
+        self.workflow_badge = label("", "muted")
+        self.workflow_badge.setStyleSheet(
+            f"color: {PAL['tertiary']}; {font_css(0.85)}")
+        status_row.addWidget(self.workflow_badge)
         self.stats_label = label("0 products", "muted")
         self.stats_label.setStyleSheet(
             f"background: {PAL['sidebar']}; color: {PAL['secondary']}; "
-            "padding: 4px 10px; border-radius: 8px; font-size: 11px;")
-        header.addWidget(self.stats_label)
+            f"padding: 3px 9px; border-radius: 8px; {font_css(0.85)}")
+        status_row.addWidget(self.stats_label)
         self.queue_status_label = label("", "muted")
         self.queue_status_label.setStyleSheet(
-            f"color: {PAL['secondary']}; font-size: 11px;")
-        header.addWidget(self.queue_status_label)
+            f"color: {PAL['secondary']}; {font_css(0.85)}")
+        status_row.addWidget(self.queue_status_label)
+        status_row.addStretch(1)
         self.cloud_status_label = label("", "muted")
         self.cloud_status_label.setStyleSheet(
-            f"color: {PAL['secondary']}; font-size: 10px;")
-        header.addWidget(self.cloud_status_label)
-        layout.addLayout(header)
+            f"color: {PAL['secondary']}; {font_css(0.85)}")
+        status_row.addWidget(self.cloud_status_label)
+        layout.addLayout(status_row)
 
         # ── Row 1: database controls + export/details ──
         row1 = QHBoxLayout()
         row1.addWidget(label("Database:", "muted"))
         self.db_combo = QComboBox()
-        self.db_combo.setMinimumWidth(200)
+        self.db_combo.setMinimumWidth(170)
         self.db_combo.currentTextChanged.connect(self._on_db_combo_changed)
         row1.addWidget(self.db_combo)
         self.new_db_btn = button("+ New database…", self._new_database_ui,
@@ -436,18 +441,24 @@ class InventoryMainWindow(QMainWindow):
         row2.addWidget(self.inventory_audit_btn)
         self.anomalies_btn = button("Anomalies", self.show_audit_anomalies)
         row2.addWidget(self.anomalies_btn)
+        row2.addStretch(1)
+        row2.addWidget(label("Green = new · orange = unscanned", "muted"))
+        layout.addLayout(row2)
+
+        # Tool buttons live on their own row so every button gets its full label.
+        row2_tools = QHBoxLayout()
         self.undo_btn = button("Undo changes…", self._show_undo_history)
-        row2.addWidget(self.undo_btn)
+        row2_tools.addWidget(self.undo_btn)
         self.dq_btn = button("Data quality…", self._show_data_quality)
-        row2.addWidget(self.dq_btn)
+        row2_tools.addWidget(self.dq_btn)
         self.copos_populate_btn = button(
             "Populate from CoPOS…", self._open_copos_populate,
             tooltip="Preview CoPOS item fields for UPCs and apply selected changes")
-        row2.addWidget(self.copos_populate_btn)
+        row2_tools.addWidget(self.copos_populate_btn)
         self.move_to_btn = button(
             "Move to:", self._move_selected_database,
             tooltip="Move selected products to another aisle database")
-        row2.addWidget(self.move_to_btn)
+        row2_tools.addWidget(self.move_to_btn)
         self.tools_btn = button("Tools ▾")
         tools_menu = QMenu(self.tools_btn)
         self.tool_actions: dict[str, QAction] = {}
@@ -467,10 +478,9 @@ class InventoryMainWindow(QMainWindow):
             self.tool_actions[key] = act
         self.stub_actions = self.tool_actions
         self.tools_btn.setMenu(tools_menu)
-        row2.addWidget(self.tools_btn)
-        row2.addWidget(label("Green = new · orange = unscanned", "muted"))
-        row2.addStretch(1)
-        layout.addLayout(row2)
+        row2_tools.addWidget(self.tools_btn)
+        row2_tools.addStretch(1)
+        layout.addLayout(row2_tools)
 
         layout.addWidget(hline())
 
@@ -480,7 +490,8 @@ class InventoryMainWindow(QMainWindow):
         self.scan_entry = QLineEdit()
         self.scan_entry.setPlaceholderText("Scan or type UPC/EAN and press Enter")
         self.scan_entry.setMinimumWidth(300)
-        self.scan_entry.setStyleSheet("font-size: 14px; padding: 6px 8px;")
+        self.scan_entry.setStyleSheet(
+            f"{font_css(1.08)} padding: 4px 7px;")
         self.scan_entry.returnPressed.connect(self._manual_add)
         scan_row.addWidget(self.scan_entry)
         self.add_btn = button("Add", self._manual_add, "primary")
@@ -494,7 +505,7 @@ class InventoryMainWindow(QMainWindow):
         search_row.addWidget(label("Search:", "muted"))
         self.search_entry = QLineEdit()
         self.search_entry.setPlaceholderText("UPC, product, brand, category")
-        self.search_entry.setMinimumWidth(320)
+        self.search_entry.setMinimumWidth(280)
         self.search_entry.textChanged.connect(lambda _t: self.refresh_list())
         search_row.addWidget(self.search_entry)
         search_row.addWidget(label("(UPC, product, brand, category)", "muted"))
@@ -511,7 +522,7 @@ class InventoryMainWindow(QMainWindow):
         sel_row = QHBoxLayout()
         sel_row.addWidget(label("Category for selected product:", "muted"))
         self.table_cat_combo = QComboBox()
-        self.table_cat_combo.setMinimumWidth(220)
+        self.table_cat_combo.setMinimumWidth(170)
         self.table_cat_combo.setEnabled(False)
         self.table_cat_combo.activated.connect(
             lambda _i: self._apply_category_from_selection())

@@ -32,8 +32,19 @@ from suiteqt.models import (
     sort_rows,
 )
 from suiteqt.scan import ScannerBurstFilter, is_rapid_sequence
-from suiteqt.theme import BADGE_COLORS, LEVEL_COLORS, QSS, apply_theme
-from suiteqt.workers import FunctionWorker, start_worker
+from suiteqt.theme import (  # noqa: E402
+    BADGE_COLORS,
+    LEVEL_COLORS,
+    QSS,
+    apply_theme,
+    build_qss,
+    font_css,
+    font_px,
+    parse_gsettings_font,
+    parse_scaling_factor,
+    resolve_theme_font,
+)
+from suiteqt.workers import FunctionWorker, start_worker  # noqa: E402
 from suiteqt.widgets import ActivityLog, KpiCard, StatusPillDelegate, button, hline, label
 
 APP = QApplication.instance() or QApplication([])
@@ -95,6 +106,50 @@ class ThemeTests(unittest.TestCase):
         self.assertIn("QTabBar::tab:selected", QSS)
         self.assertIsNotNone(APP.style())
         self.assertTrue(len(APP.styleSheet()) > 100)
+        # System font / GNOME text-scaling parsing (e.g. 11pt * 0.85 = 9.35pt).
+        self.assertEqual(parse_gsettings_font("'Adwaita Sans 11'"),
+                         ("Adwaita Sans", 11.0))
+        self.assertIsNone(parse_gsettings_font(""))
+        self.assertAlmostEqual(parse_scaling_factor("0.84999999999999998"), 0.85)
+        self.assertEqual(parse_scaling_factor("bogus", default=1.0), 1.0)
+
+        class _Result:
+            def __init__(self, stdout):
+                self.returncode = 0
+                self.stdout = stdout
+
+        answers = {
+            "font-name": "'Adwaita Sans 11'",
+            "monospace-font-name": "'Ubuntu Sans Mono 11'",
+            "text-scaling-factor": "0.84999999999999998\n",
+        }
+
+        def fake_runner(cmd, **kwargs):
+            return _Result(answers.get(cmd[-1], ""))
+
+        spec = resolve_theme_font(
+            app=None,
+            env={"QT_QPA_PLATFORM": "xcb", "HOME": "/tmp"},
+            runner=fake_runner)
+        self.assertEqual(spec["ui_family"], "Adwaita Sans")
+        self.assertEqual(spec["mono_family"], "Ubuntu Sans Mono")
+        self.assertAlmostEqual(spec["font_scale"], 0.85)
+        self.assertAlmostEqual(spec["base_pt"], 11.0 * 0.85)
+        # Offscreen/no-gsettings fallback stays deterministic and env overrides work.
+        spec2 = resolve_theme_font(
+            app=None,
+            env={"QT_QPA_PLATFORM": "offscreen", "SUITEQT_FONT_PT": "10",
+                 "SUITEQT_FONT_SCALE": "0.85", "SUITEQT_UI_FONT": "Noto Sans"},
+            runner=fake_runner)
+        self.assertEqual(spec2["ui_family"], "Noto Sans")
+        self.assertAlmostEqual(spec2["base_pt"], 8.5)
+        # QSS sizes are derived from the base point size, not fixed pixels.
+        qss_default = build_qss(10.0, "DejaVu Sans Mono")
+        qss_scaled = build_qss(8.5, "DejaVu Sans Mono")
+        self.assertIn("QPushButton#primary", qss_scaled)
+        self.assertNotEqual(qss_default, qss_scaled)
+        self.assertRegex(font_css(1.0), r"^font-size: [0-9.]+px;$")
+        self.assertGreater(font_px(1.0), 7.0)
 
 
 class ModelTests(unittest.TestCase):

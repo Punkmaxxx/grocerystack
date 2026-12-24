@@ -48,7 +48,7 @@ from suiteqt.models import (
     autosize_columns,
     configure_table_view,
 )
-from suiteqt.theme import PAL
+from suiteqt.theme import PAL, font_css
 from suiteqt.widgets import box_label, button, hline, label, mono_label, table_card
 
 from bridge import idb
@@ -133,7 +133,7 @@ class ProductDetailsDialog(BaseDialog):
         meta.addSpacing(10)
         self.discontinued_badge = label("⛔ Discontinued", "redFlag")
         self.discontinued_badge.setStyleSheet(
-            f"color: {PAL['orange']}; font-weight: 700; font-size: 12px;")
+            f"color: {PAL['orange']}; font-weight: 700; {font_css(0.92)}")
         meta.addWidget(self.discontinued_badge)
         meta.addStretch(1)
         self.status_label = label("", "okStatus")
@@ -223,7 +223,7 @@ class ProductDetailsDialog(BaseDialog):
         self.stock_warning_label.setObjectName("stockWarning")
         self.stock_warning_label.setStyleSheet(
             "background: #FFEDD5; color: #9A3412; font-weight: 700; "
-            "padding: 6px 8px; border-radius: 6px; font-size: 12px;")
+            f"padding: 5px 8px; border-radius: 6px; {font_css(0.92)}")
         self.stock_warning_label.setVisible(False)
         grid.addWidget(self.stock_warning_label, r, 0, 1, 2); r += 1
 
@@ -870,7 +870,7 @@ class InventoryAuditDialog(BaseDialog):
         e.addWidget(label("New overall units on hand", "summary"))
         self.qty_edit = QLineEdit(str(old_qty))
         self.qty_edit.setMaximumWidth(140)
-        self.qty_edit.setStyleSheet("font-size: 18px; padding: 6px;")
+        self.qty_edit.setStyleSheet(f"{font_css(1.55)} padding: 5px;")
         self.qty_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
         e.addWidget(self.qty_edit)
         e.addWidget(label(
@@ -897,8 +897,8 @@ class InventoryAuditDialog(BaseDialog):
         c.addWidget(self.confirm_summary_label)
         self.confirm_warning_label = label("", "prefillNote", wrap=True)
         self.confirm_warning_label.setStyleSheet(
-            "background: #FFEDD5; color: #9A3412; padding: 6px 8px; "
-            "border-radius: 6px; font-size: 11px;")
+            "background: #FFEDD5; color: #9A3412; padding: 5px 8px; "
+            f"border-radius: 6px; {font_css(0.85)}")
         self.confirm_warning_label.setVisible(False)
         c.addWidget(self.confirm_warning_label)
         self.confirm_error_label = label("", "error", wrap=True)

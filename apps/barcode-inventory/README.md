@@ -40,6 +40,13 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   that skips CoPOS scenarios when those sibling repos are absent),
   `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
   `data/`; never run automatically).
+- **System-following typography**: `suiteqt/theme.py` reads the desktop's
+  font family, point size and GNOME `text-scaling-factor` (e.g. 85%) from
+  `gsettings` and derives all QSS/inline sizes from that effective base size,
+  matching the system UI instead of a fixed DejaVu size. The toolbar/status
+  controls use separate rows so button labels are never clipped. Overrides
+  for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
+  `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   inventory_qt/tests` (**174/174**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6 (e.g.

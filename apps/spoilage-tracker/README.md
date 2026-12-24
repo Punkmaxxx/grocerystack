@@ -91,6 +91,12 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
   `data/`; never run automatically; demo lot seeding only via that helper —
   normal launches use the real/configured store).
+- **System-following typography**: `suiteqt/theme.py` reads the desktop's
+  font family, point size and GNOME `text-scaling-factor` (e.g. 85%) from
+  `gsettings` and derives all QSS/inline sizes from that effective base size,
+  matching the system UI. Overrides for tests/screenshots:
+  `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
+  `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   spoilage_qt/tests` (**42/42**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6. The

@@ -69,6 +69,10 @@ Suite desktop apps.
   workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
   are absent). `qt_logic.py` demo-copy helpers remain available for tests and
   optional `data/` demos; `main()` no longer auto-generates demo files.
+- **System-following typography**: shared `suiteqt/theme.py` reads GNOME
+  font/scaling settings (`gsettings`) and scales typography to match system
+  text; overrides `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
+  `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   copos_bridge_qt/tests` (**34/34**) and `… -s suiteqt/tests` (**36/36**).
   Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays

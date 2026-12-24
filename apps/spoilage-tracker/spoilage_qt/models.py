@@ -8,9 +8,9 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor
 
-from suiteqt.theme import LEVEL_COLORS, PAL
+from suiteqt.theme import LEVEL_COLORS, PAL, ui_font
 
 # (key, heading, width) — identical to SpoilageApp.COLUMNS in spoilage_app.py
 COLUMNS = [
@@ -150,7 +150,7 @@ class ExpiryTableModel(QAbstractTableModel):
             return QColor(LEVEL_COLORS[level][1])
         if role == Qt.ItemDataRole.FontRole:
             if int(row.get("thrown_away") or 0) > 0:
-                f = QFont("DejaVu Sans", 10)
+                f = ui_font()
                 f.setStrikeOut(True)
                 return f
         return None

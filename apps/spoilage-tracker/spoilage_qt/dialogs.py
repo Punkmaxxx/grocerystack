@@ -7,7 +7,6 @@ the surrounding store + parity logic is identical.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -31,8 +30,7 @@ from PySide6.QtWidgets import (
 
 from tracker_bridge import sd, sm
 from models import format_logged
-
-MONO = QFont("DejaVu Sans Mono", 10)
+from suiteqt.theme import mono_font
 
 
 # ── small helpers ────────────────────────────────────────────────────
@@ -69,7 +67,7 @@ def _box_label(text: str = "") -> QLabel:
     """Mono text block on the light grey inset background."""
     lab = QLabel(text)
     lab.setObjectName("prefillNote")
-    lab.setFont(MONO)
+    lab.setFont(mono_font())
     lab.setWordWrap(True)
     lab.setTextFormat(Qt.TextFormat.PlainText)
     return lab
@@ -1042,7 +1040,7 @@ class RecipientsDialog(_BaseDialog):
         left.addWidget(_label("Send time (24h, store time)", "summary"))
         self.time_edit = QLineEdit(daily_time)
         self.time_edit.setFixedWidth(110)
-        self.time_edit.setFont(MONO)
+        self.time_edit.setFont(mono_font())
         left.addWidget(self.time_edit)
         right = QVBoxLayout()
         right.setSpacing(4)
