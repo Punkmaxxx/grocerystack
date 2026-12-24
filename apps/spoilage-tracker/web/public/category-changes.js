@@ -19,7 +19,26 @@
   function syncHeader() {
     const right = $(".header-right"); if (!right) return;
     let wrap = $("#ccHeaderActions");
-    if (!canUse()) { if (wrap) wrap.remove(); return; }
+    const menuBtn = $("#ccMenuBtn");
+    if (!canUse()) {
+      if (wrap) wrap.remove();
+      if (menuBtn) menuBtn.remove();
+      return;
+    }
+    const panel = document.querySelector("#toolsMenuPanel, #spoilToolsMenuPanel");
+    if (panel) {
+      if (wrap) wrap.remove();
+      if (menuBtn) return;
+      const btn = document.createElement("button");
+      btn.id = "ccMenuBtn";
+      btn.type = "button";
+      btn.className = "btn menu-item wf-btn";
+      btn.dataset.ccOpen = "1";
+      btn.textContent = "Category changes…";
+      btn.addEventListener("click", (ev) => { ev.preventDefault(); openModal(); });
+      panel.appendChild(btn);
+      return;
+    }
     if (wrap) return;
     wrap = document.createElement("div"); wrap.id = "ccHeaderActions"; wrap.className = "wf-header-actions";
     wrap.innerHTML = `<button class="btn wf-btn" type="button" data-cc-open>Categories</button>`;

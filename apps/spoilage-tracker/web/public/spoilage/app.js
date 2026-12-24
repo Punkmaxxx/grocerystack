@@ -30,6 +30,11 @@
     sortCol: "expires",
     sortDesc: false,
     selectedId: null,
+    selectedIds: new Set(),
+    selectionAnchor: null,
+    quickFilters: new Set(),
+    dashboardDayFilter: null,
+    dashboardRedFlagOnly: false,
     modal: null,
     editing: null,
     product: null,
@@ -324,6 +329,7 @@ function effectivePermissions() {
   const CACHE_KEY = "spoilage_local_cache_v1";
   const CATALOG_KEY = "spoilage_catalog_v1";
   const OUTBOX_KEY = "spoilage_outbox_v1";
+  const QUICK_FILTERS_KEY = "spoilage_quick_filters_v1";
 
   function readLocal(key, fallback) {
     try {
@@ -598,18 +604,92 @@ function effectivePermissions() {
     return rows;
   }
 
+  function groupMatchesFilters(g) {
+    const active = state.quickFilters;
+    if (active && active.size) {
+      const level = g._level || statusInfo(daysUntil(g.expiration_date, state.today), state.meta.report_days).level;
+      if (active.has("expiring") && !["expired", "today", "tomorrow", "two_days"].includes(level)) {
+        return false;
+      }
+      if (active.has("expired") && level !== "expired") return false;
+      if (active.has("backstock") && !(Number(g.backstock_remaining || 0) > 0 && Number(g.shelf_remaining || 0) === 0)) {
+        return false;
+      }
+      if (active.has("shelf") && !(Number(g.shelf_remaining || 0) > 0 && Number(g.backstock_remaining || 0) === 0)) {
+        return false;
+      }
+    }
+    if (state.dashboardDayFilter && g.expiration_date !== state.dashboardDayFilter) return false;
+    if (state.dashboardRedFlagOnly) {
+      const flags = redFlagItems(state.entries, state.today, redFlagThreshold());
+      if (!flags.some((f) => String(f.upc) === String(g.upc))) return false;
+    }
+    return true;
+  }
+
   function filteredRows() {
-    return sortDisplayRows(baseFilteredEntries());
+    const rows = [];
+    for (const g of filteredGroups()) {
+      for (const lot of g.lots || []) rows.push(computeEntry(lot));
+    }
+    return rows;
   }
 
   function filteredGroups() {
-    return sortDisplayRows(groupEntries(baseFilteredEntries()));
+    return sortDisplayRows(groupEntries(baseFilteredEntries())).filter(groupMatchesFilters);
   }
 
   function selectedGroupForState() {
     if (state.selectedId == null) return null;
     const groups = groupEntries(state.entries.map(computeEntry));
     return groups.find((g) => (g.ids || []).includes(Number(state.selectedId))) || null;
+  }
+
+  function selectedGroupsForState() {
+    const ids = new Set([...state.selectedIds].map(Number));
+    if (state.selectedId != null) ids.add(Number(state.selectedId));
+    if (!ids.size) return [];
+    const groups = groupEntries(state.entries.map(computeEntry));
+    return groups.filter((g) => (g.ids || []).some((id) => ids.has(Number(id))));
+  }
+
+  function clearSelectionState() {
+    state.selectedIds.clear();
+    state.selectedId = null;
+    state.selectionAnchor = null;
+  }
+
+  function syncQuickFilterChips() {
+    const map = {
+      expiring: el.chipExpiringBtn,
+      expired: el.chipExpiredBtn,
+      backstock: el.chipBackstockBtn,
+      shelf: el.chipShelfBtn,
+    };
+    for (const [key, btn] of Object.entries(map)) {
+      if (btn) btn.setAttribute("aria-pressed", String(state.quickFilters.has(key)));
+    }
+    if (el.clearFiltersBtn) {
+      el.clearFiltersBtn.disabled = !state.quickFilters.size &&
+        !state.dashboardDayFilter && !state.dashboardRedFlagOnly && !state.query.trim();
+    }
+  }
+
+  function toggleQuickFilter(key) {
+    if (state.quickFilters.has(key)) state.quickFilters.delete(key);
+    else state.quickFilters.add(key);
+    writeLocal(QUICK_FILTERS_KEY, [...state.quickFilters]);
+    render();
+  }
+
+  function clearAllFilters() {
+    state.quickFilters.clear();
+    state.dashboardDayFilter = null;
+    state.dashboardRedFlagOnly = false;
+    state.query = "";
+    if (el.searchInput) el.searchInput.value = "";
+    writeLocal(QUICK_FILTERS_KEY, []);
+    render();
   }
 
   function groupFromState(upc, expirationDate) {
@@ -686,6 +766,131 @@ function effectivePermissions() {
     el.stats.textContent =
       `${n} ${n === 1 ? "entry" : "entries"} · ${units} ${units === 1 ? "unit" : "units"} · ` +
       `${expiring} expiring in next ${reportDays + 1} days · ${expired} expired`;
+    if (el.matchCount) {
+      const shown = filteredGroups().length;
+      el.matchCount.textContent = shown === n
+        ? `${shown} shown`
+        : `${shown} of ${n} shown`;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Expiration dashboard cards (desktop #14 parity)
+  // ---------------------------------------------------------------------
+  function buildDashboardData() {
+    const groups = groupEntries(state.entries.map(computeEntry));
+    const today = state.today || new Date().toISOString().slice(0, 10);
+    const dayMap = new Map();
+    const days = [];
+    for (let offset = 0; offset < 7; offset += 1) {
+      const iso = addDays(today, offset);
+      const p = iso.split("-").map(Number);
+      const d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+      const label = offset === 0 ? "Today"
+        : (["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()]);
+      const level = offset === 0 ? "today" : offset === 1 ? "tomorrow"
+        : offset === 2 ? "two_days" : "upcoming";
+      const item = { date: iso, label, units: 0, level };
+      dayMap.set(iso, item);
+      days.push(item);
+    }
+    for (const g of groups) {
+      const item = dayMap.get(g.expiration_date);
+      if (!item) continue;
+      const units = Math.max(0, Number(g.remaining_quantity || 0));
+      if (units <= 0) continue;
+      item.units += units;
+    }
+    const flags = redFlagItems(state.entries, state.today, redFlagThreshold());
+    let wasteRecent = 0, wastePrior = 0;
+    for (const e of state.entries) {
+      const thrown = Math.max(0, Number(e.thrown_away || 0));
+      if (!thrown) continue;
+      const stamp = String(e.updated_at || e.recorded_at || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(stamp)) continue;
+      const daysAgo = daysUntil(state.today, stamp);
+      if (daysAgo >= 0 && daysAgo <= 6) wasteRecent += thrown;
+      else if (daysAgo >= 7 && daysAgo <= 13) wastePrior += thrown;
+    }
+    return {
+      days,
+      redFlagCount: flags.length,
+      redFlagUnits: flags.reduce((sum, f) => sum + Number(f.units || 0), 0),
+      wasteRecent,
+      wastePrior,
+      dayFilter: state.dashboardDayFilter,
+      redFlagActive: state.dashboardRedFlagOnly,
+    };
+  }
+
+  function renderDashboard() {
+    if (!el.dashboard) return;
+    const data = buildDashboardData();
+    const bars = el.dashboardBars;
+    if (bars) {
+      bars.textContent = "";
+      const max = Math.max(1, ...data.days.map((d) => Number(d.units || 0)));
+      for (const day of data.days) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `dash-bar level-${day.level}` +
+          (state.dashboardDayFilter === day.date ? " active" : "");
+        btn.dataset.date = day.date;
+        btn.setAttribute("aria-pressed",
+          String(state.dashboardDayFilter === day.date));
+        btn.title = `${day.date} — ${day.units} unit(s) expiring` +
+          (state.dashboardDayFilter === day.date ? " (click to clear filter)" : " (click to filter)");
+        const count = document.createElement("span");
+        count.className = "dash-bar-count";
+        count.textContent = String(day.units);
+        const fill = document.createElement("span");
+        fill.className = "dash-bar-fill";
+        fill.style.height = `${Math.max(4, Math.round((Number(day.units || 0) / max) * 34))}px`;
+        const label = document.createElement("span");
+        label.className = "dash-bar-label";
+        label.textContent = day.label;
+        btn.append(count, fill, label);
+        btn.addEventListener("click", () => {
+          state.dashboardDayFilter = state.dashboardDayFilter === day.date ? null : day.date;
+          render();
+        });
+        bars.appendChild(btn);
+      }
+    }
+    if (el.dashboardRedValue) {
+      el.dashboardRedValue.textContent = String(data.redFlagCount);
+      el.dashboardRedValue.className = "dash-value " +
+        (data.redFlagCount ? "bad" : "good");
+    }
+    if (el.dashboardRedSub) {
+      el.dashboardRedSub.textContent = data.redFlagCount
+        ? `${data.redFlagUnits} units flagged · click to filter`
+        : "none";
+    }
+    if (el.dashboardRedCard) {
+      el.dashboardRedCard.setAttribute("aria-pressed", String(state.dashboardRedFlagOnly));
+    }
+    if (el.dashboardWasteValue) {
+      el.dashboardWasteValue.textContent =
+        `${data.wasteRecent} ${data.wasteRecent === 1 ? "unit" : "units"}`;
+    }
+    if (el.dashboardWasteDelta) {
+      const delta = data.wasteRecent - data.wastePrior;
+      let text = "→ same as prior 7d";
+      let cls = "";
+      if (delta > 0) { text = `▲ +${delta} vs prior 7d`; cls = "bad"; }
+      else if (delta < 0) { text = `▼ ${delta} vs prior 7d`; cls = "good"; }
+      el.dashboardWasteDelta.textContent = text;
+      el.dashboardWasteDelta.className = "dash-sub" + (cls ? ` ${cls}` : "");
+    }
+    if (el.dashboardFilterHint) {
+      const parts = [];
+      if (state.dashboardDayFilter) parts.push(`Date filter: ${state.dashboardDayFilter}`);
+      if (state.dashboardRedFlagOnly) parts.push("Red-flag UPCs only");
+      el.dashboardFilterHint.textContent = parts.length
+        ? `${parts.join(" · ")} — click again or Clear filters`
+        : "";
+    }
   }
 
   function updateRedFlags() {
@@ -711,16 +916,55 @@ function effectivePermissions() {
   }
 
   function applySelectionClasses() {
-    const id = Number(state.selectedId);
+    const selected = new Set([...state.selectedIds].map(Number));
+    if (state.selectedId != null) selected.add(Number(state.selectedId));
     for (const tr of el.entriesBody.querySelectorAll("tr")) {
       const ids = String(tr.dataset.ids || tr.dataset.id || "")
         .split(",").map((x) => Number(x));
-      tr.classList.toggle("selected", ids.includes(id));
+      tr.classList.toggle("selected", ids.some((id) => selected.has(id)));
     }
   }
 
-  function selectEntry(id) {
-    state.selectedId = id;
+  function selectEntry(id, ev) {
+    const numId = Number(id);
+    const group = groupEntries(state.entries.map(computeEntry))
+      .find((g) => (g.ids || []).includes(numId)) || null;
+    const rowId = group ? Number(group.id) : numId;
+    const additive = Boolean(ev && (ev.ctrlKey || ev.metaKey));
+    const range = Boolean(ev && ev.shiftKey);
+    if (range && state.selectionAnchor != null) {
+      const ordered = filteredGroups().map((g) => Number(g.id));
+      const a = ordered.indexOf(Number(state.selectionAnchor));
+      const b = ordered.indexOf(rowId);
+      if (a >= 0 && b >= 0) {
+        if (!additive) {
+          state.selectedIds.clear();
+        }
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i += 1) {
+          state.selectedIds.add(ordered[i]);
+        }
+        state.selectedId = rowId;
+      } else {
+        state.selectedIds.add(rowId);
+        state.selectedId = rowId;
+      }
+    } else if (additive) {
+      if (state.selectedIds.has(rowId)) {
+        state.selectedIds.delete(rowId);
+        if (Number(state.selectedId) === rowId) {
+          state.selectedId = state.selectedIds.size ? [...state.selectedIds].pop() : null;
+        }
+      } else {
+        state.selectedIds.add(rowId);
+        state.selectedId = rowId;
+      }
+      state.selectionAnchor = rowId;
+    } else {
+      state.selectedIds.clear();
+      state.selectedIds.add(rowId);
+      state.selectedId = rowId;
+      state.selectionAnchor = rowId;
+    }
     // Update the selected class in place instead of rebuilding the table:
     // replacing the row on the first click makes the browser drop dblclick.
     applySelectionClasses();
@@ -736,7 +980,9 @@ function effectivePermissions() {
       tr.dataset.key = e.key;
       tr.dataset.ids = (e.ids || [e.id]).join(",");
       const thrown = Number(e._thrown || 0);
-      const isSelected = (e.ids || [e.id]).includes(Number(state.selectedId));
+      const selectedIds = new Set([...state.selectedIds].map(Number));
+      if (state.selectedId != null) selectedIds.add(Number(state.selectedId));
+      const isSelected = (e.ids || [e.id]).some((id) => selectedIds.has(Number(id)));
       tr.className = `level-${e._level}`
         + (isSelected ? " selected" : "")
         + (thrown > 0 ? " thrown" : "");
@@ -766,7 +1012,7 @@ function effectivePermissions() {
         td.textContent = c.text;
         tr.appendChild(td);
       }
-      tr.addEventListener("click", () => selectEntry(e.id));
+      tr.addEventListener("click", (ev) => selectEntry(e.id, ev));
       tr.addEventListener("dblclick", () => openEntryDetails(e));
       el.entriesBody.appendChild(tr);
     }
@@ -774,23 +1020,45 @@ function effectivePermissions() {
   }
 
   function updateActionButtons() {
-    const group = selectedGroupForState();
-    const exists = Boolean(group);
+    const groups = selectedGroupsForState();
+    const group = groups.length === 1 ? groups[0] : selectedGroupForState();
+    const exists = Boolean(group) && groups.length <= 1;
+    const anySelected = groups.length > 0;
     const p = effectivePermissions();
     el.editBtn.disabled = !exists || !p.canWriteSpoilage;
     if (el.detailsBtn) el.detailsBtn.disabled = !exists;
-    el.deleteBtn.disabled = !exists || !p.canDeleteSpoilage;
-    if (el.throwBtn) el.throwBtn.disabled = !exists || !p.canWriteSpoilage;
-    el.editBtn.title = p.canWriteSpoilage ? "" : "Your permission level cannot edit entries";
+    el.deleteBtn.disabled = !anySelected || !p.canDeleteSpoilage;
+    el.deleteBtn.textContent = groups.length > 1 ? `Delete (${groups.length})` : "Delete";
+    if (el.throwBtn) {
+      el.throwBtn.disabled = !anySelected || !p.canWriteSpoilage;
+      el.throwBtn.textContent = groups.length > 1
+        ? `Thrown away selected (${groups.length})…` : "Thrown away…";
+    }
+    el.editBtn.title = p.canWriteSpoilage
+      ? (groups.length > 1 ? "Edit one entry at a time — select a single row" : "")
+      : "Your permission level cannot edit entries";
     if (el.detailsBtn) el.detailsBtn.title = exists
-      ? "Show shelf / backstock lots and the shared note" : "Select an entry first";
+      ? "Show shelf / backstock lots and the shared note"
+      : (groups.length > 1 ? "Select a single entry for Details" : "Select an entry first");
     el.deleteBtn.title = p.canDeleteSpoilage ? "" : "Admin permission required to delete";
-    if (el.throwBtn) el.throwBtn.title = p.canWriteSpoilage ? "Mark selected entry thrown away (asks how many units)" : "Your permission level cannot mark entries thrown away";
+    if (el.throwBtn) el.throwBtn.title = p.canWriteSpoilage
+      ? (groups.length > 1
+        ? "Mark every remaining unit in all selected entries as thrown away (asks once)"
+        : "Mark selected entry thrown away (asks how many units)")
+      : "Your permission level cannot mark entries thrown away";
     if (el.auditBtn) {
       el.auditBtn.disabled = !exists || !p.canAuditStock;
       el.auditBtn.title = p.canAuditStock
         ? "Quick admin shelf/backstock recount (no wizard)"
         : "Admin permission is required to audit stock";
+    }
+    const canExport = groups.length > 0;
+    for (const btn of [el.exportSelCsvBtn, el.exportSelJsonBtn]) {
+      if (!btn) continue;
+      btn.disabled = !canExport;
+      btn.title = canExport
+        ? `Export ${groups.length} selected entry(ies)`
+        : "Select one or more entries to export";
     }
   }
 
@@ -799,6 +1067,8 @@ function effectivePermissions() {
     renderTable(filteredGroups());
     updateStats();
     updateRedFlags();
+    renderDashboard();
+    syncQuickFilterChips();
     updateActionButtons();
     if (state.authed) scheduleActivityRefresh();
   }
@@ -826,6 +1096,9 @@ function effectivePermissions() {
       state.entries = list.entries || [];
       state.today = list.today || meta.today || "";
       if (!state.entries.some((e) => e.id === state.selectedId)) state.selectedId = null;
+      for (const id of [...state.selectedIds]) {
+        if (!state.entries.some((e) => Number(e.id) === Number(id))) state.selectedIds.delete(id);
+      }
       updateSourceOptions();
       render();
       cacheState();
@@ -1750,7 +2023,12 @@ function effectivePermissions() {
       notice("Read-only accounts cannot mark entries thrown away.", true);
       return;
     }
-    const group = selectedGroupForState();
+    const groups = selectedGroupsForState();
+    if (groups.length > 1) {
+      bulkThrowAwayGroups(groups);
+      return;
+    }
+    const group = groups[0] || selectedGroupForState();
     if (!group) {
       notice("Select an expiration entry first, then mark it thrown away.", true);
       return;
@@ -1761,6 +2039,69 @@ function effectivePermissions() {
       return;
     }
     openThrowForEntry(group.id);
+  }
+
+  async function bulkThrowAwayGroups(groups) {
+    const perms = effectivePermissions();
+    if (!perms.canWriteSpoilage) {
+      notice("Read-only accounts cannot mark entries thrown away.", true);
+      return;
+    }
+    const preview = groups.slice(0, 6).map((g) =>
+      `${g.title || g.upc} — ${Number(g.remaining_quantity || 0)} unit(s) · expires ${g.expiration_date}`
+    ).join("\n") + (groups.length > 6 ? "\n…" : "");
+    if (!window.confirm(
+      `Mark all remaining units in ${groups.length} selected entry(ies) as thrown away?\n\n` +
+      `${preview}\n\nBarcode Inventory stock will be updated to match.`)) {
+      notice("Thrown away cancelled — nothing changed.");
+      return;
+    }
+    let changed = 0;
+    let offline = false;
+    let failed = 0;
+    for (const g of groups) {
+      for (const lot of g.lots || []) {
+        const id = Number(lot.id || 0);
+        const entry = state.entries.find((x) => Number(x.id) === id);
+        if (!entry) continue;
+        const qty = Number(entry.quantity || 0);
+        const current = Math.max(0, Number(entry.thrown_away || 0));
+        if (qty <= current) continue;
+        const body = {
+          thrown_away: qty, op_id: opId(), base_rev: Number(entry.rev || 0),
+          base_fields: { thrown_away: current },
+        };
+        try {
+          const res = await api(`/api/expirations/${id}`, { method: "PATCH", body });
+          if (res && res.entry) Object.assign(entry, res.entry);
+          changed += 1;
+        } catch (err) {
+          if (err && err.offline) {
+            queueOp("PATCH", `/api/expirations/${id}`, { thrown_away: qty });
+            entry.thrown_away = qty;
+            changed += 1;
+            offline = true;
+          } else if (err && err.status === 409 && err.conflict) {
+            failed += 1;
+            notice(`Bulk throw away stopped at entry #${id}: ${err.message || "changed elsewhere"}.`, true);
+            break;
+          } else {
+            failed += 1;
+          }
+        }
+      }
+      if (failed && !offline) break;
+    }
+    clearSelectionState();
+    cacheState();
+    await loadData().catch(() => {});
+    if (offline) {
+      render();
+      notice(`Marked ${changed} lot(s) thrown away offline — will sync.`);
+    } else {
+      notice(`Marked ${changed} lot(s) thrown away across ${groups.length} selected entries` +
+        (failed ? ` (${failed} failed)` : "") + ".");
+    }
   }
 
   function openThrowForEntry(entryId) {
@@ -2171,13 +2512,68 @@ function effectivePermissions() {
     }
   }
 
+  async function deleteGroups(groups) {
+    const perms = effectivePermissions();
+    if (!perms.canDeleteSpoilage) {
+      notice("Admin permission is required to delete expiration entries.", true);
+      return;
+    }
+    const lots = [];
+    for (const g of groups) for (const lot of g.lots || []) lots.push(lot);
+    const preview = groups.slice(0, 6).map((g) =>
+      `${g.title || g.upc} — expires ${g.expiration_date} · stock ${Number(g.remaining_quantity || 0)}`
+    ).join("\n") + (groups.length > 6 ? "\n…" : "");
+    if (!window.confirm(
+      `Delete ${groups.length} selected entries (${lots.length} lot(s))?\n\n${preview}`)) {
+      return;
+    }
+    let deleted = 0;
+    let offline = false;
+    for (const lot of lots) {
+      try {
+        await api(`/api/expirations/${lot.id}`, {
+          method: "DELETE",
+          body: { op_id: opId(), base_rev: Number(lot.rev || 0) },
+        });
+        deleted += 1;
+      } catch (err) {
+        if (err && err.offline) {
+          queueOp("DELETE", `/api/expirations/${lot.id}`, {});
+          deleted += 1;
+          offline = true;
+        } else {
+          notice(`Bulk delete stopped at entry #${lot.id}: ${err.message || "changed elsewhere"}.`, true);
+          break;
+        }
+      }
+    }
+    if (offline) {
+      const ids = new Set(lots.map((lot) => Number(lot.id)));
+      state.entries = state.entries.filter((x) => !ids.has(Number(x.id)));
+      clearSelectionState();
+      cacheState();
+      render();
+      notice(`Deleted ${deleted} lot(s) offline — will sync.`);
+      return;
+    }
+    clearSelectionState();
+    await loadData().catch(() => {});
+    notice(`Deleted ${groups.length} selected entr${groups.length === 1 ? "y" : "ies"} (${deleted} lot(s)).`);
+  }
+
   async function deleteSelected() {
     const perms = effectivePermissions();
     if (!perms.canDeleteSpoilage) {
       notice("Admin permission is required to delete expiration entries.", true);
       return;
     }
-    const group = selectedGroupForState();
+    const groups = selectedGroupsForState();
+    if (!groups.length) { notice("Select an expiration entry to delete.", true); return; }
+    if (groups.length > 1) {
+      await deleteGroups(groups);
+      return;
+    }
+    const group = groups[0] || selectedGroupForState();
     if (!group) { notice("Select an expiration entry to delete.", true); return; }
     const lots = group.lots || [];
     if (lots.length <= 1) {
@@ -2540,11 +2936,11 @@ function effectivePermissions() {
     return s;
   }
 
-  function exportData(fmt) {
-    const rows = filteredRows().slice().sort((a, b) =>
+  function exportRows(fmt, rows, selected = false) {
+    rows = rows.slice().sort((a, b) =>
       (a.expiration_date || "").localeCompare(b.expiration_date || "") || a.id - b.id);
     if (!rows.length) {
-      notice("Nothing to export — no expiration entries match.", true);
+      notice(selected ? "Nothing to export — no entries selected." : "Nothing to export — no expiration entries match.", true);
       return;
     }
     const out = rows.map((e) => ({
@@ -2571,14 +2967,14 @@ function effectivePermissions() {
     let content, filename, mime;
     if (fmt === "json") {
       content = JSON.stringify(out, null, 2);
-      filename = `spoilage-${stamp}.json`;
+      filename = selected ? `spoilage-selected-${stamp}.json` : `spoilage-${stamp}.json`;
       mime = "application/json";
     } else {
       const cols = EXPORT_FIELDS;
       const lines = [cols.join(",")];
       for (const r of out) lines.push(cols.map((c) => csvCell(r[c])).join(","));
       content = lines.join("\n") + "\n";
-      filename = `spoilage-${stamp}.csv`;
+      filename = selected ? `spoilage-selected-${stamp}.csv` : `spoilage-${stamp}.csv`;
       mime = "text/csv";
     }
     const blob = new Blob([content], { type: `${mime};charset=utf-8` });
@@ -2590,7 +2986,19 @@ function effectivePermissions() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    notice(`Exported ${out.length} entries to ${filename}`);
+    notice(`Exported ${out.length} ${selected ? "selected " : ""}entries to ${filename}`);
+  }
+
+  function exportData(fmt) {
+    exportRows(fmt, filteredRows());
+  }
+
+  function exportSelectedData(fmt) {
+    const rows = [];
+    for (const g of selectedGroupsForState()) {
+      for (const lot of g.lots || []) rows.push(computeEntry(lot));
+    }
+    exportRows(fmt, rows, true);
   }
 
   // -----------------------------------------------------------------------
@@ -2738,6 +3146,17 @@ function effectivePermissions() {
     });
     el.exportCsvBtn.addEventListener("click", () => exportData("csv"));
     el.exportJsonBtn.addEventListener("click", () => exportData("json"));
+    if (el.exportSelCsvBtn) el.exportSelCsvBtn.addEventListener("click", () => exportSelectedData("csv"));
+    if (el.exportSelJsonBtn) el.exportSelJsonBtn.addEventListener("click", () => exportSelectedData("json"));
+    if (el.chipExpiringBtn) el.chipExpiringBtn.addEventListener("click", () => toggleQuickFilter("expiring"));
+    if (el.chipExpiredBtn) el.chipExpiredBtn.addEventListener("click", () => toggleQuickFilter("expired"));
+    if (el.chipBackstockBtn) el.chipBackstockBtn.addEventListener("click", () => toggleQuickFilter("backstock"));
+    if (el.chipShelfBtn) el.chipShelfBtn.addEventListener("click", () => toggleQuickFilter("shelf"));
+    if (el.clearFiltersBtn) el.clearFiltersBtn.addEventListener("click", clearAllFilters);
+    if (el.dashboardRedCard) el.dashboardRedCard.addEventListener("click", () => {
+      state.dashboardRedFlagOnly = !state.dashboardRedFlagOnly;
+      render();
+    });
 
     el.entryForm.addEventListener("submit", onSubmitEntry);
     el.entryCancelBtn.addEventListener("click", closeModal);
@@ -2815,7 +3234,12 @@ function effectivePermissions() {
       "auditCancelBtn", "auditSaveBtn",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
       "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "scanModeHint",
-      "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "scanInput", "scanBtn",
+      "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "exportSelCsvBtn", "exportSelJsonBtn",
+      "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn",
+      "clearFiltersBtn", "matchCount", "dashboardFilterHint",
+      "spoilageDashboard", "dashboardBars", "dashboardRedCard", "dashboardRedValue",
+      "dashboardRedSub", "dashboardWasteValue", "dashboardWasteDelta",
+      "scanInput", "scanBtn",
       "cameraScanBtn", "mobileSortSelect", "mobileSortDirBtn",
       "searchInput", "notice", "entriesTable", "headRow",
       "entriesBody", "emptyState", "entryModal", "entryModalTitle",
@@ -2838,6 +3262,7 @@ function effectivePermissions() {
       "recipientsError", "recipientsCancelBtn", "recipientsSaveBtn",
     ];
     for (const id of ids) el[id] = $(id);
+    el.dashboard = $("spoilageDashboard");
     el.headRow = $("headRow");
     el.entriesBody = $("entriesBody");
     el.entryModal = $("entryModal");
@@ -2914,6 +3339,11 @@ function effectivePermissions() {
 
   async function init() {
     cacheElements();
+    const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
+    state.quickFilters = new Set(
+      Array.isArray(savedQuick)
+        ? savedQuick.filter((k) => ["expiring", "expired", "backstock", "shelf"].includes(k))
+        : []);
     buildHeader();
     initMobileCamera();
     populateMobileSort();

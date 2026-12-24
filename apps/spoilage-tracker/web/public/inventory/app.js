@@ -72,6 +72,7 @@
     permissions: null,
     role: "readonly",
     columnWidths: {},
+    quickFilters: new Set(),
   };
   const el = {};
   let noticeTimer = null;
@@ -410,6 +411,7 @@ function effectivePermissions() {
   const OUTBOX_KEY = "inventory_outbox_v1";
   const AUDIT_MARKS_KEY = "inventory_audit_marks_v1";
   const MOBILE_VIEW_KEY = "inventory_mobile_view_v1";
+  const QUICK_FILTERS_KEY = "inventory_quick_filters_v1";
   const COLUMN_WIDTHS_KEY = "inventory_column_widths_v1";
   const MIN_COL_WIDTHS = {
     status: 64, upc: 92, title: 140, brand: 70, category: 88, size: 64,
@@ -559,9 +561,56 @@ function effectivePermissions() {
     return Number.isFinite(n) ? n.toFixed(2) : String(value);
   }
 
+  function productMissingInfo(p) {
+    const found = p.lookup_status === "found" || Boolean(Number(p.manually_populated || 0));
+    if (!found) return true;
+    if (!String(p.vendor || "").trim()) return true;
+    if (!String(p.category || "").trim()) return true;
+    if (p.cost === null || p.cost === undefined || p.cost === "" || Number(p.cost) <= 0) return true;
+    if (p.srp === null || p.srp === undefined || p.srp === "" || Number(p.srp) <= 0) return true;
+    return false;
+  }
+
+  function productMatchesQuickFilters(p) {
+    const active = state.quickFilters;
+    if (!active || !active.size) return true;
+    if (active.has("missing") && !productMissingInfo(p)) return false;
+    if (active.has("low") && Number(p.quantity_on_hand || 0) > 2) return false;
+    if (active.has("discontinued") && !Number(p.discontinued || 0)) return false;
+    return true;
+  }
+
+  function syncQuickFilterChips() {
+    const chips = {
+      missing: el.chipMissingBtn,
+      low: el.chipLowBtn,
+      discontinued: el.chipDiscontinuedBtn,
+    };
+    for (const [key, btn] of Object.entries(chips)) {
+      if (btn) btn.setAttribute("aria-pressed", String(state.quickFilters.has(key)));
+    }
+    if (el.clearFiltersBtn) {
+      el.clearFiltersBtn.disabled = !state.quickFilters.size && !state.query.trim();
+    }
+  }
+
+  function toggleQuickFilter(key) {
+    if (state.quickFilters.has(key)) state.quickFilters.delete(key);
+    else state.quickFilters.add(key);
+    writeLocal(QUICK_FILTERS_KEY, [...state.quickFilters]);
+    render();
+  }
+
+  function clearQuickFilters() {
+    state.quickFilters.clear();
+    writeLocal(QUICK_FILTERS_KEY, []);
+    render();
+  }
+
   function filteredProducts() {
     const q = state.query.trim().toLowerCase();
     const rows = state.products.filter((p) => {
+      if (!productMatchesQuickFilters(p)) return false;
       if (!q) return true;
       return [p.upc, p.title, p.brand, p.vendor, p.category, p.size,
         p.gpc_category, p.db_slug, dbLabel(p.db_slug)]
@@ -896,7 +945,7 @@ function effectivePermissions() {
           : "Select one or more products first");
     }
     if (el.relookupBtn) {
-      const show = !!p.canRelookup;
+      const show = Boolean(p.canRelookup);
       el.relookupBtn.classList.toggle("hidden", !show);
       el.relookupBtn.disabled = !show || count === 0 || state.relookupBusy;
       el.relookupBtn.textContent = state.relookupBusy
@@ -904,6 +953,11 @@ function effectivePermissions() {
         : (count > 1 ? `↻ Re-lookup selected (${count})` : "↻ Re-lookup selected");
       el.relookupBtn.title = !show ? "Admin permission required for re-lookup"
         : (count ? `Re-lookup ${count} selected product${count === 1 ? "" : "s"} online (queued one at a time)` : "Select one or more products to re-lookup");
+    }
+    for (const btn of [el.exportSelCsvBtn, el.exportSelJsonBtn]) {
+      if (!btn) continue;
+      btn.disabled = count === 0;
+      btn.title = count ? `Export ${count} selected product${count === 1 ? "" : "s"}` : "Select one or more products to export";
     }
   }
 
@@ -1410,7 +1464,15 @@ function effectivePermissions() {
   function render() {
     document.body.classList.toggle("all-databases-view", isAllDatabasesView());
     updateHeader();
-    renderTable(filteredProducts());
+    const rows = filteredProducts();
+    renderTable(rows);
+    if (el.matchCount) {
+      const total = state.products.length;
+      el.matchCount.textContent = rows.length === total
+        ? `${rows.length} shown`
+        : `${rows.length} of ${total} shown`;
+    }
+    syncQuickFilterChips();
     updateStats();
     updateActionButtons();
     updateAuditLegend();
@@ -4123,15 +4185,17 @@ function effectivePermissions() {
     return s;
   }
 
-  function exportData(fmt) {
-    const rows = filteredProducts().slice().sort((a, b) =>
+  function exportRows(fmt, rows, selected = false) {
+    rows = rows.slice().sort((a, b) =>
       (a.last_scanned_at || "").localeCompare(b.last_scanned_at || "") || a.upc.localeCompare(b.upc));
     if (!rows.length) {
-      notice("Nothing to export — no products match.", true);
+      notice(selected ? "Nothing to export — no products selected." : "Nothing to export — no products match.", true);
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const base = `inventory-${state.dbSlug || "all"}-${stamp}`;
+    const base = selected
+      ? `inventory-selected-${stamp}`
+      : `inventory-${state.dbSlug || "all"}-${stamp}`;
     let content, filename, mime;
     if (fmt === "json") {
       content = JSON.stringify(rows, null, 2);
@@ -4153,7 +4217,16 @@ function effectivePermissions() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    notice(`Exported ${rows.length} products to ${filename}`);
+    notice(`Exported ${rows.length} ${selected ? "selected " : ""}products to ${filename}`);
+  }
+
+  function exportData(fmt) {
+    exportRows(fmt, filteredProducts());
+  }
+
+  function exportSelectedData(fmt) {
+    const products = selectedProducts();
+    exportRows(fmt, products, true);
   }
 
   // -----------------------------------------------------------------------
@@ -4841,6 +4914,18 @@ function effectivePermissions() {
     });
     el.exportCsvBtn.addEventListener("click", () => exportData("csv"));
     el.exportJsonBtn.addEventListener("click", () => exportData("json"));
+    if (el.exportSelCsvBtn) el.exportSelCsvBtn.addEventListener("click", () => exportSelectedData("csv"));
+    if (el.exportSelJsonBtn) el.exportSelJsonBtn.addEventListener("click", () => exportSelectedData("json"));
+    if (el.chipMissingBtn) el.chipMissingBtn.addEventListener("click", () => toggleQuickFilter("missing"));
+    if (el.chipLowBtn) el.chipLowBtn.addEventListener("click", () => toggleQuickFilter("low"));
+    if (el.chipDiscontinuedBtn) el.chipDiscontinuedBtn.addEventListener("click", () => toggleQuickFilter("discontinued"));
+    if (el.clearFiltersBtn) el.clearFiltersBtn.addEventListener("click", () => {
+      state.quickFilters.clear();
+      writeLocal(QUICK_FILTERS_KEY, []);
+      state.query = "";
+      if (el.searchInput) el.searchInput.value = "";
+      render();
+    });
 
     el.addCatBtn.addEventListener("click", () => {
       state.modal = "cat";
@@ -5043,6 +5128,7 @@ function effectivePermissions() {
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
       "auditBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
       "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
+      "exportSelCsvBtn", "exportSelJsonBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
       "bulkCatModal", "bulkCatInfo", "bulkCatSelect", "bulkCatDiscSelect", "bulkCatError", "bulkCatCancel", "bulkCatApply",
       "manageCatModal", "manageCatList", "manageCatError", "manageCatClose",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
@@ -5090,6 +5176,11 @@ function effectivePermissions() {
       state.auditMarks = {};
     }
     state.mobileView = readLocal(MOBILE_VIEW_KEY, "cards") === "table" ? "table" : "cards";
+    const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
+    state.quickFilters = new Set(
+      Array.isArray(savedQuick)
+        ? savedQuick.filter((k) => ["missing", "low", "discontinued"].includes(k))
+        : []);
     const savedWidths = readLocal(COLUMN_WIDTHS_KEY, {});
     state.columnWidths = savedWidths && typeof savedWidths === "object" && !Array.isArray(savedWidths)
       ? savedWidths : {};

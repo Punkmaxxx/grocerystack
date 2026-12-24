@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7">
+  <script src="/ui.js"></script>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -49,17 +50,24 @@
   <div id="appView" class="app hidden">
     <div id="offlineBanner" class="offline-banner hidden">Offline — using this device's local backup copy. Changes are saved locally and will sync when the connection returns.</div>
     <header class="header">
-      <div>
+      <div class="header-left">
         <div class="app-nav"><a href="/">← Home</a><a href="/spoilage/">Spoilage Tracker →</a><a href="/co-pos/">CoPOS area →</a></div>
-        <h1>Barcode Inventory</h1>
-        <p class="sub">Scan products into labeled aisle databases</p>
+        <div class="title-line">
+          <h1>Barcode Inventory</h1>
+          <span class="sub">Scan products into labeled aisle databases</span>
+        </div>
       </div>
       <div class="header-right">
-        <div id="stats" class="stats">Loading…</div>
+        <div id="stats" class="stats stat-pill">Loading…</div>
         <div class="user-chip">
           <span id="userBadge" class="user-badge"></span>
           <button id="changePwBtn" class="link-btn" type="button">Change password</button>
         </div>
+        <select id="themeSelect" class="theme-select" aria-label="Appearance theme" title="Theme">
+          <option value="system">Theme: System</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark</option>
+        </select>
         <button id="logoutBtn" class="link-btn" type="button">Log out</button>
       </div>
     </header>
@@ -68,36 +76,59 @@
       <div class="toolbar-group">
         <label for="dbSelect">Database:</label>
         <select id="dbSelect" aria-label="Inventory database"></select>
-        <button id="newDbBtn" class="btn" type="button">+ New database</button>
-        <button id="manageDbBtn" class="btn" type="button">Manage databases…</button>
-        <button id="syncDataBtn" class="btn sync-data-btn" type="button" title="Sync local catalog copy with the cloud catalog: add local new items, bring cloud new items, merge both ways, or wipe local and refresh from cloud">Sync Data</button>
-      </div>
-      <div class="toolbar-actions">
-        <button id="editBtn" class="btn" type="button" disabled>Edit product…</button>
-        <button id="qtyPlusBtn" class="btn" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
-        <button id="qtyMinusBtn" class="btn" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
-        <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
-        <button id="relookupBtn" class="btn" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
-        <button id="coposPopulateBtn" class="btn" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
-        <button id="manageCatBtn" class="btn" type="button" title="Rename or delete product categories">Manage categories…</button>
-        <button id="addCatBtn" class="btn" type="button">+ Add category</button>
-        <button id="refreshBtn" class="btn" type="button">↻ Refresh</button>
-        <div class="export-group">
-          <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
-          <button id="exportJsonBtn" class="btn" type="button">Export JSON</button>
-        </div>
-      </div>
-    </div>
-    <div class="toolbar audit-row">
-      <div class="toolbar-group">
-        <span class="toolbar-label">Audit modes:</span>
-        <button id="auditBtn" class="btn audit-btn" type="button" aria-pressed="false" title="Audit catalog mode: scan a whole aisle; UPCs already in this database are ignored (no quantity change), new UPCs are added once and queued for lookup; green = new audit item, orange = existing item not scanned">Audit catalog</button>
-        <button id="inventoryAuditBtn" class="btn audit-inventory-btn" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; Enter saves, or it auto-saves and closes after 5 seconds; scanning the next UPC saves and advances">Audit inventory</button>
-        <button id="anomaliesBtn" class="btn anomalies-btn" type="button" title="Show only catalog audit anomalies: new items added during Audit catalog and existing items not scanned">Anomalies</button>
-        <button id="undoBtn" class="btn undo-btn" type="button" title="List your last 10 edits in this database and selectively undo one or more">Undo changes…</button>
-        <button id="dataQualityBtn" class="btn" type="button" title="Data quality reports: duplicate UPCs across aisles, missing vendor/cost/category, GS1 validation, bulk enrichment preview">Data quality…</button>
-        <button id="bulkCatBtn" class="btn" type="button" disabled title="Move selected products to another aisle database (and optionally change discontinued status)">Move to:</button>
-        <span class="hint">Audit catalog: green = new, orange = unscanned · Anomalies lists both</span>
+        <details class="menu-btn" id="databasesMenu">
+          <summary class="btn">Databases ▾</summary>
+          <div class="menu-panel">
+            <button id="newDbBtn" class="btn menu-item" type="button">+ New database…</button>
+            <button id="manageDbBtn" class="btn menu-item" type="button">Edit databases…</button>
+            <button id="bulkCatBtn" class="btn menu-item" type="button" disabled title="Move selected products to another aisle database (and optionally change discontinued status)">Move to:…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="syncMenu">
+          <summary class="btn">Sync ▾</summary>
+          <div class="menu-panel">
+            <button id="syncDataBtn" class="btn sync-data-btn menu-item" type="button" title="Sync local catalog copy with the cloud catalog: add local new items, bring cloud new items, merge both ways, or wipe local and refresh from cloud">Sync Data…</button>
+            <button id="refreshBtn" class="btn menu-item" type="button">↻ Refresh</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="productMenu">
+          <summary class="btn">Product ▾</summary>
+          <div class="menu-panel">
+            <button id="editBtn" class="btn menu-item" type="button" disabled>Details…</button>
+            <button id="qtyPlusBtn" class="btn menu-item" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
+            <button id="qtyMinusBtn" class="btn menu-item" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
+            <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
+            <button id="relookupBtn" class="btn menu-item" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
+            <button id="coposPopulateBtn" class="btn menu-item" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
+            <div class="menu-sep"></div>
+            <button id="exportCsvBtn" class="btn menu-item" type="button">Export CSV…</button>
+            <button id="exportJsonBtn" class="btn menu-item" type="button">Export JSON…</button>
+            <button id="exportSelCsvBtn" class="btn menu-item" type="button" disabled>Export selected as CSV…</button>
+            <button id="exportSelJsonBtn" class="btn menu-item" type="button" disabled>Export selected as JSON…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="toolsMenu">
+          <summary class="btn">Tools ▾</summary>
+          <div class="menu-panel" id="toolsMenuPanel">
+            <button id="dataQualityBtn" class="btn menu-item" type="button" title="Data quality reports: duplicate UPCs across aisles, missing vendor/cost/category, GS1 validation, bulk enrichment preview">Data quality…</button>
+            <button id="undoBtn" class="btn menu-item" type="button" title="List your last 10 edits in this database and selectively undo one or more">Undo changes…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="categoriesMenu">
+          <summary class="btn">Categories ▾</summary>
+          <div class="menu-panel">
+            <button id="addCatBtn" class="btn menu-item" type="button">+ Add category…</button>
+            <button id="manageCatBtn" class="btn menu-item" type="button" title="Rename or delete product categories">Manage categories…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="auditMenu">
+          <summary class="btn">Audit ▾</summary>
+          <div class="menu-panel">
+            <button id="auditBtn" class="btn audit-btn menu-item" type="button" aria-pressed="false" title="Audit catalog mode: scan a whole aisle; UPCs already in this database are ignored (no quantity change), new UPCs are added once and queued for lookup; green = new audit item, orange = existing item not scanned">Audit catalog</button>
+            <button id="inventoryAuditBtn" class="btn audit-inventory-btn menu-item" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; Enter saves, or it auto-saves and closes after 5 seconds; scanning the next UPC saves and advances">Audit inventory</button>
+            <button id="anomaliesBtn" class="btn anomalies-btn menu-item" type="button" title="Show only catalog audit anomalies: new items added during Audit catalog and existing items not scanned">Anomalies</button>
+          </div>
+        </details>
       </div>
     </div>
     <div id="auditLegend" class="audit-legend hidden">
@@ -125,6 +156,14 @@
       <input id="searchInput" type="search" autocomplete="off"
              placeholder="UPC, product, brand, vendor, category, size">
     </div>
+    <div class="chip-row" aria-label="Quick filters">
+      <span class="hint">Quick filters:</span>
+      <button id="chipMissingBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products missing lookup status, vendor, category, cost or SRP">Missing info</button>
+      <button id="chipLowBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Low or out-of-stock quantities (≤2 units)">Low stock</button>
+      <button id="chipDiscontinuedBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products flagged discontinued">Discontinued</button>
+      <button id="clearFiltersBtn" class="btn" type="button">Clear filters</button>
+      <span id="matchCount" class="hint"></span>
+    </div>
     <div class="mobile-sort-row" id="mobileSortRow">
       <label for="mobileSortSelect">Sort</label>
       <select id="mobileSortSelect" aria-label="Sort products"></select>
@@ -135,10 +174,6 @@
       </div>
     </div>
     <div id="notice" class="notice" aria-live="polite"></div>
-    <details id="activityPanel" class="activity-panel">
-      <summary>Recent activity / changes by user</summary>
-      <div id="activityList" class="activity-list">Loading…</div>
-    </details>
 
     <div class="table-wrap card">
       <table id="entriesTable">
@@ -149,6 +184,11 @@
         No products in this database yet. Scan a product to add the first one.
       </div>
     </div>
+
+    <details id="activityPanel" class="activity-panel card">
+      <summary><span class="activity-title">Activity Log</span><span class="activity-toggle">Show log</span></summary>
+      <div id="activityList" class="activity-list">Loading…</div>
+    </details>
   </div>
 
   <!-- Product details modal -->

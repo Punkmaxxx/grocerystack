@@ -363,6 +363,8 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
 
 One Cloudflare Worker + D1 backend now serves both apps:
 
+**Shared UI parity (2026-12-24):** both web apps mirror the desktop suite with compact title+subtitle headers, a stats pill, and a **Theme: System / Light / Dark** selector (shared light/dark palette in `public/ui.js`); grouped dropdown toolbars (inventory `Databases / Sync / Product / Tools / Categories / Audit`, spoilage `Entries / Email / Data`); quick-filter chips with match counts; selected-row CSV/JSON export; a collapsible bottom **Activity Log** (Show log / Hide log, per app); spoilage **expiration dashboard cards** (next-7-day unit bars, red-flag card, waste trend) that filter the list on click; and Ctrl/Shift-click multi-select rows with bulk **Thrown away selected**, **Delete selected**, and **Export selected**. Service worker shell v54; web tests **119/119**.
+
 - **`/spoilage/`** — Spoilage Tracker web UI: mode toggle (Delivery check-in
   / Inventory check), scanner-burst capture, scan -> reference lookup ->
   delivery popup (date + stock + location + current stock total) or inventory

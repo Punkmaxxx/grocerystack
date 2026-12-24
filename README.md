@@ -131,10 +131,13 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results: data/Tk — inventory 172/172, spoilage 58/58, copos-sim
-42/42, copos-bridge 55/55 + integration 1/1; PySide6 — inventory_qt 174/174,
-spoilage_qt 42/42, copos_sim_qt 33/33, copos_bridge_qt 34/34, suiteqt 36/36 in
-each app; web 112/112 — all passing after sanitization.
+Snapshot test results (2026-12-24): data/Tk — inventory 172/172, spoilage 58/58, copos-sim
+42/42, copos-bridge 55/55 + integration 1/1; PySide6 — inventory_qt 188/188,
+spoilage_qt 53/53, copos_sim_qt 39/39, copos_bridge_qt 40/40, suiteqt 53/53 in
+each app; web 119/119 (adds `tests/ui-parity.test.mjs`: shared light/dark/system
+theme, desktop-congruent compact headers + dropdown toolbars, quick filters,
+spoilage dashboard cards, multi-select bulk actions; web shell bumped) — all
+passing after sanitization.
 
 ## License
 

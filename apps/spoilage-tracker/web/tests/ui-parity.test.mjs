@@ -1,0 +1,221 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const uiJs = readFileSync(path.join(ROOT, "public/ui.js"), "utf8");
+const invHtml = readFileSync(path.join(ROOT, "public/inventory/index.html"), "utf8");
+const spoHtml = readFileSync(path.join(ROOT, "public/spoilage/index.html"), "utf8");
+const invCss = readFileSync(path.join(ROOT, "public/inventory/style.css"), "utf8");
+const spoCss = readFileSync(path.join(ROOT, "public/spoilage/style.css"), "utf8");
+const invJs = readFileSync(path.join(ROOT, "public/inventory/app.js"), "utf8");
+const spoJs = readFileSync(path.join(ROOT, "public/spoilage/app.js"), "utf8");
+const swJs = readFileSync(path.join(ROOT, "public/sw.js"), "utf8");
+const priceJs = readFileSync(path.join(ROOT, "public/price-batches.js"), "utf8");
+const categoryJs = readFileSync(path.join(ROOT, "public/category-changes.js"), "utf8");
+
+function loadSuiteUi({ systemDark = false } = {}) {
+  const storage = new Map();
+  const events = [];
+  const root = { dataset: {}, style: {} };
+  const document = {
+    readyState: "loading",
+    documentElement: root,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  const window = {
+    matchMedia: () => ({ matches: systemDark, addEventListener: () => {} }),
+    dispatchEvent: (ev) => events.push(ev),
+    addEventListener: () => {},
+    innerWidth: 1024, innerHeight: 768,
+  };
+  const context = {
+    window,
+    document,
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    console,
+  };
+  vm.runInNewContext(uiJs, context, { filename: "ui.js" });
+  return { api: window.SuiteUi, root, storage, events };
+}
+
+test("shared web UI kit resolves light/dark/system themes and persists the mode", () => {
+  const { api, root, storage, events } = loadSuiteUi({ systemDark: true });
+  assert.ok(api, "window.SuiteUi exported");
+  assert.deepEqual([...api.themes], ["system", "light", "dark"]);
+  assert.equal(api.getTheme(), "system");
+  assert.equal(api.resolveTheme("dark"), "dark");
+  assert.equal(api.resolveTheme("light"), "light");
+  assert.equal(api.resolveTheme("system"), "dark");
+  assert.equal(api.applyTheme("dark"), "dark");
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(root.dataset.themeMode, "dark");
+  assert.equal(storage.get(api.storageKey), "dark");
+  assert.equal(events.at(-1).detail.resolved, "dark");
+  assert.equal(api.applyTheme("light"), "light");
+  assert.equal(root.dataset.theme, "light");
+  assert.equal(storage.get(api.storageKey), "light");
+  assert.equal(api.applyTheme("system"), "dark");
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(root.dataset.themeMode, "system");
+});
+
+test("web UI kit provides dropdown menu and collapsible Activity Log helpers", () => {
+  assert.match(uiJs, /details\.menu-btn/);
+  assert.match(uiJs, /function positionMenu\(details\)/);
+  assert.match(uiJs, /function closeMenus\(except\)/);
+  assert.match(uiJs, /document\.addEventListener\("keydown"/);
+  assert.match(uiJs, /ev\.key === "Escape"/);
+  assert.match(uiJs, /function wireActivityPanels\(\)/);
+  assert.match(uiJs, /details\.activity-panel/);
+  assert.match(uiJs, /toggle\.textContent = details\.open \? "Hide log" : "Show log"/);
+  assert.match(uiJs, /spoil_theme_v1/);
+  assert.match(uiJs, /spoil_activity_open_v1/);
+});
+
+test("both web apps share compact headers, theme selector, grouped dropdown toolbars and collapsible log", () => {
+  for (const html of [invHtml, spoHtml]) {
+    assert.match(html, /<script src="\/ui\.js"><\/script>/);
+    assert.match(html, /id="themeSelect"/);
+    assert.match(html, /<option value="system">Theme: System<\/option>/);
+    assert.match(html, /<option value="light">Theme: Light<\/option>/);
+    assert.match(html, /<option value="dark">Theme: Dark<\/option>/);
+    assert.match(html, /class="title-line"/);
+    assert.match(html, /id="stats" class="stats stat-pill"/);
+    assert.match(html, /<details class="menu-btn"/);
+    assert.match(html, /class="menu-panel"/);
+    assert.match(html, /menu-item/);
+    // Activity log lives at the bottom, collapsed by default with Show/Hide wording.
+    assert.ok(html.indexOf('id="activityPanel"') > html.indexOf('id="entriesTable"'),
+      "activity panel should sit below the table");
+    assert.match(html, /<details id="activityPanel" class="activity-panel card">/);
+    assert.match(html, /class="activity-toggle">Show log<\/span>/);
+    // Quick filters (desktop chips parity)
+    assert.match(html, /id="clearFiltersBtn"/);
+    assert.match(html, /id="matchCount"/);
+    assert.match(html, /class="btn filter-chip"/);
+    // Selected-row export actions
+    assert.match(html, /id="exportSelCsvBtn"/);
+    assert.match(html, /id="exportSelJsonBtn"/);
+  }
+});
+
+test("inventory web toolbar mirrors desktop menus and adds quick filters + export selected", () => {
+  for (const id of [
+    "databasesMenu", "syncMenu", "productMenu", "toolsMenu", "categoriesMenu", "auditMenu",
+  ]) {
+    assert.match(invHtml, new RegExp(`id="${id}"`));
+  }
+  assert.match(invHtml, /<summary class="btn">Databases ▾<\/summary>/);
+  assert.match(invHtml, /<summary class="btn">Sync ▾<\/summary>/);
+  assert.match(invHtml, /<summary class="btn">Product ▾<\/summary>/);
+  assert.match(invHtml, /<summary class="btn">Tools ▾<\/summary>/);
+  assert.match(invHtml, /<summary class="btn">Categories ▾<\/summary>/);
+  assert.match(invHtml, /<summary class="btn">Audit ▾<\/summary>/);
+  assert.match(invHtml, /id="chipMissingBtn"[^>]*>Missing info</);
+  assert.match(invHtml, /id="chipLowBtn"[^>]*>Low stock</);
+  assert.match(invHtml, /id="chipDiscontinuedBtn"[^>]*>Discontinued</);
+  // Every old button id remains reachable inside the menus.
+  for (const id of [
+    "newDbBtn", "manageDbBtn", "bulkCatBtn", "syncDataBtn", "refreshBtn", "editBtn",
+    "qtyPlusBtn", "qtyMinusBtn", "deleteBtn", "relookupBtn",
+    "dataQualityBtn", "undoBtn", "addCatBtn", "manageCatBtn", "auditBtn",
+    "inventoryAuditBtn", "anomaliesBtn", "exportCsvBtn", "exportJsonBtn",
+  ]) {
+    assert.match(invHtml, new RegExp(`id="${id}"`));
+  }
+  // CoPOS populate stays a full-stack-only extra (stripped in Groceryslim).
+  assert.ok(!invHtml.includes('id="coposPopulateBtn"') ||
+    /id="coposPopulateBtn"[^>]*menu-item/.test(invHtml));
+  assert.match(invJs, /QUICK_FILTERS_KEY = "inventory_quick_filters_v1"/);
+  assert.match(invJs, /function productMissingInfo\(p\)/);
+  assert.match(invJs, /function productMatchesQuickFilters\(p\)/);
+  assert.match(invJs, /active\.has\("missing"\)/);
+  assert.match(invJs, /active\.has\("low"\)/);
+  assert.match(invJs, /active\.has\("discontinued"\)/);
+  assert.match(invJs, /function toggleQuickFilter\(key\)/);
+  assert.match(invJs, /function exportSelectedData\(fmt\)/);
+  assert.match(invJs, /inventory-selected-\$\{stamp\}/);
+  assert.match(invJs, /el\.matchCount\.textContent/);
+  assert.match(priceJs, /#toolsMenuPanel, #spoilToolsMenuPanel/);
+  assert.match(categoryJs, /#toolsMenuPanel, #spoilToolsMenuPanel/);
+});
+
+test("spoilage web app adds dashboard cards, quick filters and multi-select bulk actions", () => {
+  assert.match(spoHtml, /id="entriesMenu"/);
+  assert.match(spoHtml, /id="emailMenu"/);
+  assert.match(spoHtml, /id="dataMenu"/);
+  assert.match(spoHtml, /<summary class="btn">Entries ▾<\/summary>/);
+  assert.match(spoHtml, /<summary class="btn">Email ▾<\/summary>/);
+  assert.match(spoHtml, /<summary class="btn">Data ▾<\/summary>/);
+  assert.match(spoHtml, /id="spoilageDashboard"/);
+  assert.match(spoHtml, /id="dashboardBars"/);
+  assert.match(spoHtml, /id="dashboardRedCard"/);
+  assert.match(spoHtml, /id="dashboardWasteValue"/);
+  assert.match(spoHtml, /id="chipExpiringBtn"/);
+  assert.match(spoHtml, /id="chipExpiredBtn"/);
+  assert.match(spoHtml, /id="chipBackstockBtn"/);
+  assert.match(spoHtml, /id="chipShelfBtn"/);
+
+  assert.match(spoJs, /QUICK_FILTERS_KEY = "spoilage_quick_filters_v1"/);
+  assert.match(spoJs, /selectedIds: new Set\(\)/);
+  assert.match(spoJs, /function groupMatchesFilters\(g\)/);
+  assert.match(spoJs, /function toggleQuickFilter\(key\)/);
+  assert.match(spoJs, /function buildDashboardData\(\)/);
+  assert.match(spoJs, /function renderDashboard\(\)/);
+  assert.match(spoJs, /dash-bar level-\$\{day\.level\}/);
+  assert.match(spoJs, /state\.dashboardDayFilter = state\.dashboardDayFilter === day\.date \? null : day\.date/);
+  assert.match(spoJs, /state\.dashboardRedFlagOnly = !state\.dashboardRedFlagOnly/);
+  assert.match(spoJs, /dashboardFilterHint/);
+  assert.match(spoJs, /function selectEntry\(id, ev\)/);
+  assert.match(spoJs, /ev\.ctrlKey \|\| ev\.metaKey/);
+  assert.match(spoJs, /ev\.shiftKey/);
+  assert.match(spoJs, /function selectedGroupsForState\(\)/);
+  assert.match(spoJs, /function bulkThrowAwayGroups\(groups\)/);
+  assert.match(spoJs, /function deleteGroups\(groups\)/);
+  assert.match(spoJs, /function exportSelectedData\(fmt\)/);
+  assert.match(spoJs, /spoilage-selected-\$\{stamp\}/);
+  assert.match(spoJs, /Mark all remaining units in \$\{groups\.length\} selected entry/);
+  assert.match(spoJs, /Delete \$\{groups\.length\} selected entries/);
+  assert.match(spoJs, /Thrown away selected \(\$\{groups\.length\}\)/);
+});
+
+test("web styles ship the desktop light/dark palette, menu buttons, chips, dashboard and activity log", () => {
+  for (const css of [invCss, spoCss]) {
+    assert.match(css, /:root\[data-theme="dark"\]/);
+    assert.match(css, /--bg: #1c1c1e/);
+    assert.match(css, /--card: #2c2c2e/);
+    assert.match(css, /--accent: #0a84ff/);
+    assert.match(css, /--secondary: #c2c2c7/);
+    assert.match(css, /--row-selected: #1e3a5f/);
+    assert.match(css, /\.stat-pill/);
+    assert.match(css, /\.theme-select/);
+    assert.match(css, /\.menu-btn > summary/);
+    assert.match(css, /\.menu-panel \.menu-item/);
+    assert.match(css, /\.filter-chip\[aria-pressed="true"\]/);
+    assert.match(css, /\.activity-panel\.card/);
+    assert.match(css, /\.activity-toggle/);
+    assert.match(css, /\.btn:disabled \{ opacity: 1; color: var\(--secondary\)/);
+  }
+  assert.match(spoCss, /\.spoilage-dashboard/);
+  assert.match(spoCss, /\.dash-bars/);
+  assert.match(spoCss, /\.dash-bar-fill/);
+  assert.match(spoCss, /\.dash-button\[aria-pressed="true"\]/);
+  assert.match(spoCss, /\.dash-card \{/);
+});
+
+test("service worker caches the shared UI kit and bumps the shell version", () => {
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v54|groceryslim-shell-v6)"/);
+  assert.match(swJs, /"\/ui\.js"/);
+});

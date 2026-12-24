@@ -55,7 +55,26 @@
     if (!right) return;
     const show = Boolean(state.session && canUse());
     let wrap = headerContainer();
-    if (!show) { if (wrap) wrap.remove(); return; }
+    const menuBtn = $("#pbMenuBtn");
+    if (!show) {
+      if (wrap) wrap.remove();
+      if (menuBtn) menuBtn.remove();
+      return;
+    }
+    const panel = document.querySelector("#toolsMenuPanel, #spoilToolsMenuPanel");
+    if (panel) {
+      if (wrap) wrap.remove();
+      if (menuBtn) return;
+      const btn = document.createElement("button");
+      btn.id = "pbMenuBtn";
+      btn.type = "button";
+      btn.className = "btn menu-item wf-btn";
+      btn.dataset.pbOpen = "1";
+      btn.textContent = "Price batches…";
+      btn.addEventListener("click", (ev) => { ev.preventDefault(); openModal(); });
+      panel.appendChild(btn);
+      return;
+    }
     if (wrap) return;
     wrap = document.createElement("div");
     wrap.id = "pbHeaderActions";

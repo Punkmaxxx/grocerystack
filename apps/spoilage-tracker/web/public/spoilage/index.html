@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7">
+  <script src="/ui.js"></script>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -48,17 +49,24 @@
   <div id="appView" class="app hidden">
     <div id="offlineBanner" class="offline-banner hidden">Offline — using this device's local backup copy. Changes are saved locally and will sync when the connection returns.</div>
     <header class="header">
-      <div>
+      <div class="header-left">
         <div class="app-nav"><a href="/">← Home</a><a href="/inventory/">Barcode Inventory →</a><a href="/co-pos/">CoPOS area →</a></div>
-        <h1>Spoilage Tracker</h1>
-        <p class="sub">Expiration-date &amp; incoming-stock log</p>
+        <div class="title-line">
+          <h1>Spoilage Tracker</h1>
+          <span class="sub">Expiration-date &amp; incoming-stock log</span>
+        </div>
       </div>
       <div class="header-right">
-        <div id="stats" class="stats">Loading…</div>
+        <div id="stats" class="stats stat-pill">Loading…</div>
         <div class="user-chip">
           <span id="userBadge" class="user-badge"></span>
           <button id="changePwBtn" class="link-btn" type="button">Change password</button>
         </div>
+        <select id="themeSelect" class="theme-select" aria-label="Appearance theme" title="Theme">
+          <option value="system">Theme: System</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark</option>
+        </select>
         <button id="logoutBtn" class="link-btn" type="button">Log out</button>
       </div>
     </header>
@@ -67,22 +75,36 @@
       <div class="toolbar-group">
         <label for="sourceFilter">Reference database:</label>
         <select id="sourceFilter" aria-label="Reference database"></select>
-      </div>
-      <div class="toolbar-actions">
-        <button id="editBtn" class="btn" type="button" disabled>Edit entry…</button>
-        <button id="detailsBtn" class="btn" type="button" disabled>Details…</button>
-        <button id="deleteBtn" class="btn" type="button" disabled>Delete</button>
-        <button id="throwBtn" class="btn" type="button" disabled>Thrown away…</button>
-        <button id="auditBtn" class="btn" type="button" disabled title="Admin only — quick shelf/backstock recount">Audit stock…</button>
-        <button id="undoBtn" class="btn undo-btn" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
-        <button id="reportBtn" class="btn" type="button">Expiring report…</button>
-        <button id="sendEmailBtn" class="btn" type="button">Send email</button>
-        <button id="recipientsBtn" class="btn" type="button">Report recipients…</button>
-        <button id="refreshBtn" class="btn" type="button">↻ Refresh</button>
-        <div class="export-group">
-          <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
-          <button id="exportJsonBtn" class="btn" type="button">Export JSON</button>
-        </div>
+        <details class="menu-btn" id="entriesMenu">
+          <summary class="btn">Entries ▾</summary>
+          <div class="menu-panel">
+            <button id="detailsBtn" class="btn menu-item" type="button" disabled>Details…</button>
+            <button id="editBtn" class="btn menu-item" type="button" disabled>Edit entry…</button>
+            <button id="throwBtn" class="btn menu-item" type="button" disabled>Thrown away…</button>
+            <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
+            <button id="auditBtn" class="btn menu-item" type="button" disabled title="Admin only — quick shelf/backstock recount">Audit stock…</button>
+            <button id="undoBtn" class="btn undo-btn menu-item" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="emailMenu">
+          <summary class="btn">Email ▾</summary>
+          <div class="menu-panel">
+            <button id="sendEmailBtn" class="btn menu-item" type="button">Send email</button>
+            <button id="recipientsBtn" class="btn menu-item" type="button">Email recipients…</button>
+          </div>
+        </details>
+        <details class="menu-btn" id="dataMenu">
+          <summary class="btn">Data ▾</summary>
+          <div class="menu-panel" id="spoilToolsMenuPanel">
+            <button id="refreshBtn" class="btn menu-item" type="button">↻ Refresh</button>
+            <button id="reportBtn" class="btn menu-item" type="button">Expiring report…</button>
+            <div class="menu-sep"></div>
+            <button id="exportCsvBtn" class="btn menu-item" type="button">Export CSV…</button>
+            <button id="exportJsonBtn" class="btn menu-item" type="button">Export JSON…</button>
+            <button id="exportSelCsvBtn" class="btn menu-item" type="button" disabled>Export selected as CSV…</button>
+            <button id="exportSelJsonBtn" class="btn menu-item" type="button" disabled>Export selected as JSON…</button>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -110,17 +132,39 @@
       <input id="searchInput" type="search" autocomplete="off"
              placeholder="product, brand, UPC, category, source">
     </div>
+    <div class="chip-row" aria-label="Quick filters">
+      <span class="hint">Quick filters:</span>
+      <button id="chipExpiringBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Expired, today, tomorrow or in two days">Expiring ≤3d</button>
+      <button id="chipExpiredBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Already expired lots only">Expired</button>
+      <button id="chipBackstockBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Rows with remaining backstock and no shelf stock">Backstock only</button>
+      <button id="chipShelfBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Rows with remaining shelf stock and no backstock">Shelf only</button>
+      <button id="clearFiltersBtn" class="btn" type="button">Clear filters</button>
+      <span id="matchCount" class="hint"></span>
+      <span id="dashboardFilterHint" class="hint"></span>
+    </div>
     <div class="mobile-sort-row" id="mobileSortRow">
       <label for="mobileSortSelect">Sort</label>
       <select id="mobileSortSelect" aria-label="Sort entries"></select>
       <button id="mobileSortDirBtn" class="btn" type="button" aria-label="Toggle sort direction">↑</button>
     </div>
     <div id="notice" class="notice" aria-live="polite"></div>
+    <section id="spoilageDashboard" class="spoilage-dashboard card" aria-label="Expiration overview">
+      <div class="dash-chart">
+        <div class="dash-title">Next 7 days · units expiring</div>
+        <div id="dashboardBars" class="dash-bars" role="group" aria-label="Next 7 days units expiring"></div>
+      </div>
+      <button id="dashboardRedCard" class="dash-card dash-button" type="button" aria-pressed="false">
+        <span class="dash-title">Red flags (3–4 days)</span>
+        <span id="dashboardRedValue" class="dash-value">0</span>
+        <span id="dashboardRedSub" class="dash-sub">none</span>
+      </button>
+      <div class="dash-card">
+        <span class="dash-title">Waste trend (7 days)</span>
+        <span id="dashboardWasteValue" class="dash-value">0 units</span>
+        <span id="dashboardWasteDelta" class="dash-sub">→ same as prior 7d</span>
+      </div>
+    </section>
     <div id="redFlagBanner" class="red-flag-banner hidden"></div>
-    <details id="activityPanel" class="activity-panel">
-      <summary>Recent activity / changes by user</summary>
-      <div id="activityList" class="activity-list">Loading…</div>
-    </details>
 
     <div class="table-wrap card">
       <table id="entriesTable">
@@ -131,6 +175,11 @@
         No expiration entries match. Scan a product to log its expiration date and stock.
       </div>
     </div>
+
+    <details id="activityPanel" class="activity-panel card">
+      <summary><span class="activity-title">Activity Log</span><span class="activity-toggle">Show log</span></summary>
+      <div id="activityList" class="activity-list">Loading…</div>
+    </details>
   </div>
 
   <!-- Log / edit expiration modal -->

@@ -10,8 +10,69 @@
   --border: #d2d2d7;
   --separator: #e5e5ea;
   --red: #b3261e;
+  --green: #34c759;
+  --orange: #ff9500;
+  --row-odd: #fafafa;
+  --row-hover: #f2f7ff;
+  --row-selected: #dcecff;
+  --ok-bg: #dcfce7;
+  --ok-fg: #166534;
+  --warn-bg: #fef3c7;
+  --warn-fg: #92400e;
+  --bad-bg: #fee2e2;
+  --bad-fg: #991b1b;
+  --expired-bg: #ffd6d6;
+  --expired-fg: #7f1d1d;
+  --today-bg: #fee2e2;
+  --today-fg: #991b1b;
+  --tomorrow-bg: #ffedd5;
+  --tomorrow-fg: #9a3412;
+  --two-days-bg: #fef9c3;
+  --two-days-fg: #854d0e;
+  --banner-bg: #fff1cc;
+  --banner-fg: #6b4a00;
+  --banner-border: #f0d48a;
+  --danger-hover-bg: #ffe5e3;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: "SF Mono", Menlo, Consolas, monospace;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1c1e;
+  --card: #2c2c2e;
+  --sidebar: #3a3a3c;
+  --accent: #0a84ff;
+  --accent-hover: #409cff;
+  --text: #f2f2f7;
+  --secondary: #c2c2c7;
+  --tertiary: #6e6e73;
+  --border: #48484a;
+  --separator: #38383a;
+  --red: #ff7b72;
+  --green: #30d158;
+  --orange: #ff9f0a;
+  --row-odd: #252527;
+  --row-hover: #303033;
+  --row-selected: #1e3a5f;
+  --ok-bg: #14532d;
+  --ok-fg: #86efac;
+  --warn-bg: #4a3a12;
+  --warn-fg: #fcd34d;
+  --bad-bg: #5b1f1f;
+  --bad-fg: #fca5a5;
+  --expired-bg: #4a1f1f;
+  --expired-fg: #ffb4ab;
+  --today-bg: #442024;
+  --today-fg: #ffb4ab;
+  --tomorrow-bg: #4a2a18;
+  --tomorrow-fg: #ffc49b;
+  --two-days-bg: #413c16;
+  --two-days-fg: #f5df7a;
+  --banner-bg: #3a2e14;
+  --banner-fg: #ffd60a;
+  --banner-border: #a67c2e;
+  --danger-hover-bg: #4a1f1c;
 }
 
 * { box-sizing: border-box; }
@@ -437,3 +498,142 @@ body.modal-open { overflow: hidden; }
 .undo-item.selected::after { content: "✓ selected"; align-self: flex-end; font-size: 11px; font-weight: 700; color: var(--accent); }
 .undo-item .undo-time { font-size: 12px; color: var(--secondary); }
 .undo-item .undo-summary { font-size: 14px; line-height: 1.35; }
+
+/* ---------- UI parity with desktop: compact header, dropdown menus, dashboard, chips, Activity Log ---------- */
+.header { align-items: flex-start; gap: 8px 14px; margin-bottom: 8px; }
+.header-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.header-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; text-align: left; }
+.app-nav { margin-bottom: 0; gap: 10px; font-size: 11px; }
+.title-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.title-line h1 { font-size: 21px; letter-spacing: -0.015em; }
+.title-line .sub { margin: 0; }
+.sub { margin: 0; }
+.stats { margin: 0; }
+.stat-pill {
+  background: var(--sidebar); color: var(--text); border-radius: 8px;
+  padding: 4px 9px; font-size: 12px; font-weight: 600; line-height: 1.25;
+  max-width: min(680px, 100%); text-align: left; white-space: normal;
+}
+.theme-select {
+  font-size: 12px; min-height: 30px; padding: 4px 7px; border-radius: 8px;
+  background: var(--card); color: var(--text); border: 1px solid var(--border);
+}
+.toolbar { gap: 6px 8px; margin-bottom: 2px; }
+.toolbar-group { gap: 6px; }
+.rule { margin: 8px 0; }
+.scan-row, .search-row { margin: 6px 0; }
+.notice { margin: 2px 0 6px; }
+.chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; }
+.filter-chip { padding: 3px 10px; min-height: 30px; border-radius: 14px; font-size: 12px; color: var(--text); border: 1px solid var(--border); background: var(--card); }
+.filter-chip:hover { background: var(--sidebar); }
+.filter-chip[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+.chip-row #clearFiltersBtn { border-radius: 8px; color: var(--secondary); }
+
+.menu-btn { position: relative; display: inline-block; }
+.menu-btn > summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+.menu-btn > summary::-webkit-details-marker { display: none; }
+.menu-btn[open] > summary { background: var(--sidebar); }
+.menu-btn > .menu-panel {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 140;
+  display: flex; flex-direction: column; gap: 2px; min-width: 210px;
+  width: max-content; max-width: min(290px, calc(100vw - 16px)); padding: 6px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
+}
+.menu-panel .menu-item {
+  width: 100%; background: transparent; color: var(--text); border: 0;
+  border-radius: 6px; text-align: left; justify-content: flex-start;
+  min-height: 32px; padding: 6px 9px; font-weight: 500; white-space: nowrap;
+}
+.menu-panel .menu-item:hover { background: var(--separator); }
+.menu-panel .menu-item:disabled { background: transparent; color: var(--secondary); }
+.menu-sep { height: 1px; background: var(--separator); margin: 4px 6px; }
+
+.activity-panel.card { margin: 10px 0 2px; padding: 0; overflow: hidden; background: var(--card); }
+.activity-panel > summary {
+  display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer;
+  user-select: none; padding: 8px 12px; font-size: 12px; color: var(--text);
+}
+.activity-panel > summary::-webkit-details-marker { display: none; }
+.activity-title { font-weight: 700; }
+.activity-toggle { margin-left: auto; color: var(--accent); font-weight: 500; }
+.activity-panel .activity-list { margin: 0; padding: 0 12px 10px; max-height: 180px; }
+.activity-panel:not([open]) .activity-list { display: none; }
+
+/* Expiration dashboard cards (desktop #14 parity) */
+.spoilage-dashboard { display: flex; gap: 10px; align-items: stretch; padding: 10px; margin: 4px 0 8px; }
+.dash-chart { flex: 1 1 auto; min-width: 160px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dash-title { font-size: 11px; font-weight: 600; color: var(--secondary); }
+.dash-bars { display: flex; align-items: flex-end; gap: 6px; height: 62px; }
+.dash-bar {
+  flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column;
+  align-items: center; justify-content: flex-end; gap: 2px; background: transparent;
+  border: 0; padding: 2px 1px; cursor: pointer; font: inherit; color: var(--text);
+  border-radius: 6px;
+}
+.dash-bar:hover { background: var(--separator); }
+.dash-bar.active { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dash-bar-count { font-size: 11px; font-weight: 600; line-height: 1; }
+.dash-bar-fill { width: 100%; min-height: 4px; border-radius: 4px 4px 2px 2px; background: var(--separator); }
+.dash-bar.level-expired .dash-bar-fill { background: var(--red); }
+.dash-bar.level-today .dash-bar-fill { background: var(--red); }
+.dash-bar.level-tomorrow .dash-bar-fill { background: var(--orange); }
+.dash-bar.level-two_days .dash-bar-fill { background: var(--warn-fg); }
+.dash-bar.level-upcoming .dash-bar-fill { background: var(--green); }
+.dash-bar-label { font-size: 10px; color: var(--secondary); white-space: nowrap; }
+.dash-card {
+  flex: 0 0 auto; min-width: 140px; max-width: 200px; display: flex; flex-direction: column;
+  gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); color: var(--text); text-align: left; font: inherit;
+}
+.dash-button { cursor: pointer; }
+.dash-button:hover { border-color: var(--accent); }
+.dash-button[aria-pressed="true"] { border: 2px solid var(--red); }
+.dash-value { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.dash-value.bad { color: var(--red); }
+.dash-value.good { color: var(--green); }
+.dash-sub { font-size: 11px; color: var(--secondary); white-space: normal; }
+
+/* Readable disabled controls in both themes */
+.btn:disabled { opacity: 1; color: var(--secondary); background: var(--sidebar); cursor: default; }
+.btn.primary:disabled { background: var(--sidebar); color: var(--secondary); border: 1px solid var(--border); }
+.menu-panel .btn:disabled { background: transparent; }
+
+/* Dark theme overrides for historically hardcoded light colors */
+:root[data-theme="dark"] input[type="text"],
+:root[data-theme="dark"] input[type="search"],
+:root[data-theme="dark"] input[type="password"],
+:root[data-theme="dark"] input[type="date"],
+:root[data-theme="dark"] input[type="number"],
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea,
+:root[data-theme="dark"] .modal-card { background: var(--card); color: var(--text); }
+:root[data-theme="dark"] .offline-banner,
+:root[data-theme="dark"] .red-flag-banner,
+:root[data-theme="dark"] .report-flags { background: var(--banner-bg); color: var(--banner-fg); border-color: var(--banner-border); }
+:root[data-theme="dark"] .red-flag-banner strong { color: var(--banner-fg); }
+:root[data-theme="dark"] thead th { background: var(--sidebar); color: var(--text); }
+:root[data-theme="dark"] tbody tr:nth-child(odd) td { background: var(--row-odd); }
+:root[data-theme="dark"] tbody tr:hover td { background: var(--row-hover); }
+:root[data-theme="dark"] tbody tr.selected td { background: var(--row-selected) !important; }
+:root[data-theme="dark"] tbody tr.level-expired td { background: var(--expired-bg) !important; color: var(--expired-fg) !important; }
+:root[data-theme="dark"] tbody tr.level-today td { background: var(--today-bg) !important; color: var(--today-fg) !important; }
+:root[data-theme="dark"] tbody tr.level-tomorrow td { background: var(--tomorrow-bg) !important; color: var(--tomorrow-fg) !important; }
+:root[data-theme="dark"] tbody tr.level-two_days td { background: var(--two-days-bg) !important; color: var(--two-days-fg) !important; }
+:root[data-theme="dark"] td.empty-title { color: var(--secondary); }
+:root[data-theme="dark"] .undo-item.selected { background: var(--row-focus); }
+
+@media (max-width: 700px) {
+  .header { align-items: flex-start; }
+  .header-right { justify-content: flex-start; }
+  .title-line h1 { font-size: 20px; }
+  .stat-pill { padding: 3px 8px; font-size: 11px; }
+  .menu-btn > .menu-panel { position: fixed; }
+  .chip-row { gap: 5px; }
+  .filter-chip { min-height: 34px; }
+  .spoilage-dashboard { flex-wrap: wrap; padding: 8px; gap: 8px; }
+  .dash-chart { flex-basis: 100%; }
+  .dash-card { flex: 1 1 42%; min-width: 0; max-width: none; }
+  .dash-bars { height: 52px; gap: 4px; }
+  .activity-panel.card { margin-top: 8px; }
+}
