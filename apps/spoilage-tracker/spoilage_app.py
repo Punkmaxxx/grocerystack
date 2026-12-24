@@ -32,7 +32,9 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import queue
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -3192,7 +3194,16 @@ class SpoilageApp:
             pass
 
 
-def main() -> None:
+def _requested_legacy_tk(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ.get("GROCERY_UI", "").strip().lower()
+    legacy = env in ("tk", "tkinter") or "--legacy-tk" in argv
+    if "--legacy-tk" in argv:
+        argv = [arg for arg in argv if arg != "--legacy-tk"]
+    return legacy, argv
+
+
+def main_tk(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Spoilage Tracker GUI — expiration-date log for existing "
                     "products from the barcode-inventory databases.")
@@ -3210,7 +3221,7 @@ def main() -> None:
                         help="prefill Backstock total for --inventory-check")
     parser.add_argument("--total", type=int, default=None,
                         help="overall stock total from the Barcode Inventory audit")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = tk.Tk()
     setup_mac_style(ttk.Style())
@@ -3227,7 +3238,22 @@ def main() -> None:
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
+    return 0
+
+
+def main(argv=None) -> int:
+    """Launch the PySide6 UI by default; Tk stays via --legacy-tk/GROCERY_UI=tk."""
+    legacy, argv = _requested_legacy_tk(argv)
+    if not legacy:
+        try:
+            from spoilage_qt.app import main as qt_main
+        except ImportError as exc:
+            print(f"PySide6 UI unavailable ({exc}); falling back to the legacy Tk UI.",
+                  file=sys.stderr)
+        else:
+            return int(qt_main(argv) or 0)
+    return main_tk(argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -19,3 +19,5 @@ __pycache__/
 
 # cached desktop workflow sign-in session (never commit)
 workflow-session.json
+
+data/

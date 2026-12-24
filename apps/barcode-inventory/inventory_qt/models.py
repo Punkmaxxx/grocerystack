@@ -1,0 +1,279 @@
+"""Row helpers, sort semantics and table columns for Barcode Inventory.
+
+Mirrors the Tk app's ``fmt_price`` / ``sort_rows`` / ``needs_lookup_highlight``
+and row tag rules (not-found amber tint, audit catalog green/orange marks,
+discontinued title prefix), built on top of :mod:`suiteqt.models`.
+"""
+from __future__ import annotations
+
+import urllib.parse
+from typing import Any, Iterable
+
+from suiteqt.models import Column
+from suiteqt.theme import PAL
+
+from bridge import idb
+
+coerce_flag_safe = idb.coerce_flag_safe
+
+NOT_FOUND_BG = "#FFF8E1"
+NOT_FOUND_FG = "#5C4A00"
+AUDIT_NEW_BG = "#DCFCE7"
+AUDIT_NEW_FG = "#166534"
+AUDIT_MISSING_BG = "#FFEDD5"
+AUDIT_MISSING_FG = "#9A3412"
+ROW_EVEN_BG = PAL["card"]
+ROW_ODD_BG = "#FAFAFA"
+
+TAG_COLORS = {
+    "not-found": (NOT_FOUND_BG, NOT_FOUND_FG),
+    "audit-new": (AUDIT_NEW_BG, AUDIT_NEW_FG),
+    "audit-missing": (AUDIT_MISSING_BG, AUDIT_MISSING_FG),
+    "even": (ROW_EVEN_BG, None),
+    "odd": (ROW_ODD_BG, None),
+}
+
+DEFAULT_SPOILAGE_BASE_URL = "https://spoilage.example.invalid"
+
+# Same sort keys as upstream scanner_app.SORT_KEYS.
+SORT_KEYS = {
+    "upc": lambda r: (r.get("upc") or "").lower(),
+    "title": lambda r: (r.get("title") or "").lower(),
+    "brand": lambda r: (r.get("brand") or "").lower(),
+    "category": lambda r: (r.get("category") or "").lower(),
+    "size": lambda r: (r.get("size") or "").lower(),
+    "srp": lambda r: float(r.get("srp") or 0),
+    "cost": lambda r: float(r.get("cost") or 0),
+    "qty": lambda r: int(r.get("quantity_on_hand") or 0),
+    "status": lambda r: (r.get("lookup_status") or "").lower(),
+    "database": lambda r: (r.get("_db_label") or "").lower(),
+}
+
+
+def fmt_price(value) -> str:
+    if value is None or value == "":
+        return ""
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def sort_rows(rows: Iterable[dict], column: str, descending: bool = False) -> list[dict]:
+    """Return product rows sorted by a table column (case-insensitive, stable).
+
+    Unknown columns return a shallow copy unchanged.
+    """
+    key = SORT_KEYS.get(column)
+    if key is None:
+        return list(rows)
+    return sorted(rows, key=key, reverse=descending)
+
+
+def needs_lookup_highlight(row: dict) -> bool:
+    """Web-style "Not found" warning tint unless manually populated."""
+    if coerce_flag_safe(row.get("manually_populated"), "manually_populated"):
+        return False
+    return (row.get("lookup_status") or "").strip().lower() != "found"
+
+
+def display_title(row: dict) -> str:
+    title = row.get("title") or "(unknown)"
+    if coerce_flag_safe(row.get("discontinued")):
+        title = "DISCONTINUED · " + title
+    return title
+
+
+def tag_for_row(row: dict, idx: int, audit_mode: bool = False,
+                scanned=frozenset(), new_set=frozenset()) -> str:
+    """Row tag parity with upstream refresh_list()."""
+    tag = ("not-found" if needs_lookup_highlight(row)
+           else ("even" if idx % 2 == 0 else "odd"))
+    if audit_mode:
+        upc = row.get("upc")
+        if upc in new_set:
+            tag = "audit-new"
+        elif scanned and upc not in scanned:
+            tag = "audit-missing"
+    return tag
+
+
+def decorate_row(row: dict, idx: int, audit_mode: bool = False,
+                 scanned=frozenset(), new_set=frozenset(),
+                 db_label: str = "") -> dict:
+    """Attach display/tint fields used by the table columns."""
+    out = dict(row)
+    tag = tag_for_row(out, idx, audit_mode, scanned, new_set)
+    bg, fg = TAG_COLORS.get(tag, (ROW_EVEN_BG, None))
+    out["_tag"] = tag
+    out["_bg"] = bg
+    out["_fg"] = fg
+    out["_title_display"] = display_title(out)
+    out["_db_label"] = out.get("_db_label") or db_label
+    return out
+
+
+def _row_bg(row: dict, _idx: int):
+    return row.get("_bg")
+
+
+def _row_fg(row: dict, _idx: int):
+    return row.get("_fg")
+
+
+def table_columns() -> list[Column]:
+    """The 9 main-table columns in the same order as the Tk app."""
+    common = {"background": _row_bg, "foreground": _row_fg}
+    return [
+        Column("upc", "UPC/EAN", 136,
+               display=lambda r: r.get("upc") or "",
+               sort_value=SORT_KEYS["upc"], **common),
+        Column("title", "Product", 195,
+               display=lambda r: r.get("_title_display") or display_title(r),
+               sort_value=SORT_KEYS["title"], **common),
+        Column("brand", "Brand", 88,
+               display=lambda r: r.get("brand") or "",
+               sort_value=SORT_KEYS["brand"], **common),
+        Column("category", "Category", 112,
+               display=lambda r: r.get("category") or "",
+               sort_value=SORT_KEYS["category"], **common),
+        Column("size", "Size", 58,
+               display=lambda r: r.get("size") or "",
+               sort_value=SORT_KEYS["size"], **common),
+        Column("srp", "SRP", 58, align="right",
+               display=lambda r: fmt_price(r.get("srp")),
+               sort_value=SORT_KEYS["srp"], **common),
+        Column("cost", "Cost", 58, align="right",
+               display=lambda r: fmt_price(r.get("cost")),
+               sort_value=SORT_KEYS["cost"], **common),
+        Column("qty", "Qty", 44, align="center",
+               display=lambda r: str(int(r.get("quantity_on_hand") or 0)),
+               sort_value=SORT_KEYS["qty"], **common),
+        Column("database", "Database", 100,
+               display=lambda r: r.get("_db_label") or "",
+               sort_value=SORT_KEYS["database"], **common),
+    ]
+
+
+def anomaly_rows(new_rows: Iterable[dict], missing_rows: Iterable[dict]) -> list[dict]:
+    """Rows for the Audit anomalies listing (New / Missing)."""
+    out: list[dict] = []
+    for r in new_rows:
+        out.append({
+            "kind": "New",
+            "upc": r.get("upc") or "",
+            "title": r.get("title") or "(unknown)",
+            "brand": r.get("brand") or "",
+            "category": r.get("category") or "",
+            "size": r.get("size") or "",
+            "qty": int(r.get("quantity_on_hand") or 0),
+        })
+    for r in missing_rows:
+        out.append({
+            "kind": "Missing",
+            "upc": r.get("upc") or "",
+            "title": r.get("title") or "(unknown)",
+            "brand": r.get("brand") or "",
+            "category": r.get("category") or "",
+            "size": r.get("size") or "",
+            "qty": int(r.get("quantity_on_hand") or 0),
+        })
+    return out
+
+
+def anomaly_columns() -> list[Column]:
+    def bg(row, idx):
+        return AUDIT_NEW_BG if row.get("kind") == "New" else AUDIT_MISSING_BG
+
+    def fg(row, idx):
+        return AUDIT_NEW_FG if row.get("kind") == "New" else AUDIT_MISSING_FG
+
+    return [
+        Column("kind", "Type", 72, background=bg, foreground=fg),
+        Column("upc", "UPC/EAN", 115, background=bg, foreground=fg),
+        Column("title", "Product", 260, background=bg, foreground=fg),
+        Column("brand", "Brand", 120, background=bg, foreground=fg),
+        Column("category", "Category", 130, background=bg, foreground=fg),
+        Column("size", "Size", 80, background=bg, foreground=fg),
+        Column("qty", "Qty", 50, align="center", background=bg, foreground=fg),
+    ]
+
+
+def dq_issue_rows(report: dict) -> list[dict]:
+    """Flatten a data_quality.analyze_products report into display rows."""
+    out: list[dict] = []
+    for group in report.get("duplicates") or []:
+        rows = group.get("rows") or []
+        first = rows[0] if rows else {}
+        out.append({
+            "kind": "Duplicate",
+            "upc": group.get("upc") or "",
+            "db_label": ", ".join(group.get("databases") or []),
+            "title": first.get("title") or "(unknown)",
+            "detail": f"Same UPC in {len(rows)} databases",
+            "db_slug": first.get("db_slug") or "",
+        })
+    for field in ("vendor", "cost", "category"):
+        for row in (report.get("missing") or {}).get(field) or []:
+            out.append({
+                "kind": f"Missing {field}",
+                "upc": row.get("upc") or "",
+                "db_label": row.get("db_label") or "",
+                "title": row.get("title") or "(unknown)",
+                "detail": f"Empty {field}",
+                "db_slug": row.get("db_slug") or "",
+            })
+    for row in report.get("invalid_gtins") or []:
+        reason = (row.get("gs1") or {}).get("reason") or "invalid GTIN"
+        out.append({
+            "kind": "Invalid GTIN",
+            "upc": row.get("upc") or "",
+            "db_label": row.get("db_label") or "",
+            "title": row.get("title") or "(unknown)",
+            "detail": reason,
+            "db_slug": row.get("db_slug") or "",
+        })
+    return out
+
+
+def dq_issue_columns() -> list[Column]:
+    return [
+        Column("kind", "Issue", 130),
+        Column("db_label", "Database", 150),
+        Column("upc", "UPC/EAN", 120),
+        Column("title", "Product", 260),
+        Column("detail", "Detail", 300),
+    ]
+
+
+def build_spoilage_check_link(base_url: str | None, upc: str, shelf: int,
+                              backstock: int, total: int) -> str:
+    """Web deep link for Spoilage Tracker Inventory check (placeholder base)."""
+    base = (base_url or DEFAULT_SPOILAGE_BASE_URL).rstrip("/")
+    query = urllib.parse.urlencode({
+        "inventory_check": str(upc or ""),
+        "shelf": max(0, int(shelf or 0)),
+        "backstock": max(0, int(backstock or 0)),
+        "total": max(0, int(total or 0)),
+    })
+    return f"{base}/spoilage/?{query}"
+
+
+def spoilage_check_args(upc: str, shelf: int, backstock: int, total: int) -> list[str]:
+    """Desktop CLI args for spoilage_app.py --inventory-check (same as bridge)."""
+    return [
+        "--inventory-check", str(upc or ""),
+        "--shelf", str(max(0, int(shelf or 0))),
+        "--backstock", str(max(0, int(backstock or 0))),
+        "--total", str(max(0, int(total or 0))),
+    ]
+
+
+__all__ = [
+    "DEFAULT_SPOILAGE_BASE_URL", "SORT_KEYS", "TAG_COLORS",
+    "fmt_price", "sort_rows", "needs_lookup_highlight", "display_title",
+    "tag_for_row", "decorate_row", "table_columns",
+    "anomaly_rows", "anomaly_columns",
+    "dq_issue_rows", "dq_issue_columns",
+    "build_spoilage_check_link", "spoilage_check_args",
+]

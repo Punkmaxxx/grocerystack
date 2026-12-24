@@ -14,6 +14,40 @@ screen, white monospaced text, cyan active input fields, `[4.1]` /
 `>>> Title <<<` headers, a numeric command prompt and the light `You Can:`
 choice bar at the bottom.
 
+Desktop entry point: `sim_app.py` (PySide6 by default; legacy Tk via
+`--legacy-tk` / `GROCERY_UI=tk`); CLI companion `copos_sim_cli.py`.
+
+## PySide6 desktop UI (default)
+
+`sim_app.py` launches the PySide6 (Qt 6 Widgets) port in `copos_sim_qt/` by
+default; the data/logic modules (`copos_sim_db.py`, `copos_sources.py`,
+`copos_codec.py`, `copos_xlsx.py`) are reused unchanged and `copos_sim_qt/`
+only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
+`suiteqt/` framework with the other Grocery Suite desktop apps.
+
+- **Full desktop parity**: menu/command/alias resolution, register ring/qty/
+  price override/tenders/returns/void/price check, items CRUD/search/sort/
+  merge, categories/locations/inventory/pricing/reports/import/export/backup/
+  counts/replace-text/constants/calculator/help, read-only App source refusal
+  on every write, source switch (read/write CoPOS SQLite vs read-only App view).
+- **One-release Tk escape hatch**: `python3 sim_app.py --legacy-tk …` or
+  `GROCERY_UI=tk python3 sim_app.py …` runs the legacy Tk simulator; existing
+  flags/defaults stay (`--db`, `--demo`, `--today`, `--app-db`, `--source`;
+  default `copos-sim.db` and sibling `barcode-inventory/databases`). If
+  PySide6 cannot be imported the launcher warns and falls back to Tk.
+- **Layout**: `copos_sim_qt/` (`app.py`, `copos_bridge.py`, `copos_models.py`,
+  `copos_style.py`, `tests/`), shared `suiteqt/` + `suiteqt/tests/` (framework,
+  workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
+  are absent).
+- **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
+  copos_sim_qt/tests` (**33/33**) and `… -s suiteqt/tests` (**36/36**). Needs
+  PySide6. `test_copos_sim.py` (**42/42**, `xvfb-run -a python3 -m unittest
+  test_copos_sim -q`) keeps guarding the data layer and legacy Tk UI.
+- **Packaging**: Linux `.deb` adds the PySide6 runtime
+  (`python3-pyside6.*` packages or vendored `PySide6-Essentials` + xcb/EGL
+  libs); Windows builds use PyInstaller onedir + per-user Inno Setup on a
+  Windows CI runner (no cross-compile).
+
 ## Web version
 
 The same clean-room simulator is also available as a web app in the
@@ -38,8 +72,8 @@ bars):
 - **Web limits** — no TLOG/sale-file/movement/location import, merge screen or
   backup download; one tax rate for all taxable classes; cloud D1 replaces the
   local `copos-sim.db`. The desktop app in this repo remains the full local
-  SQLite/Tk path (and the XLSX reader is mirrored in
-  `spoilage-tracker/web/public/co-pos/lib/xlsx.js`). Web implementation and
+  SQLite path (PySide6 GUI by default, legacy Tk escape hatch; the XLSX reader
+  is mirrored in `spoilage-tracker/web/public/co-pos/lib/xlsx.js`). Web implementation and
   API docs live in `spoilage-tracker/web/README.md` → "CoPOS area".
 
 **Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).

@@ -25,7 +25,9 @@ import csv
 import inspect
 import io
 import json
+import os
 import queue
+import sys
 import threading
 import time
 import urllib.request
@@ -5794,7 +5796,16 @@ class ScannerApp:
             self._update_queue_status()
 
 
-def main() -> None:
+def _requested_legacy_tk(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ.get("GROCERY_UI", "").strip().lower()
+    legacy = env in ("tk", "tkinter") or "--legacy-tk" in argv
+    if "--legacy-tk" in argv:
+        argv = [arg for arg in argv if arg != "--legacy-tk"]
+    return legacy, argv
+
+
+def main_tk(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Barcode inventory scanner (GUI)")
     parser.add_argument("--db", default=None,
                         help="SQLite database file path (overrides --label)")
@@ -5803,7 +5814,7 @@ def main() -> None:
                              "label: --label \"Canned Goods\" (creates "
                              "databases/canned-goods.db if needed). "
                              "Default: the 'default' database.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.db and args.label:
         parser.error("--db and --label cannot be used together")
     root = tk.Tk()
@@ -5830,7 +5841,22 @@ def main() -> None:
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
+    return 0
+
+
+def main(argv=None) -> int:
+    """Launch the PySide6 UI by default; Tk stays via --legacy-tk/GROCERY_UI=tk."""
+    legacy, argv = _requested_legacy_tk(argv)
+    if not legacy:
+        try:
+            from inventory_qt.app import main as qt_main
+        except ImportError as exc:
+            print(f"PySide6 UI unavailable ({exc}); falling back to the legacy Tk UI.",
+                  file=sys.stderr)
+        else:
+            return int(qt_main(argv) or 0)
+    return main_tk(argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

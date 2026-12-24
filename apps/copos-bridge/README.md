@@ -27,9 +27,11 @@ Two directions, one app:
   snapshot is always saved before the first write (local BackupLedger / cloud
   `copos_amend_backups` tables with restore).
 
-Built with the same stdlib-only, local-first, macOS-ish Tkinter style as its
-sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
-(`copos_bridge_cli.py`) share one translation core (`translator.py`).
+Built with the same stdlib-only, local-first, macOS-ish desktop style as its
+sibling apps: PySide6 (Qt 6) GUI by default (`bridge_app.py` launcher,
+`copos_bridge_qt/` package; legacy Tk UI via `--legacy-tk` / `GROCERY_UI=tk`)
+and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
+(`translator.py`).
 
 > CoPOS is proprietary POS software (copos.com). This project is an
 > independent, clean-room implementation of the *published* CoPOS file layouts.
@@ -37,6 +39,45 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 > `HANDOFF.md` for the format references used.
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
+
+## PySide6 desktop UI (default)
+
+`bridge_app.py` launches the PySide6 (Qt 6 Widgets) port in `copos_bridge_qt/`
+by default. Data/logic modules (`translator.py`, `normalize.py`,
+`copos_formats.py`, `store.py`, `backups.py`, `copos_xlsx.py`, optional
+`copos_amend.py`) are reused unchanged; `copos_bridge_qt/` only replaces the UI
+layer and shares the vendored `suiteqt/` framework with the other Grocery
+Suite desktop apps.
+
+- **Full desktop parity**: Export → CoPOS (scope, mapping editor/overrides,
+  preview, ITMCAT/ITEMS###/IPTMP###/manifest/ZIP, add-to-import), Import ←
+  CoPOS (files/kind detection/XLSX, field presets, preview/apply with backups,
+  counts compare/apply, new-item safety default off + confirmation), Amend
+  CoPOS DB tab (preview/ack/apply/backups restore/delete/prune; self-disables
+  if `copos_amend` is absent), double-click mapping dialog, activity log.
+- **One-release Tk escape hatch**: `python3 bridge_app.py --legacy-tk …` or
+  `GROCERY_UI=tk python3 bridge_app.py …` runs the legacy Tk UI; existing
+  flags/defaults stay (`--barcode-dir`, `--mapping`, `--store`; defaults
+  sibling `barcode-inventory/databases` / `copos-sim.db` fallback,
+  `copos-mapping.json`, `copos-bridge.db`, sibling `copos-sim/copos-sim.db`
+  for Amend). The Qt CLI also accepts `--mapping-path`, `--store-path`,
+  `--copos-db` and an optional `--data-dir` that redirects defaults under it.
+  If PySide6 cannot be imported the launcher warns and falls back to Tk.
+- **Layout**: `copos_bridge_qt/` (`app.py`, `export_tab.py`, `import_tab.py`,
+  `amend_tab.py`, `qt_dialogs.py`, `qt_logic.py`, `qt_models.py`,
+  `qt_widgets.py`, `tests/`), shared `suiteqt/` + `suiteqt/tests/` (framework,
+  workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
+  are absent). `qt_logic.py` demo-copy helpers remain available for tests and
+  optional `data/` demos; `main()` no longer auto-generates demo files.
+- **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
+  copos_bridge_qt/tests` (**34/34**) and `… -s suiteqt/tests` (**36/36**).
+  Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays
+  green with `xvfb-run -a python3 -m unittest test_copos_bridge
+  test_integration_copos_sim -q`.
+- **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
+  packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
+  Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
+  runner (no cross-compile).
 
 ## Current status (2026-12-22)
 
@@ -94,7 +135,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"`, `--fields "Vendor Code"`, `--fields "Unit Cost"`, or the GUI presets) without touching other columns; combine with `--overwrite` to amend existing vendor/cost/price values and `--no-new` to update existing entries only.
 - **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present; count/quantity imports keep `shelf_stock + back_stock = quantity_on_hand` (preserving back stock).
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
-- **GUI and CLI** — shared `translator.py` core with Tkinter desktop app and scriptable command line.
+- **GUI and CLI** — shared `translator.py` core with a PySide6 desktop app (legacy Tk escape hatch via `--legacy-tk` / `GROCERY_UI=tk`) and scriptable command line.
 - **Companion simulator tested loop** — cross-repo round-trip tests with clean-room `copos-sim`.
 - **Read-only per-UPC lookup (`translator.lookup_copos_items`)** — optional offline fallback for barcode-inventory **Populate from CoPOS…**: opens `../copos-sim/copos-sim.db` (`items`/`categories`) with SQLite `mode=ro`, matches item code and `alt_code` via UPC candidates (raw/12/13/14/8-digit/leading-zero/PLU), returns normalized CoPOS fields + category description and matched count; never writes to CoPOS or inventory. Web uses the equivalent cloud `GET/POST /api/copos/bridge/lookup` against `copos-tracker-db`.
 
@@ -162,7 +203,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Staging store + audit trail** — `copos-bridge.db` (git-ignored) keeps
   imported CoPOS items/categories/sales/lines/movement/counts, canonical
   links to your local rows, and an `audit_log`. Re-imports are idempotent.
-- **GUI + CLI** — Tkinter desktop app with export preview, editable category
+- **GUI + CLI** — PySide6 desktop app (legacy Tk escape hatch via `--legacy-tk` / `GROCERY_UI=tk`) with export preview, editable category
   mapping, generated-file summary and an import preview table; matching CLI
   commands for scripts/cron.
 
@@ -444,7 +485,9 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
 | `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
 | `fixtures/` | Synthetic fixture packs `pack-basic` and `pack-edge` with `manifest.json` hashes/expected kinds |
-| `bridge_app.py` | Tkinter GUI: Export → CoPOS preview/mapping editor/generate; Import ← CoPOS file picker/preview/apply; activity log |
+| `bridge_app.py` | GUI launcher: PySide6 (`copos_bridge_qt/`) by default; legacy Tk UI via `--legacy-tk` / `GROCERY_UI=tk` |
+| `copos_bridge_qt/` | PySide6 UI package (Export → CoPOS / Import ← CoPOS / Amend CoPOS DB tabs, dialogs, logic bridge, tests) |
+| `suiteqt/` | Shared PySide6 framework (theme, models, widgets, dialogs, workers, workflow UI, upstream resolver, tests) |
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |

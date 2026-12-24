@@ -12,3 +12,5 @@ __pycache__/
 !HANDOFF.md
 !test_*.py
 .DS_Store
+
+data/

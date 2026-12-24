@@ -2414,7 +2414,16 @@ class SimApp(tk.Tk):
         return self.db.export_counts_text(month)
 
 
-def main(argv=None):
+def _requested_legacy_tk(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ.get("GROCERY_UI", "").strip().lower()
+    legacy = env in ("tk", "tkinter") or "--legacy-tk" in argv
+    if "--legacy-tk" in argv:
+        argv = [arg for arg in argv if arg != "--legacy-tk"]
+    return legacy, argv
+
+
+def main_tk(argv=None):
     p = argparse.ArgumentParser(description="CoPOS Clone desktop simulator (clean-room test double)")
     p.add_argument("--db", help="simulator SQLite database file (default ./copos-sim.db)")
     p.add_argument("--demo", action="store_true", help="(re)seed dirty demo data on start")
@@ -2426,7 +2435,22 @@ def main(argv=None):
     app = SimApp(db_path=args.db, demo=args.demo, today=args.today,
                  app_db_dir=args.app_db, source=args.source)
     app.mainloop()
+    return 0
+
+
+def main(argv=None):
+    """Launch the PySide6 UI by default; Tk stays via --legacy-tk/GROCERY_UI=tk."""
+    legacy, argv = _requested_legacy_tk(argv)
+    if not legacy:
+        try:
+            from copos_sim_qt.app import main as qt_main
+        except ImportError as exc:
+            print(f"PySide6 UI unavailable ({exc}); falling back to the legacy Tk UI.",
+                  file=sys.stderr)
+        else:
+            return int(qt_main(argv) or 0)
+    return main_tk(argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

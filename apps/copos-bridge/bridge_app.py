@@ -1593,16 +1593,40 @@ def _stored_row_to_item(row) -> dict:
     return d
 
 
-def main():
+def _requested_legacy_tk(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = os.environ.get("GROCERY_UI", "").strip().lower()
+    legacy = env in ("tk", "tkinter") or "--legacy-tk" in argv
+    if "--legacy-tk" in argv:
+        argv = [arg for arg in argv if arg != "--legacy-tk"]
+    return legacy, argv
+
+
+def main_tk(argv=None):
     import argparse
     p = argparse.ArgumentParser(description="CoPOS Bridge desktop UI")
     p.add_argument("--barcode-dir", help="barcode-inventory databases folder")
     p.add_argument("--mapping", help="mapping JSON path")
     p.add_argument("--store", help="staging store path")
-    args = p.parse_args()
+    args = p.parse_args(argv)
     app = BridgeApp(barcode_dir=args.barcode_dir, mapping_path=args.mapping, store_path=args.store)
     app.mainloop()
+    return 0
+
+
+def main(argv=None):
+    """Launch the PySide6 UI by default; Tk stays via --legacy-tk/GROCERY_UI=tk."""
+    legacy, argv = _requested_legacy_tk(argv)
+    if not legacy:
+        try:
+            from copos_bridge_qt.app import main as qt_main
+        except ImportError as exc:
+            print(f"PySide6 UI unavailable ({exc}); falling back to the legacy Tk UI.",
+                  file=sys.stderr)
+        else:
+            return int(qt_main(argv) or 0)
+    return main_tk(argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

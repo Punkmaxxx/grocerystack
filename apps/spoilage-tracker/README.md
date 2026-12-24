@@ -2,10 +2,10 @@
 
 A local-first **expiration-date & incoming-stock log** for products that
 already exist in your [barcode-inventory](https://github.com/YOUR-ORG/barcode-inventory)
-databases. Built on the scanner app's macOS-inspired Tkinter UI: scan a
-UPC/EAN with a standard wireless barcode reader (HID / keyboard-wedge), it
-matches the product in your reference databases, then works in one of two
-modes:
+databases. Built with the scanner app's macOS-inspired desktop UI (PySide6 / Qt
+6 by default, with a one-release legacy Tkinter escape hatch): scan a UPC/EAN
+with a standard wireless barcode reader (HID / keyboard-wedge), it matches the
+product in your reference databases, then works in one of two modes:
 
 1. **Delivery check-in mode** — the usual popup asks for **Expiration date**
    and **Stock / inventory** (units received), shows the product's **current
@@ -59,6 +59,47 @@ Barcode Inventory product so **both inventories stay in absolute parity**.
 The **expiring report** covers the coming week (7 days: today + next 6) and
 flags large quantities expiring in 3-4 days so a sale can be planned; the
 daily email is the same week report in plain text + color-coded HTML.
+
+## PySide6 desktop UI (default)
+
+`spoilage_app.py` launches the PySide6 (Qt 6 Widgets) port in `spoilage_qt/`
+by default. The data/logic modules (`spoilage_db.py`, `inventory_parity.py`,
+`spoilage_mail.py`, `spoilage_sync.py`, `workflow_client.py`) are reused
+unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
+`suiteqt/` framework with the other Grocery Suite desktop apps.
+
+- **Full desktop parity**: merged shelf/backstock listing, delivery check-in,
+  inventory-check wizard with final confirmation and deep-link prefill,
+  throw-away/edit/delete/details-per-lot + shared notes, admin-only Audit
+  stock, undo history, expiring report + CSV/JSON export, absolute stock
+  parity mirror, recipients dialog with local config + shared cloud schedule,
+  email/sync workers, 15s scheduler (scheduled email + auto/pull sync), final
+  shutdown sync, workflow identity/roles/permissions/badge, reference filter,
+  search/sort.
+- **One-release Tk escape hatch**: `python3 spoilage_app.py --legacy-tk …` or
+  `GROCERY_UI=tk python3 spoilage_app.py …` runs the legacy Tk UI; existing
+  flags/defaults stay (`--store`, `--reference-dir`, `--inventory-check`,
+  `--shelf`, `--backstock`, `--total`; defaults `spoilage.db`,
+  `spoilage-mail.json`, `spoilage-sync.json`, `workflow-session.json` next to
+  the scripts and the sibling `barcode-inventory/databases` reference folder).
+  The Qt CLI adds `--no-parity`, `--shot`, `--mail-config`, `--sync-config`,
+  `--workflow-session`. If PySide6 cannot be imported the launcher warns and
+  falls back to Tk.
+- **Layout**: `spoilage_qt/` (UI package + `tests/`), `suiteqt/` shared
+  framework (+ `suiteqt/tests/`: framework, workflow UI, cross-app integration
+  that skips CoPOS scenarios when those sibling repos are absent),
+  `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
+  `data/`; never run automatically; demo lot seeding only via that helper —
+  normal launches use the real/configured store).
+- **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
+  spoilage_qt/tests` (**42/42**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6. The
+  existing `test_spoilage.py` (**57/57**, `xvfb-run -a python3 -m unittest
+  test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
+- **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
+  packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
+  Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
+  runner (no cross-compile).
 
 ## Current status (2026-12-23)
 

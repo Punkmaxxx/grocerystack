@@ -2,10 +2,54 @@
 
 A local-first inventory app for a **standard wireless barcode reader**: scan
 UPC/EAN codes, look up full product information online, and keep a per-aisle
-SQLite inventory with quantity tracking. Comes with both a **Tkinter GUI**
-(`scanner_app.py`) and a **terminal CLI** (`barcode_scanner.py`).
+SQLite inventory with quantity tracking. Comes with a **PySide6 (Qt 6) GUI**
+(`scanner_app.py`, backed by `inventory_qt/`), a one-release legacy **Tkinter**
+UI (`--legacy-tk` / `GROCERY_UI=tk`), and a **terminal CLI**
+(`barcode_scanner.py`).
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![GUI](https://img.shields.io/badge/GUI-Tkinter-macOS) ![DB](https://img.shields.io/badge/Storage-SQLite-lightgrey)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![GUI](https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt%206-blue) ![DB](https://img.shields.io/badge/Storage-SQLite-lightgrey)
+
+## PySide6 desktop UI (default)
+
+`scanner_app.py` launches the PySide6 (Qt 6 Widgets) port in `inventory_qt/`
+by default. The data/logic modules (`inventory_db.py`, `data_quality.py`,
+`spoilage_bridge.py`, `workflow_client.py`, `cloud_sync.py`, `cloud_agent.py`)
+are reused unchanged; `inventory_qt/` only replaces the UI layer and shares the
+vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
+
+- **Full desktop parity**: labeled registry + Edit databases, All databases
+  read-only view, scan flow + background persisted per-DB FIFO lookup queue
+  (resume, retries, status, cancel/rename), product details with GS1/image
+  actions + optional thumbnail, audit catalog + 3-stage Audit inventory
+  override (spoilage dated stock + deep link), **Move to:** bulk move to another
+  aisle database (dialog, Live Mode request, cloud move enqueue), **inline
+  Category cell editor** (single/double click dropdown, Escape cancels) and
+  multi-select quick category combo, undo history, price batches, category
+  changes, CoPOS populate, manage categories, full data-quality/enrichment UI,
+  workflow UI with per-aisle permissions, Sync Data, Live Mode, local-mode
+  **CloudAgent** background pull/outbox events + exit merge, CSV/JSON export.
+- **One-release Tk escape hatch**: `python3 scanner_app.py --legacy-tk …` or
+  `GROCERY_UI=tk python3 scanner_app.py …` runs the legacy Tk UI; every
+  existing flag/default is preserved (`--db`, `--label`; default `databases/`,
+  `cloud-sync.json` and `workflow-session.json` next to the scripts). The Qt
+  CLI also accepts `--databases-dir`, `--spoilage-db`, `--copos-db`,
+  `--offline/--online`, `--workflow-session`, `--cloud-config`. If PySide6
+  cannot be imported the launcher warns and falls back to Tk.
+- **Layout**: `inventory_qt/` (UI package + `tests/`), `suiteqt/` shared
+  framework (+ `suiteqt/tests/`: framework, workflow UI, cross-app integration
+  that skips CoPOS scenarios when those sibling repos are absent),
+  `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
+  `data/`; never run automatically).
+- **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
+  inventory_qt/tests` (**174/174**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6 (e.g.
+  `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
+  existing `test_inventory.py` (**171/171**, `xvfb-run -a python3 -m unittest
+  test_inventory -q`) keeps guarding the data layer and legacy Tk UI.
+- **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
+  packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
+  Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
+  runner (no cross-compile).
 
 ## Features
 

@@ -10,3 +10,5 @@ manifest.json
 !fixtures/**/manifest.json
 samples/*.tmp
 .DS_Store
+
+data/

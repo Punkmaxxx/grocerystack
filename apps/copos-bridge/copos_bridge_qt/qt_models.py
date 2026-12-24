@@ -1,0 +1,234 @@
+"""QAbstractTableModel column specs + row builders for the CoPOS Bridge port."""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView
+
+from suiteqt.models import Column, ListTableModel, configure_table_view
+from suiteqt.theme import BADGE_COLORS
+
+STATUS_FG = {
+    "new": BADGE_COLORS["ok"][0],
+    "matched": BADGE_COLORS["info"][0],
+    "conflict": BADGE_COLORS["warn"][0],
+    "update": BADGE_COLORS["info"][0],
+    "unknown": BADGE_COLORS["warn"][0],
+    "unchanged": "#86868B",
+}
+
+
+def _price(value) -> str:
+    if value is None or value == "":
+        return ""
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _status_fg(row: dict, _index: int):
+    key = row.get("tag") or row.get("status") or ""
+    return STATUS_FG.get(str(key).lower())
+
+
+# ── category mapping ──────────────────────────────────────────────────
+MAPPING_COLUMNS = [
+    Column("category", "Local category", width=160),
+    Column("code", "CoPOS code (max 8)", width=150),
+    Column("department", "Dept #", width=70),
+    Column("description", "CoPOS description", width=200),
+    Column("random_weight", "Random Wt", width=100),
+    Column("vendor", "Vendor override", width=140),
+    Column("cost", "Cost override", width=120, align="right",
+           display=lambda r: _price(r.get("cost"))),
+    Column("price", "Price override", width=120, align="right",
+           display=lambda r: _price(r.get("price"))),
+]
+
+# ── converted item preview ────────────────────────────────────────────
+PREVIEW_COLUMNS = [
+    Column("code", "UPC / PLU", width=150),
+    Column("description", "Description", width=240),
+    Column("department", "Dept", width=55),
+    Column("category_code", "Cat", width=60),
+    Column("brand_code", "Brand", width=70),
+    Column("unit_cost", "Cost", width=65, align="right"),
+    Column("unit_srp", "SRP", width=65, align="right"),
+    Column("qty_on_hand", "QOH", width=55, align="right"),
+    Column("item_units", "Units", width=55),
+]
+
+# ── import preview plan ───────────────────────────────────────────────
+IMPORT_PLAN_COLUMNS = [
+    Column("status", "Status", width=85, foreground=_status_fg),
+    Column("code", "UPC / PLU", width=150),
+    Column("description", "CoPOS description", width=205),
+    Column("our_title", "Our title", width=200),
+    Column("their_title", "CoPOS title", width=195),
+    Column("our_vendor", "Our vendor", width=105),
+    Column("their_vendor", "CoPOS vendor", width=105),
+    Column("our_price", "Ours $", width=65, align="right"),
+    Column("their_price", "CoPOS $", width=70, align="right"),
+    Column("our_cost", "Ours cost $", width=80, align="right"),
+    Column("their_cost", "CoPOS cost $", width=85, align="right"),
+    Column("our_cat", "Our category", width=115),
+    Column("their_cat", "CoPOS category", width=120),
+    Column("action", "Planned action", width=260),
+]
+
+# ── amend preview plan ────────────────────────────────────────────────
+AMEND_PLAN_COLUMNS = [
+    Column("status", "Status", width=95, foreground=_status_fg),
+    Column("source_code", "Source code", width=125),
+    Column("target", "CoPOS code", width=125),
+    Column("description", "CoPOS description", width=300),
+    Column("changes", "Changes (old → new)", width=520),
+]
+
+# ── backup ledger ─────────────────────────────────────────────────────
+BACKUP_COLUMNS = [
+    Column("id", "Backup id", width=210),
+    Column("created", "Created (UTC)", width=150),
+    Column("event", "Event", width=80),
+    Column("kind", "Kind", width=110),
+    Column("target", "Target", width=160),
+    Column("files", "Files", width=180),
+    Column("summary", "Summary", width=240),
+]
+
+
+def configure_app_table(view, model: ListTableModel, columns: list[Column],
+                        stretch_key: str | None = None) -> None:
+    """Standard read-only table setup with fixed/spec column widths."""
+    configure_table_view(view, model, select_rows=True, single=True)
+    view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    header = view.horizontalHeader()
+    for index, col in enumerate(columns):
+        if stretch_key and col.key == stretch_key:
+            continue
+        view.setColumnWidth(index, col.width)
+    if stretch_key:
+        idx = next((i for i, c in enumerate(columns) if c.key == stretch_key), None)
+        if idx is not None:
+            header.setSectionResizeMode(idx, QHeaderView.ResizeMode.Stretch)
+
+
+# ── row builders ──────────────────────────────────────────────────────
+def mapping_rows(mapping) -> list[dict]:
+    rows: list[dict] = []
+    for name in sorted((mapping.data.get("categories") or {}).keys()):
+        entry = mapping.data["categories"].get(name) or {}
+        rows.append({
+            "key": name,
+            "category": name,
+            "code": entry.get("code", "") or "",
+            "department": entry.get("department", "") or "",
+            "description": entry.get("description", "") or "",
+            "random_weight": entry.get("random_weight", "N") or "N",
+            "vendor": entry.get("vendor", "") or "",
+            "cost": entry.get("cost", ""),
+            "price": entry.get("price", ""),
+        })
+    return rows
+
+
+def export_preview_rows(built: dict, limit: int = 400) -> list[dict]:
+    return [dict(row) for row in (built.get("items") or [])[:limit]]
+
+
+def import_plan_rows(plan: dict) -> list[dict]:
+    rows: list[dict] = []
+    for entry in plan.get("entries") or []:
+        copos = entry.get("copos") or {}
+        local = entry.get("local") or {}
+        status = entry["status"]
+        if entry.get("conflicts"):
+            tag, label = "conflict", "conflict"
+        elif status == "matched":
+            tag, label = "matched", "matched"
+        else:
+            tag, label = "new", "new"
+        if entry.get("conflicts"):
+            action = "update: overwrite option needed for " + ", ".join(
+                c["field"] for c in entry["conflicts"])
+            if entry.get("fill"):
+                action += "; fill " + ",".join(sorted(entry["fill"].keys()))
+        elif status == "matched":
+            action = (("fill " + ",".join(sorted(entry["fill"].keys())))
+                      if entry.get("fill") else "no field changes")
+        else:
+            action = "create in target database"
+        if entry.get("duplicates_copos"):
+            action += f"; +{len(entry['duplicates_copos'])} CoPOS duplicate(s)"
+        rows.append({
+            "key": entry.get("item_code", ""),
+            "status": label,
+            "tag": tag,
+            "code": entry.get("item_code", ""),
+            "description": copos.get("description", ""),
+            "our_title": local.get("title", ""),
+            "their_title": copos.get("description", ""),
+            "our_vendor": local.get("vendor", ""),
+            "their_vendor": copos.get("vendor_code", ""),
+            "our_price": _price(local.get("price")) if local else "",
+            "their_price": _price(copos.get("unit_srp")),
+            "our_cost": _price(local.get("cost")) if local else "",
+            "their_cost": _price(copos.get("unit_cost")),
+            "our_cat": local.get("category", ""),
+            "their_cat": entry.get("copos_category_display",
+                                   copos.get("category_code", "")),
+            "action": action,
+        })
+    return rows
+
+
+def amend_plan_rows(plan: dict, limit: int = 600) -> list[dict]:
+    rows: list[dict] = []
+    for index, entry in enumerate((plan.get("entries") or [])[:limit]):
+        changes = "; ".join(
+            f"{c['field']}: {c['old'] if c['old'] not in (None, '') else '∅'} → {c['new']}"
+            for c in entry.get("changes") or [])
+        if entry.get("warning") and not changes:
+            changes = entry["warning"]
+        rows.append({
+            "key": f"{entry.get('source_code', '')}-{index}",
+            "status": entry["status"],
+            "tag": entry["status"],
+            "source_code": entry.get("source_code", ""),
+            "target": entry.get("target_code") or "",
+            "description": entry.get("description") or "",
+            "changes": changes,
+        })
+    return rows
+
+
+def backup_rows(records: list[dict]) -> list[dict]:
+    rows: list[dict] = []
+    for record in records:
+        files = record.get("files") or []
+        names = ", ".join(os.path.basename(f.get("original", ""))
+                          for f in files if f.get("original"))
+        summary = record.get("summary") or {}
+        bits = ", ".join(
+            f"{k}={v}" for k, v in summary.items()
+            if k not in ("target_db",) and isinstance(v, (str, int, float, bool)))
+        rows.append({
+            "key": record.get("id", ""),
+            "id": record.get("id", ""),
+            "created": record.get("created_at", ""),
+            "event": record.get("event", "import"),
+            "kind": record.get("kind", ""),
+            "target": os.path.basename(record.get("target", "")),
+            "files": names or "(no existing files)",
+            "summary": bits,
+            "_record": record,
+        })
+    return rows
+
+
+__all__ = [
+    "MAPPING_COLUMNS", "PREVIEW_COLUMNS", "IMPORT_PLAN_COLUMNS", "AMEND_PLAN_COLUMNS",
+    "BACKUP_COLUMNS", "configure_app_table", "mapping_rows", "export_preview_rows",
+    "import_plan_rows", "amend_plan_rows", "backup_rows", "STATUS_FG",
+]

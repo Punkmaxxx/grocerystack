@@ -7,11 +7,18 @@ databases, no store inventory data and no personal identifiers**.
 
 | Path | Source repo | What it is |
 |---|---|---|
-| `apps/barcode-inventory/` | `barcode-inventory` | Inventory scanner: Tk GUI + CLI, SQLite aisle databases, cloud sync + workflow client |
-| `apps/spoilage-tracker/` | `spoilage-tracker` | Expiry-date tracker: Tk GUI + CLI, email reports, daily-data backup |
+| `apps/barcode-inventory/` | `barcode-inventory` | Inventory scanner: PySide6 (Qt 6) GUI by default (`inventory_qt/`; legacy Tk via `--legacy-tk` / `GROCERY_UI=tk`) + CLI, SQLite aisle databases, cloud sync + workflow client |
+| `apps/spoilage-tracker/` | `spoilage-tracker` | Expiry-date tracker: PySide6 (Qt 6) GUI by default (`spoilage_qt/`; legacy Tk escape hatch) + CLI, email reports, daily-data backup |
 | `apps/spoilage-tracker/web/` | `spoilage-tracker` (`web/`) | Cloudflare Worker + D1 + PWA web apps (`/`, `/spoilage/`, `/inventory/`, `/co-pos/`) |
-| `apps/copos-sim/` | `copos-sim` | Clean-room CoPOS terminal simulator + CLI |
-| `apps/copos-bridge/` | `copos-bridge` | CoPOS ↔ inventory translation/import/export tool + CLI |
+| `apps/copos-sim/` | `copos-sim` | Clean-room CoPOS terminal simulator (PySide6 GUI default, legacy Tk escape hatch) + CLI |
+| `apps/copos-bridge/` | `copos-bridge` | CoPOS ↔ inventory translation/import/export tool (PySide6 GUI default, legacy Tk escape hatch) + CLI |
+
+Each desktop app ships a vendored, byte-identical `suiteqt/` PySide6 framework
+(theme, models, widgets, scanner filter, dialogs, workers, shared workflow UI,
+upstream repo resolver) with `suiteqt/tests/` (framework 18, workflow UI 14,
+cross-app integration 4). Upstream data/logic modules stay untouched; the
+`*_qt/` packages only replace the Tk UI layer, and the legacy Tk UI stays
+reachable for one release via `--legacy-tk` or `GROCERY_UI=tk`.
 
 The four app directories sit side by side exactly as they did as separate
 checkouts, so the apps' existing sibling lookups (for example a spoilage
@@ -100,20 +107,34 @@ python3 scripts/audit_clean.py     # exit 1 on any identifier, data file or secr
 
 ## Verification of this snapshot
 
-Run from the repo root (Tk GUI tests need a display; use `xvfb-run -a` headless):
+Run from the repo root (legacy Tk tests need a display; use `xvfb-run -a`
+headless). Qt suites need PySide6 6.12 (use a venv, e.g.
+`python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`):
 
 ```bash
+# data layer + legacy Tk UI
 (cd apps/barcode-inventory  && xvfb-run -a python3 -m unittest test_inventory)
-(cd apps/spoilage-tracker   && python3 -m unittest test_spoilage)
-(cd apps/copos-sim          && python3 -m unittest test_copos_sim)
-(cd apps/copos-bridge       && python3 -m unittest test_copos_bridge)
-(cd apps/copos-bridge       && python3 -m unittest test_integration_copos_sim)
+(cd apps/spoilage-tracker   && xvfb-run -a python3 -m unittest test_spoilage)
+(cd apps/copos-sim          && xvfb-run -a python3 -m unittest test_copos_sim)
+(cd apps/copos-bridge       && xvfb-run -a python3 -m unittest test_copos_bridge)
+(cd apps/copos-bridge       && xvfb-run -a python3 -m unittest test_integration_copos_sim)
+
+# PySide6 desktop UI + shared suiteqt (offscreen)
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-inventory/inventory_qt/tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/spoilage-tracker/spoilage_qt/tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/copos-sim/copos_sim_qt/tests
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/copos-bridge/copos_bridge_qt/tests
+# suiteqt tests are vendored in each app: framework 18 + workflow UI 14 + integration 4 = 36
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-inventory/suiteqt/tests
+
+# web apps
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results: inventory 156/156, spoilage 39/39 (3 skipped),
-copos-sim 42/42 (6 skipped), copos-bridge 50/50 (6 skipped) + integration 1/1,
-web 88/88 — all passing after sanitization.
+Snapshot test results: data/Tk — inventory 171/171, spoilage 57/57, copos-sim
+42/42, copos-bridge 55/55 + integration 1/1; PySide6 — inventory_qt 174/174,
+spoilage_qt 42/42, copos_sim_qt 33/33, copos_bridge_qt 34/34, suiteqt 36/36 in
+each app; web 112/112 — all passing after sanitization.
 
 ## License
 
