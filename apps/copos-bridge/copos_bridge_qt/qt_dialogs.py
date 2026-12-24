@@ -103,9 +103,9 @@ class BackupsDialog(BaseDialog):
         configure_app_table(self.view, self.model, BACKUP_COLUMNS)
         outer.addWidget(table_card(self.view), 1)
 
-        self.restore_btn = button("Restore selected…", self.restore_selected, "primary")
-        self.delete_btn = button("Delete selected…", self.delete_selected)
-        self.prune_btn = button("Prune old (keep 20)", self.prune_old)
+        self.restore_btn = button("Restore selected…", lambda: self.restore_selected(), "primary")
+        self.delete_btn = button("Delete selected…", lambda: self.delete_selected())
+        self.prune_btn = button("Prune old (keep 20)", lambda: self.prune_old())
         self.refresh_btn = button("Refresh", self.refresh)
         self.close_btn = button("Close", self.reject)
         outer.addLayout(button_row(

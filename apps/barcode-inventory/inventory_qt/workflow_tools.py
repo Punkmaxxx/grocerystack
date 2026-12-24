@@ -288,7 +288,7 @@ class PriceBatchesWindow(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         bar = QHBoxLayout()
-        self.btn_new_batch = button("New batch draft…", self._new_batch)
+        self.btn_new_batch = button("New batch draft…", lambda: self._new_batch())
         self.btn_list_refresh = button("Refresh", self.load_list)
         bar.addWidget(self.btn_new_batch)
         bar.addWidget(self.btn_list_refresh)

@@ -362,7 +362,7 @@ class DataQualityDialog(QDialog):
         header.addWidget(self.summary_label, 1)
         self.refresh_btn = button("Refresh report", self.reload_report)
         header.addWidget(self.refresh_btn)
-        self.enrich_btn = button("Bulk enrichment…", self.open_enrichment)
+        self.enrich_btn = button("Bulk enrichment…", lambda: self.open_enrichment())
         header.addWidget(self.enrich_btn)
         self.close_btn = button("Close", self.close)
         header.addWidget(self.close_btn)
@@ -964,7 +964,7 @@ class DataQualityDialog(QDialog):
             wrap=True), 1)
         self.gs1_open_btn = button("Open product", self.open_selected_invalid)
         top.addWidget(self.gs1_open_btn)
-        self.gs1_verified_btn = button("GS1 Verified ↗", self.open_gs1_verified,
+        self.gs1_verified_btn = button("GS1 Verified ↗", lambda: self.open_gs1_verified(),
                                        tooltip="Manual browser lookup on gs1.org")
         top.addWidget(self.gs1_verified_btn)
 
@@ -1135,7 +1135,7 @@ class EnrichPreviewDialog(QDialog):
 
         actions = QHBoxLayout()
         outer.addLayout(actions)
-        self.preview_btn = button("Preview", self.run_preview)
+        self.preview_btn = button("Preview", lambda: self.run_preview())
         actions.addWidget(self.preview_btn)
         self.select_all_btn = button("Select all", self.select_all)
         actions.addWidget(self.select_all_btn)

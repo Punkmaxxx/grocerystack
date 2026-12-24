@@ -595,6 +595,16 @@ class TestCoposPopulateDialog(PopulateCase):
         self.assertEqual(dlg.status_label.text(),
                          "Too many UPCs — limit is 200 per lookup.")
 
+        # Regression: clicking the button must not pass Qt's checked=False as
+        # the UPC list (which replaced typed UPCs with the literal "False").
+        dlg.local_only_check.setChecked(True)
+        dlg.upc_text.setPlainText(UPC_A)
+        dlg.lookup_btn.click()
+        self.assertEqual(dlg.upc_text.toPlainText(), UPC_A)
+        self.assertEqual(len(dlg.items), 1)
+        self.assertEqual(dlg.items[0]["upc"], UPC_A)
+        self.assertEqual(dlg.items[0]["status"], "matched")
+
     def test_unmapped_category_warning_and_failure_path(self):
         w = self.make_window()
         self.seed(w, w.label, UPC_D, title="Ghost Local", qty=2,

@@ -503,7 +503,7 @@ class CoposPopulateDialog(QDialog):
         wrap.addWidget(self.upc_text)
 
         btns = QHBoxLayout()
-        self.lookup_btn = button("Look up in CoPOS", self.lookup, "primary")
+        self.lookup_btn = button("Look up in CoPOS", lambda: self.lookup(), "primary")
         btns.addWidget(self.lookup_btn)
         self.apply_all_btn = button("Apply all ready", self.apply_all_ready)
         self.apply_all_btn.setEnabled(False)
@@ -717,7 +717,10 @@ class CoposPopulateDialog(QDialog):
 
     def lookup(self, query_text=None, target_label=None):
         self._sync_vars_to_decisions()
-        if query_text is None:
+        # A QPushButton.clicked signal passes checked=False; never treat that
+        # boolean as the UPC list (it would overwrite the typed/pasted UPCs and
+        # look up the literal string "False").
+        if query_text is None or isinstance(query_text, bool):
             text = self.upc_text.toPlainText()
         else:
             text = str(query_text)
