@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
-    QTableView,
     QTextEdit,
 )
 
@@ -26,7 +25,7 @@ def is_rapid_sequence(times: list[float], max_gap: float = 0.08) -> bool:
     return all(b - a <= max_gap for a, b in zip(times, times[1:]))
 
 
-SKIP_WIDGETS = (QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QTableView)
+SKIP_WIDGETS = (QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit)
 
 
 class ScannerBurstFilter(QObject):
@@ -34,8 +33,9 @@ class ScannerBurstFilter(QObject):
 
     ``on_scan(code)`` is called with the buffered digit string when a rapid
     burst (>=8 digits) ends with Enter/Return. ``is_blocked()`` lets the owner
-    suppress bursts while modal dialogs are open.  Typing in text inputs /
-    combos / tables is ignored because those widgets handle their own input.
+    suppress bursts while modal dialogs are open.  Typing in editable text
+    inputs / combos is ignored because those widgets handle their own input;
+    a focused table still receives HID scanner bursts (matching Tk).
     """
 
     def __init__(self, on_scan: Callable[[str], None], is_blocked: Callable[[], bool] | None = None,

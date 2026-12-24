@@ -2023,5 +2023,58 @@ class CliAndHelpersTests(BridgeFixture):
         self.assertEqual(local_before, local_after2)
 
 
+
+class UiEnhancementTests(BridgeFixture):
+    def test_status_pills_copy_and_toast_on_tabs(self):
+        from PySide6.QtCore import Qt
+        from suiteqt.widgets import StatusPillDelegate
+        from suiteqt.tableview import copy_selection, notify
+        app = self.new_app()
+        itab = app.import_tab
+        atab = app.amend_tab
+        # status columns render as pills and tables have copy helpers
+        self.assertIsInstance(itab.import_view.itemDelegateForColumn(0),
+                              StatusPillDelegate)
+        self.assertIsInstance(atab.amend_view.itemDelegateForColumn(0),
+                              StatusPillDelegate)
+        for view in (itab.import_view, atab.amend_view,
+                     app.export_tab.preview_view, app.export_tab.map_view):
+            self.assertTrue(hasattr(view, "_suite_copy_shortcut"))
+            self.assertEqual(view.contextMenuPolicy(),
+                             Qt.ContextMenuPolicy.CustomContextMenu)
+        # context menu copy helper returns TSV for the current row
+        itab.import_model.set_rows([
+            {"key": "k1", "status": "new", "tag": "new", "code": "999000000001",
+             "description": "Test Item", "our_title": "", "their_title": "Test Item",
+             "our_vendor": "", "their_vendor": "V1", "our_price": "", "their_price": "1.00",
+             "our_cost": "", "their_cost": "0.50", "our_cat": "",
+             "their_cat": "CAT", "action": "create in target database"},
+        ])
+        itab.import_view.selectRow(0)
+        tsv = copy_selection(itab.import_view)
+        self.assertTrue(tsv.startswith("new\t999000000001"))
+        # non-blocking toast works over tab widgets
+        lab = notify(itab, "Preview ready: 1 matched", kind="info", ms=100)
+        self.assertIsNotNone(lab)
+        self.assertEqual(lab.text(), "Preview ready: 1 matched")
+        self.assertFalse(lab.isHidden())
+
+
+
+    def test_import_reload_uses_import_tab_path_and_syncs_both_tabs(self):
+        import shutil
+        app = self.new_app()
+        itab = app.import_tab
+        other_dir = os.path.join(self.tmp, "other-import-databases")
+        shutil.copytree(self.bdir, other_dir)
+        itab.barcode_edit.setText(other_dir)
+        itab._reload_barcode_dir()
+        self.assertEqual(app.barcode_dir, other_dir)
+        self.assertEqual(itab.barcode_edit.text(), other_dir)
+        self.assertEqual(app.export_tab.barcode_edit.text(), other_dir)
+        self.assertTrue(itab.scope_boxes.boxes)
+        self.assertEqual(itab.target_combo.count() >= 1, True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -126,6 +126,7 @@ INVENTORY_SORT_KEYS = {
     "description": (lambda r: row_val(r, "description"), False),
     "qty": (lambda r: row_val(r, "qty_on_hand"), True),
     "reorder": (lambda r: row_val(r, "reorder_level"), True),
+    "status": (lambda r: inventory_status(r), False),
     "location": (lambda r: row_val(r, "location"), False),
     "dept": (lambda r: row_val(r, "department"), True),
     "category": (lambda r: row_val(r, "category_code"), False),
@@ -139,12 +140,31 @@ LOCATION_SORT_KEYS = {
 
 
 # ── row colour rules ──────────────────────────────────────────────────
-def _is_inactive(row) -> bool:
+def _is_active(row) -> bool:
     return str(row_val(row, "active", "Y") or "Y") != "N"
 
 
+def active_status(row) -> str:
+    """Display label for the Active status pill."""
+    return "Active" if row_val(row, "active", "Y") != "N" else "Inactive"
+
+
+def inventory_status(row) -> str:
+    """OK / LOW / OUT stock-status pill from QOH vs reorder level."""
+    qty = _num_or_none(row_val(row, "qty_on_hand", 0))
+    if qty is None:
+        return "OUT"
+    qty = float(qty)
+    if qty <= 0:
+        return "OUT"
+    reorder = _num_or_none(row_val(row, "reorder_level", 0)) or 0.0
+    if reorder > 0 and qty <= float(reorder):
+        return "LOW"
+    return "OK"
+
+
 def item_foreground(row, _idx=0):
-    if not _is_inactive(row):
+    if not _is_active(row):
         return QColor(FG_DIM)
     if (_num_or_none(row_val(row, "qty_on_hand", 0)) or 0.0) < 0:
         return QColor(RED)
@@ -189,7 +209,7 @@ def item_columns() -> list[Column]:
                sort_value=ITEM_SORT_KEYS["srp"][0], foreground=item_foreground),
         Column("qoh", "QOH", 55, display=_num_col("qty_on_hand"), align="right",
                sort_value=ITEM_SORT_KEYS["qoh"][0], foreground=item_foreground),
-        Column("active", "Act", 40, display=lambda r: str(row_val(r, "active", "Y") or "Y"),
+        Column("active", "Status", 76, align="center", display=active_status,
                sort_value=ITEM_SORT_KEYS["active"][0], foreground=item_foreground),
         Column("item_int", "Int#", 50,
                display=lambda r: "" if row_val(r, "item_int") is None else str(row_val(r, "item_int")),
@@ -231,6 +251,8 @@ def inventory_columns() -> list[Column]:
                sort_value=INVENTORY_SORT_KEYS["qty"][0], foreground=inventory_foreground),
         Column("reorder", "Re-Order", 75, display=_num_col("reorder_level"), align="right",
                sort_value=INVENTORY_SORT_KEYS["reorder"][0], foreground=inventory_foreground),
+        Column("status", "Status", 80, align="center", display=inventory_status,
+               sort_value=INVENTORY_SORT_KEYS["status"][0], foreground=inventory_foreground),
         Column("location", "Location", 95, display=_text("location"),
                sort_value=INVENTORY_SORT_KEYS["location"][0], foreground=inventory_foreground),
         Column("dept", "Dept", 50, display=_text("department"),

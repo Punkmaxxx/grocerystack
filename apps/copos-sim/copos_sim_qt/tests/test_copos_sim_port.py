@@ -1697,5 +1697,66 @@ class SortingHelperTests(unittest.TestCase):
         self.assertEqual(row_val({"a": None}, "a", 9), None)
 
 
+
+class UiEnhancementTests(PortTestCase):
+    def test_status_pills_copy_and_toast_feedback(self):
+        from suiteqt.widgets import StatusPillDelegate
+        from PySide6.QtWidgets import QHeaderView
+        win = self.make_window()
+        win.show()
+        win.show_items()
+        win.refresh_items("")
+        self.assertEqual(win.items_model.rowCount(), 5)
+        cols = win._items_columns
+        active_idx = next(i for i, c in enumerate(cols) if c.key == "active")
+        self.assertEqual(cols[active_idx].label, "Status")
+        self.assertIsInstance(win.items_table.itemDelegateForColumn(active_idx),
+                              StatusPillDelegate)
+        model_row = win.items_model.row_at(0)
+        self.assertIn(
+            win.items_model.data(win.items_model.index(0, active_idx),
+                                 Qt.ItemDataRole.DisplayRole),
+            {"Active", "Inactive"})
+        self.assertTrue(hasattr(win.items_table, "_suite_copy_shortcut"))
+        header = win.items_table.horizontalHeader()
+        for idx in range(len(cols)):
+            self.assertEqual(header.sectionResizeMode(idx),
+                             QHeaderView.ResizeMode.Interactive)
+        # inventory screen gets an OK/LOW/OUT status pill column too
+        win.show_inventory()
+        win.refresh_inventory()
+        inv_cols = win._inventory_columns
+        status_idx = next(i for i, c in enumerate(inv_cols) if c.key == "status")
+        self.assertIsInstance(win.inv_table.itemDelegateForColumn(status_idx),
+                              StatusPillDelegate)
+        self.assertEqual(win.inv_model.columnCount(), len(inv_cols))
+        self.assertIn(inv_cols[status_idx].label, ("Status",))
+        # success/error status messages raise non-blocking toasts
+        win.set_status("Item saved: Test Alpha")
+        self.assertEqual(win._suite_toast_label.text(), "Item saved: Test Alpha")
+        self.assertFalse(win._suite_toast_label.isHidden())
+        win.set_status("*** DELETE FAILED: boom ***")
+        self.assertEqual(win._suite_toast_label.text(), "*** DELETE FAILED: boom ***")
+        # navigation status messages do not create a toast
+        win._suite_toast_label.hide()
+        win.set_status("Select an item row first.")
+        self.assertTrue(win._suite_toast_label.isHidden())
+
+
+
+    def test_deleted_cart_item_does_not_break_totals(self):
+        win, direct = self.make_pair()
+        win.show_register()
+        win.code_edit.setText(ALPHA)
+        win.qty_edit.setText("1")
+        self.assertIsNotNone(win.ring_item())
+        self.assertTrue(win.db.delete_item(ALPHA))
+        win._update_totals()  # must not raise on a removed item
+        lines = [win.sale_list.item(i).text()
+                 for i in range(win.sale_list.count())]
+        self.assertTrue(any("removed" in line for line in lines), lines)
+        self.assertIn("$0.00", win.gross_label.text())
+
+
 if __name__ == "__main__":
     unittest.main()

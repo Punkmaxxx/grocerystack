@@ -161,7 +161,6 @@ class ExpiryDialog(_BaseDialog):
         self.qty_edit.returnPressed.connect(self._submit)
         self._update_stock_hint()
         QTimer.singleShot(20, self.date_edit.setFocus)
-        self._update_stock_hint()
 
     def _update_stock_hint(self) -> None:
         total = int(self.stock.get("total") or 0)
@@ -300,12 +299,13 @@ class StockAuditDialog(_BaseDialog):
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
         form.setColumnStretch(1, 1)
+        max_qty = int(getattr(sd, "MAX_QUANTITY", 10_000_000))
         self.shelf_spin = QSpinBox()
-        self.shelf_spin.setRange(0, 999999)
+        self.shelf_spin.setRange(0, max_qty)
         self.shelf_spin.setValue(shelf_now)
         self.shelf_spin.setFixedWidth(120)
         self.back_spin = QSpinBox()
-        self.back_spin.setRange(0, 999999)
+        self.back_spin.setRange(0, max_qty)
         self.back_spin.setValue(back_now)
         self.back_spin.setFixedWidth(120)
         form.addWidget(_label("Shelf stock count"), 0, 0)
@@ -417,7 +417,10 @@ class InventoryCheckDialog(_BaseDialog):
         lp.addWidget(_label("Is this shelf stock or backstock?", "bigPrompt"))
         loc_row = QHBoxLayout()
         btn_shelf = _button("Shelf stock", lambda: self._choose_location("shelf"), primary=True)
+        btn_shelf.setAutoDefault(False)
+        btn_shelf.setDefault(False)
         btn_back = _button("Backstock", lambda: self._choose_location("backstock"), primary=True)
+        btn_back.setAutoDefault(False)
         loc_row.addWidget(btn_shelf)
         loc_row.addWidget(btn_back)
         loc_row.addStretch(1)
@@ -684,7 +687,9 @@ class InventoryCheckDialog(_BaseDialog):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if self.step in ("total", "lots", "confirm"):
                 self._on_return()
-                return
+            # On the location step Enter does nothing (matches Tk); consume it
+            # so QDialog never activates the first auto-default button.
+            return
         super().keyPressEvent(event)
 
 
@@ -1026,7 +1031,9 @@ class RecipientsDialog(_BaseDialog):
             "Running list for the coming-week spoilage report (saved in the local "
             "mail config). Every address on this list receives both scheduled emails "
             "and manual Send email messages. One address per line or separated by "
-            "commas.", "muted", wrap=True))
+            "commas. When cloud sync is connected, this schedule is saved to the "
+            "cloud Worker so daily emails keep sending even when the desktop app "
+            "is closed.", "muted", wrap=True))
 
         self.emails_edit = QPlainTextEdit()
         self.emails_edit.setObjectName("noteBox")

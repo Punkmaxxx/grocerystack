@@ -139,13 +139,15 @@ class StatusPillDelegate(QAbstractItemDelegate):
     """
 
     def __init__(self, colors: dict[str, tuple[str, str]] | None = None,
-                 width_hint: int = 92, parent=None):
+                 width_hint: int = 92, parent=None, status_key=None):
         super().__init__(parent)
         self.colors = colors or BADGE_COLORS
         self.width_hint = width_hint
+        # Optional callback: index -> semantic key (e.g. row's expiry level).
+        self.status_key = status_key
 
     def _pair(self, status: str) -> tuple[str, str]:
-        key = (status or "").strip().lower()
+        key = str(status or "").strip().lower()
         if key in self.colors:
             return self.colors[key]
         for token, pair in self.colors.items():
@@ -155,18 +157,27 @@ class StatusPillDelegate(QAbstractItemDelegate):
 
     def paint(self, painter, option, index):
         status = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        fg, bg = self._pair(status)
+        try:
+            key = str(self.status_key(index) or status) if self.status_key else status
+        except Exception:  # noqa: BLE001 - cosmetic delegate fallback
+            key = status
+        fg, bg = self._pair(key)
         painter.save()
         painter.setRenderHint(painter.RenderHint.Antialiasing)
         if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, QColor("#007AFF"))
-        pill = option.rect.adjusted(10, 6, -10, -6)
+        pill = option.rect.adjusted(6, 5, -6, -5)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(bg))
         painter.drawRoundedRect(pill, 9, 9)
         painter.setPen(QColor(fg))
-        painter.setFont(theme.ui_font(0.85, bold=True))
-        painter.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), status)
+        font = theme.ui_font(0.85, bold=True)
+        painter.setFont(font)
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(font)
+        text = fm.elidedText(status, Qt.TextElideMode.ElideRight,
+                             max(8, pill.width() - 8))
+        painter.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), text)
         painter.restore()
 
     def sizeHint(self, option, index):

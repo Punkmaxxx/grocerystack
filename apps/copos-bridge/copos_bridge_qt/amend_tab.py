@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from suiteqt.models import ListTableModel
 from suiteqt.widgets import button, label, table_card
+from suiteqt.tableview import notify
 
 import qt_logic as ql
 from qt_models import (
@@ -313,6 +314,8 @@ class AmendTab(QWidget):
             f"{plan.get('kind', '')} · {counts['source_rows']} rows · "
             f"{counts['update']} update · {counts['unchanged']} unchanged · "
             f"{counts['new']} new · {counts['unknown']} unknown")
+        notify(self, f"Amend preview: {counts['update']} update · {counts['new']} new · "
+                     f"{counts['unknown']} unknown", "info")
         meta = (f"{plan.get('label', '')}: {counts['source_rows']} row(s), "
                 f"{counts['update']} update(s), {counts['unchanged']} unchanged, "
                 f"{counts['new']} new, {counts['unknown']} unknown, "
@@ -374,6 +377,7 @@ class AmendTab(QWidget):
                 store.close()
         except Exception as exc:  # noqa: BLE001 - shown in GUI
             app.log(f"ERROR applying CoPOS amendment: {exc}")
+            notify(self, f"Amend failed: {exc}", "error")
             app.show_error("Amend failed", str(exc))
             return {"error": str(exc)}
         app.log(f"Amended CoPOS database {os.path.basename(target)}: {res['updated']} updated, "
@@ -385,6 +389,7 @@ class AmendTab(QWidget):
         self.status_label.setText(
             f"Applied: {res['updated']} updated · {res['added']} added — backup saved "
             f"{os.path.basename(res.get('backup_dir') or '')} (restore from Backups…)")
+        notify(self, f"Amend applied: {res['updated']} updated · {res['added']} added", "success")
         app.log(f"  Selected fields: {', '.join(plan.get('selected_fields') or [])}")
         app.show_info(
             "CoPOS database amended",

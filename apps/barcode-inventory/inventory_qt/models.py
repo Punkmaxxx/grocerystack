@@ -45,9 +45,42 @@ SORT_KEYS = {
     "srp": lambda r: float(r.get("srp") or 0),
     "cost": lambda r: float(r.get("cost") or 0),
     "qty": lambda r: int(r.get("quantity_on_hand") or 0),
-    "status": lambda r: (r.get("lookup_status") or "").lower(),
+    "status": lambda r: status_display(r).lower(),
     "database": lambda r: (r.get("_db_label") or "").lower(),
 }
+
+# semantic colors for the Status pill column (foreground, background)
+STATUS_PILL_COLORS = {
+    "ok": ("#166534", "#DCFCE7"),
+    "low": ("#92400E", "#FEF3C7"),
+    "out": ("#991B1B", "#FEE2E2"),
+    "new": ("#166534", "#DCFCE7"),
+    "missing": ("#92400E", "#FEF3C7"),
+    "not found": ("#92400E", "#FEF3C7"),
+    "discontinued": ("#92400E", "#FEF3C7"),
+}
+
+
+def status_display(row: dict) -> str:
+    """Human status chip value for a product row."""
+    if coerce_flag_safe(row.get("discontinued")):
+        return "Discontinued"
+    tag = row.get("_tag") or ""
+    if tag == "audit-new":
+        return "New"
+    if tag == "audit-missing":
+        return "Missing"
+    if tag == "not-found":
+        return "Not found"
+    try:
+        qty = int(row.get("quantity_on_hand") or 0)
+    except (TypeError, ValueError):
+        qty = 0
+    if qty <= 0:
+        return "OUT"
+    if qty <= 2:
+        return "LOW"
+    return "OK"
 
 
 def fmt_price(value) -> str:
@@ -122,13 +155,13 @@ def _row_fg(row: dict, _idx: int):
 
 
 def table_columns() -> list[Column]:
-    """The 9 main-table columns in the same order as the Tk app."""
+    """The 10 main-table columns (9 Tk parity columns + Status pill)."""
     common = {"background": _row_bg, "foreground": _row_fg}
     return [
         Column("upc", "UPC/EAN", 136,
                display=lambda r: r.get("upc") or "",
                sort_value=SORT_KEYS["upc"], **common),
-        Column("title", "Product", 195,
+        Column("title", "Product", 250,
                display=lambda r: r.get("_title_display") or display_title(r),
                sort_value=SORT_KEYS["title"], **common),
         Column("brand", "Brand", 88,
@@ -149,6 +182,9 @@ def table_columns() -> list[Column]:
         Column("qty", "Qty", 44, align="center",
                display=lambda r: str(int(r.get("quantity_on_hand") or 0)),
                sort_value=SORT_KEYS["qty"], **common),
+        Column("status", "Status", 96, align="center",
+               display=lambda r: status_display(r),
+               sort_value=SORT_KEYS["status"], **common),
         Column("database", "Database", 100,
                display=lambda r: r.get("_db_label") or "",
                sort_value=SORT_KEYS["database"], **common),

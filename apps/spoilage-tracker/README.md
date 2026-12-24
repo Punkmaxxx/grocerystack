@@ -91,6 +91,18 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   `prepare_demo.py` (optional SQLite-backup demo copies into git-ignored
   `data/`; never run automatically; demo lot seeding only via that helper —
   normal launches use the real/configured store).
+- **Table UX**: expiry Status pill column (`Expired Nd` / `Today` /
+  `Tomorrow` / `In 2 days` / later levels) with **Columns ▾** show/hide +
+  drag reorder + reset (QSettings), sticky Status column, Ctrl+C + context
+  menu copy (Copy UPC / row TSV / selection TSV), non-blocking toasts, and
+  consistent Interactive resizing for every heading (no Stretch column).
+- **Parity fixes**: startup no longer quits after 3 minutes (screenshot-only
+  safety timer); audit-override deep links work even with a read-only /
+  last-known identity; Enter on the Inventory check location page does
+  nothing; export checks for rows before opening a save dialog; Audit stock
+  spin boxes accept the full quantity range; report recipients copy mentions
+  the cloud Worker schedule; removed the stale prototype title/docstring and
+  dead stub.
 - **System-following typography**: `suiteqt/theme.py` reads the desktop's
   font family, point size and GNOME `text-scaling-factor` (e.g. 85%) from
   `gsettings` and derives all QSS/inline sizes from that effective base size,
@@ -98,8 +110,8 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**42/42**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6. The
+  spoilage_qt/tests` (**45/45**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**40/40**). Needs PySide6. The
   existing `test_spoilage.py` (**58/58**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`

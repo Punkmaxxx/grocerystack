@@ -12,6 +12,16 @@ from PySide6.QtGui import QColor
 
 from suiteqt.theme import LEVEL_COLORS, PAL, ui_font
 
+# foreground/background pairs for the Status pill delegate (LEVEL_COLORS are bg/fg)
+EXPIRY_PILL_COLORS = {
+    "expired": (LEVEL_COLORS["expired"][1], LEVEL_COLORS["expired"][0]),
+    "today": (LEVEL_COLORS["today"][1], LEVEL_COLORS["today"][0]),
+    "tomorrow": (LEVEL_COLORS["tomorrow"][1], LEVEL_COLORS["tomorrow"][0]),
+    "two_days": ("#854D0E", "#FEF9C3"),
+    "upcoming": ("#92400E", "#FEF3C7"),
+    "ok": ("#166534", "#DCFCE7"),
+}
+
 # (key, heading, width) — identical to SpoilageApp.COLUMNS in spoilage_app.py
 COLUMNS = [
     ("status", "Status", 82),

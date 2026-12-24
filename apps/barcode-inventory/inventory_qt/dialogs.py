@@ -11,10 +11,11 @@ import inspect
 import json
 import queue
 import threading
+import time
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QItemSelectionModel, QTimer, Qt, QUrl
+from PySide6.QtCore import QEvent, QItemSelectionModel, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -278,6 +279,28 @@ class ProductDetailsDialog(BaseDialog):
 
         self.update_stock_warning()
         self.refresh_info()
+        # Non-modal like Tk's DetailPopover; Enter in single-line fields /
+        # category / checkboxes saves & closes, Ctrl+Enter in multiline saves.
+        self.setModal(False)
+        for widget in (list(self.line_edits.values())
+                       + list(self.text_edits.values())
+                       + [self.category_combo, self.discontinued_check,
+                          self.manually_populated_check]):
+            widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if obj in self.text_edits.values():
+                    if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                        self._save(close_after=True)
+                        return True
+                    return super().eventFilter(obj, event)
+                if isinstance(obj, (QLineEdit, QComboBox, QCheckBox)):
+                    self._save(close_after=True)
+                    return True
+        return super().eventFilter(obj, event)
 
     # -- editing -----------------------------------------------------------
     @staticmethod
@@ -834,6 +857,11 @@ class InventoryAuditDialog(BaseDialog):
         self._reason = "enter"
         self._next_code: str | None = None
         self.stage = "entry"
+        self._last_digit_t: float | None = None
+        self._run_digits: list[str] = []
+        self._run_start_value = str(self.row.get("quantity_on_hand") or 0)
+        self._scanner_active = False
+        self._scanner_digits: list[str] = []
         self.setMinimumWidth(520)
 
         outer = QVBoxLayout(self)
@@ -935,7 +963,13 @@ class InventoryAuditDialog(BaseDialog):
         s.addLayout(spoilage_btns)
         body.addWidget(self.spoilage_frame)
 
+        for btn in (self.cancel_btn, self.save_btn, self.back_btn,
+                    self.confirm_cancel_btn, self.confirm_btn,
+                    self.close_spoilage_btn, self.open_spoilage_btn):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
         self.qty_edit.returnPressed.connect(self._on_return)
+        self.qty_edit.installEventFilter(self)
         self._show_stage("entry")
 
     def _spoilage_ok(self) -> bool:
@@ -1043,11 +1077,65 @@ class InventoryAuditDialog(BaseDialog):
         self.qty_edit.setFocus()
         self.qty_edit.selectAll()
 
+    def _reset_run(self) -> None:
+        self._last_digit_t = None
+        self._run_digits = []
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        """Detect a scanner burst typed into the qty field (Tk parity).
+
+        A rapid run of >=8 digits is treated as the next UPC scan: the qty
+        field is restored to its pre-burst value and Enter then reviews that
+        count and queues the scanned code after confirmation.
+        """
+        if obj is self.qty_edit and event.type() == QEvent.Type.KeyPress:
+            ch = event.text() or ""
+            if not (len(ch) == 1 and ch.isdigit()):
+                self._reset_run()
+                return super().eventFilter(obj, event)
+            now = time.monotonic()
+            if self._scanner_active:
+                self._scanner_digits.append(ch)
+                self._last_digit_t = now
+                return True
+            if self._last_digit_t is not None and now - self._last_digit_t <= 0.08:
+                self._run_digits.append(ch)
+                if len(self._run_digits) >= 8:
+                    self.qty_edit.setText(self._run_start_value)
+                    self._scanner_active = True
+                    self._scanner_digits = list(self._run_digits)
+                    self._last_digit_t = now
+                    try:
+                        self.app.scan_filter.reset()
+                    except Exception:
+                        pass
+                    return True
+                self._last_digit_t = now
+                return False
+            self._run_start_value = self.qty_edit.text()
+            self._run_digits = [ch]
+            self._last_digit_t = now
+            return False
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt API
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._on_return()
+            return
+        super().keyPressEvent(event)
+
     def _on_return(self, event=None):
         if self._closed:
             return
         if self.stage == "entry":
-            self._review("enter")
+            if self._scanner_active:
+                next_code = "".join(self._scanner_digits)
+                self._scanner_active = False
+                self._scanner_digits = []
+                self._reset_run()
+                self._review("scan", next_code if len(next_code) >= 8 else None)
+            else:
+                self._review("enter")
         elif self.stage == "confirm":
             self._confirm_override()
         elif self.stage == "spoilage":

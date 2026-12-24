@@ -709,9 +709,8 @@ class MainWindowTests(TempDirCase):
         win.process_scan("999999999999")
         self.assertIn("not found in reference databases", win.log_edit.toPlainText())
 
-        # stubs clearly log rather than making network calls
-        win._stub("Send email")
-        self.assertIn("not wired in the PySide6 prototype", win.log_edit.toPlainText())
+        # real workflow/sync/email features are wired; no legacy prototype stub
+        self.assertFalse(hasattr(win, "_stub"))
         win._clear_log()
         self.assertEqual(win.log_edit.toPlainText(), "")
 
@@ -1002,14 +1001,18 @@ class WorkflowDesktopTests(CloudWindowCase):
                              (win._throw_away_selected, "throw away units"),
                              (win._delete_selected, "delete entries"),
                              (win._show_undo_history, "undo changes"),
-                             (win._audit_stock_selected, "audit stock"),
-                             (lambda: win.open_inventory_check_deeplink(MILK_UPC),
-                              "inventory check")):
+                             (win._audit_stock_selected, "audit stock")):
             win._clear_log()
             call()
             self.assertIn(
                 f"Read Only is read-only on this account — {action} is disabled.",
                 win.log_edit.toPlainText())
+        # audit-override deep links work even with a read-only identity (Tk parity)
+        with patch.object(win, "_open_inventory_check_dialog") as m_deep:
+            win.open_inventory_check_deeplink(MILK_UPC, shelf=1, backstock=0, total=1)
+            m_deep.assert_called_once()
+            self.assertEqual(m_deep.call_args.kwargs["prefill"],
+                             {"shelf": 1, "backstock": 0, "total": 1})
         # permission-gated entry points refuse without opening dialogs/workers
         with patch.object(app_module, "RecipientsDialog") as m_recip, \
                 patch.object(app_module, "UndoHistoryDialog") as m_undo, \

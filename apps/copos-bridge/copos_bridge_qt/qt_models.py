@@ -100,18 +100,21 @@ BACKUP_COLUMNS = [
 
 def configure_app_table(view, model: ListTableModel, columns: list[Column],
                         stretch_key: str | None = None) -> None:
-    """Standard read-only table setup with fixed/spec column widths."""
+    """Standard read-only table setup with status pills/copy + spec widths."""
     configure_table_view(view, model, select_rows=True, single=True)
     view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    header = view.horizontalHeader()
+    # all columns keep the same Interactive resize mode (no Stretch column)
     for index, col in enumerate(columns):
-        if stretch_key and col.key == stretch_key:
-            continue
         view.setColumnWidth(index, col.width)
-    if stretch_key:
-        idx = next((i for i, c in enumerate(columns) if c.key == stretch_key), None)
-        if idx is not None:
-            header.setSectionResizeMode(idx, QHeaderView.ResizeMode.Stretch)
+    for index, col in enumerate(columns):
+        if col.key == "status":
+            from suiteqt.widgets import StatusPillDelegate
+            view.setItemDelegateForColumn(
+                index, StatusPillDelegate(width_hint=max(80, col.width),
+                                          parent=view))
+    from suiteqt.tableview import install_table_copy
+    install_table_copy(view, cell_label="code" if any(
+        c.key == "code" for c in columns) else "cell")
 
 
 # ── row builders ──────────────────────────────────────────────────────

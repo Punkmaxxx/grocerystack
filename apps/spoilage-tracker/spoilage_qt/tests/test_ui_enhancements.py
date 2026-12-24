@@ -1,0 +1,258 @@
+"""GUI feature tests for the Spoilage Tracker PySide6 enhancements:
+expiry status pills, Columns menu + persisted widths, sticky Status column,
+copy helpers, toast feedback, and consistent interactive heading resizing.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+HERE = Path(__file__).resolve().parent
+APP_DIR = HERE.parent
+REPO_ROOT = APP_DIR.parent
+for _p in (str(APP_DIR), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView
+
+from suiteqt.tableview import copy_cell, copy_selection
+from suiteqt.theme import apply_theme
+from suiteqt.widgets import StatusPillDelegate
+import app as app_module
+from app import SpoilageMainWindow
+from models import COL_INDEX, COLUMNS, EXPIRY_PILL_COLORS
+
+APP = QApplication.instance() or QApplication([])
+apply_theme(APP)
+TODAY = date.today()
+
+
+def _valid_upc(seed: str) -> str:
+    total = 0
+    for i, ch in enumerate(seed):
+        total += int(ch) * (3 if i % 2 == 0 else 1)
+    return seed + str((10 - total % 10) % 10)
+
+
+def _product(upc: str, title: str) -> dict:
+    return {"upc": upc, "title": title, "brand": "Test Brand",
+            "category": "Test Category", "size": "1 each", "source": "test-db"}
+
+
+class SpoilageEnhancementTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="spoilage-ui-enh-")
+        self.tmp = Path(self._tmp.name)
+        self.ref = self.tmp / "ref"
+        self.ref.mkdir()
+        self.win = SpoilageMainWindow(
+            store_path=self.tmp / "spoilage.db", reference_dir=self.ref,
+            parity=False, auto_timer=False,
+            mail_config_path=self.tmp / "mail.json",
+            sync_config_path=self.tmp / "sync.json",
+            workflow_session_path=self.tmp / "workflow.json")
+        self.win.resize(1120, 760)
+        self.win.show()
+        QTest.qWait(20)
+
+    def tearDown(self):
+        try:
+            self.win.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def _seed(self):
+        w = self.win
+        cases = [
+            (_valid_upc("99900026100"), "Expired Milk", TODAY - timedelta(days=2)),
+            (_valid_upc("99900026101"), "Today Yogurt", TODAY),
+            (_valid_upc("99900026102"), "Tomorrow Eggs", TODAY + timedelta(days=1)),
+            (_valid_upc("99900026103"), "In Two Days Juice", TODAY + timedelta(days=2)),
+            (_valid_upc("99900026104"), "Upcoming Cheese", TODAY + timedelta(days=5)),
+            (_valid_upc("99900026105"), "Fresh Butter", TODAY + timedelta(days=25)),
+        ]
+        self.upcs = []
+        for idx, (upc, title, exp) in enumerate(cases):
+            ok, _rec = w.save_entry(_product(upc, title), None,
+                                    exp.isoformat(), idx + 1, "shelf")
+            self.assertTrue(ok)
+            self.upcs.append(upc)
+        w.refresh_list()
+
+    def test_expiry_status_pills_columns_copy_and_frozen_column(self):
+        w = self.win
+        self._seed()
+        self.assertEqual(w.table_model.columnCount(), len(COLUMNS))
+        self.assertEqual(w.table_model.columnCount(), 11)
+        self.assertIsInstance(
+            w.table.itemDelegateForColumn(COL_INDEX["status"]),
+            StatusPillDelegate)
+        delegate = w.table.itemDelegateForColumn(COL_INDEX["status"])
+        levels = {r["level"] for r in w.table_model.rows}
+        for level in levels:
+            self.assertIn(level, EXPIRY_PILL_COLORS)
+            self.assertEqual(delegate._pair(level), EXPIRY_PILL_COLORS[level])
+        self.assertIn("expired", levels)
+        self.assertIn("today", levels)
+        self.assertIn("tomorrow", levels)
+        self.assertIn("two_days", levels)
+        self.assertIn("ok", levels)
+        # every heading is interactive & movable (no Stretch column)
+        header = w.table.horizontalHeader()
+        self.assertTrue(header.sectionsMovable())
+        for idx in range(w.table_model.columnCount()):
+            self.assertEqual(header.sectionResizeMode(idx),
+                             QHeaderView.ResizeMode.Interactive)
+        # Columns menu
+        menu = w.column_controller.build_menu()
+        labels = [a.text() for a in menu.actions()]
+        self.assertEqual(labels[:11], [c[1] for c in COLUMNS])
+        self.assertIn("Show all columns", labels)
+        self.assertIn("Reset column order & widths", labels)
+        status_idx = COL_INDEX["status"]
+        w.column_controller.action_for("status").setChecked(False)
+        self.assertTrue(w.table.isColumnHidden(status_idx))
+        w.column_controller.action_for("status").setChecked(True)
+        self.assertFalse(w.table.isColumnHidden(status_idx))
+        # drag reorder keeps pinned Status column at visual 0
+        brand_idx = COL_INDEX["brand"]
+        header.moveSection(header.visualIndex(brand_idx), 1)
+        self.assertEqual(header.visualIndex(0), 0)
+        self.assertEqual(header.logicalIndex(1), brand_idx)
+        # manual resize works in the expected direction for every heading
+        for idx in (0, 1, brand_idx):
+            before = w.table.columnWidth(idx)
+            w.table.setColumnWidth(idx, before + 30)
+            self.assertEqual(w.table.columnWidth(idx), before + 30)
+        # sticky first column overlay aligns with Status column
+        frozen = w.table._suite_frozen
+        self.assertTrue(frozen.frozen.isVisible())
+        self.assertEqual(frozen.frozen.geometry().width(), w.table.columnWidth(0))
+        w.column_controller.action_for("status").setChecked(False)
+        self.assertFalse(frozen.frozen.isVisible())
+        w.column_controller.action_for("status").setChecked(True)
+        self.assertTrue(frozen.frozen.isVisible())
+        # copy helpers wired
+        w.table.selectRow(0)
+        self.assertIn(self.upcs[0], copy_selection(w.table))
+        first_row = w.table_model.rows[0]
+        self.assertEqual(
+            copy_cell(w.table, w.table_model.index(0, COL_INDEX["upc"])),
+            first_row["upc"])
+        self.assertEqual(w.table.contextMenuPolicy(),
+                         Qt.ContextMenuPolicy.CustomContextMenu)
+        self.assertTrue(hasattr(w.table, "_suite_copy_shortcut"))
+
+    def test_toast_feedback_on_scan_and_saved_entry(self):
+        w = self.win
+        w.process_scan("abc")
+        self.assertIn("Ignored non-numeric input", w.log_edit.toPlainText())
+        self.assertEqual(w._suite_toast_label.text(), "Invalid UPC/EAN: abc")
+        self.assertTrue(w._suite_toast_label.isVisible())
+        bad_upc = _valid_upc("99900026199")
+        bad_upc = bad_upc[:-1] + str((int(bad_upc[-1]) + 1) % 10)
+        seen = []
+        real_notify = app_module.notify
+
+        def _spy(target, message, kind="info", ms=2600):
+            seen.append((message, kind))
+            return real_notify(target, message, kind=kind, ms=ms)
+
+        with patch.object(app_module, "notify", _spy):
+            w.process_scan(bad_upc)
+            w.process_scan(_valid_upc("99900026999"))
+        self.assertTrue(any("Invalid GTIN" in m and k == "warning"
+                            for m, k in seen), seen)
+        self.assertTrue(any("Not found in reference databases" in m
+                            for m, _ in seen), seen)
+        self.assertIn("Not found in reference databases",
+                      w._suite_toast_label.text())
+        # Simulate the delivery dialog accepting 3 units -> success toast
+        product = _product(_valid_upc("99900026177"), "Saved Toast Milk")
+
+        class _FakeExpiryDialog:
+            def __init__(self, parent, prod, on_save, entry=None, stock=0):
+                self.result = {
+                    "id": 1, "upc": prod["upc"], "expiration_date": "2027-01-01",
+                    "quantity": 3, "location": "shelf", "source_db": prod["source"],
+                    "quantity_old": 0, "thrown_away": 0,
+                }
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+        with patch.object(app_module, "ExpiryDialog", _FakeExpiryDialog):
+            w._open_entry_dialog(product, None)
+        self.assertEqual(w._suite_toast_label.text(), "Saved 3 units")
+        self.assertIn("Logged: Saved Toast Milk", w.log_edit.toPlainText())
+
+
+
+    def test_parity_fixes_enter_export_guards_and_copy(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QPushButton, QFileDialog, QLabel
+        import app as app_mod
+        from dialogs import InventoryCheckDialog, StockAuditDialog, RecipientsDialog
+        from tracker_bridge import sd
+        w = self.win
+        self.assertNotIn("prototype", w.windowTitle().lower())
+        self.assertFalse(hasattr(w, "_stub"))
+        # Enter on InventoryCheckDialog location page does nothing (no default button)
+        calls = []
+        dlg = InventoryCheckDialog(
+            None, _product(_valid_upc("99900026155"), "Check Milk"),
+            lambda loc, lots: calls.append((loc, lots)) or (True, "ok"),
+            stock={"total": 1, "shelf": 1, "backstock": 0})
+        self.assertEqual(dlg.step, "location")
+        dlg.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                                    Qt.KeyboardModifier.NoModifier, "\r"))
+        self.assertEqual(dlg.step, "location")
+        self.assertEqual(dlg.location, "")
+        for btn in dlg.findChildren(QPushButton):
+            if btn.text() == "Shelf stock":
+                self.assertFalse(btn.autoDefault())
+                self.assertFalse(btn.isDefault())
+        # Stock audit spin boxes accept the full parse_quantity range
+        group = {"upc": _valid_upc("99900026155"), "expiration_date": "2027-01-01",
+                 "title": "Check Milk", "shelf_remaining": 1,
+                 "backstock_remaining": 0, "quantity": 1,
+                 "shelf_quantity": 1, "backstock_quantity": 0,
+                 "shelf_thrown": 0, "backstock_thrown": 0, "lots": []}
+        audit = StockAuditDialog(None, _product(group["upc"], "Check Milk"), group,
+                                 lambda s, b: (True, {"ok": True}))
+        self.assertGreaterEqual(audit.shelf_spin.maximum(), 10_000_000)
+        self.assertGreaterEqual(audit.back_spin.maximum(), 10_000_000)
+        # Export on an empty filtered view logs first and never opens a dialog
+        other = _valid_upc("99900026188")
+        w.search_edit.setText("no-such-product-xyz")
+        with patch.object(QFileDialog, "getSaveFileName") as m_save:
+            w._export("csv")
+        m_save.assert_not_called()
+        self.assertIn("Nothing to export", w.log_edit.toPlainText())
+        w.search_edit.setText("")
+        # Recipients copy mentions the cloud Worker schedule ownership
+        rd = RecipientsDialog(None, ["a@example.invalid"], lambda raw, t, f: (True, "ok"))
+        texts = " ".join(lab.text() for lab in rd.findChildren(QLabel))
+        self.assertIn("cloud Worker", texts)
+        rd.close()
+        # Sync summary uses Tk's conflict(s) wording
+        summary = w._sync_summary(
+            "manual", {"applied": {"conflicts": 2}, "cloud_entries": 4})
+        self.assertIn("conflict(s) 2", summary)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

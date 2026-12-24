@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from suiteqt.models import ListTableModel
 from suiteqt.widgets import button, label, table_card
+from suiteqt.tableview import notify
 
 import qt_logic as ql
 from qt_dialogs import MappingDialog
@@ -330,6 +331,7 @@ class ExportTab(QWidget):
                                        catalog=catalog, mapping=app.mapping, prefix=prefix)
         except Exception as exc:  # noqa: BLE001 - shown in GUI
             app.log(f"ERROR generating CoPOS files: {exc}")
+            notify(self, f"Export failed: {exc}", "error")
             return {"error": str(exc)}
         summary = manifest["summary"]
         self.out_edit.setText(out_dir)
@@ -340,6 +342,7 @@ class ExportTab(QWidget):
         files_txt = ", ".join(
             f"{k}={os.path.basename(p)}" for k, p in manifest["files"].items())
         self.export_status.setText(f"Generated {len(manifest['files'])} files")
+        notify(self, f"Generated {len(manifest['files'])} CoPOS file(s)", "success")
         app.log(f"Generated CoPOS files in {out_dir}: {files_txt}")
         app.log(f"  {summary['items']} items · {summary['categories']} categories · "
                 f"{summary['duplicates_merged']} duplicate GTINs merged · "

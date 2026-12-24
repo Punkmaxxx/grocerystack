@@ -988,11 +988,12 @@ class TestTableSearchSortAuditCatalog(QtInventoryCase):
         headings = [w.model.headerData(i, Qt.Orientation.Horizontal)
                     for i in range(w.model.columnCount())]
         self.assertEqual(headings, ["UPC/EAN", "Product", "Brand", "Category",
-                                    "Size", "SRP", "Cost", "Qty", "Database"])
+                                    "Size", "SRP", "Cost", "Qty", "Status",
+                                    "Database"])
         self.assertEqual(w.model.rowCount(), 3)
         self.assertEqual(w.model.data(w.model.index(w.model.index_of_key(UPC_A), 0),
                                       Qt.ItemDataRole.DisplayRole), UPC_A)
-        self.assertEqual(w.model.data(w.model.index(w.model.index_of_key(UPC_A), 8),
+        self.assertEqual(w.model.data(w.model.index(w.model.index_of_key(UPC_A), 9),
                                       Qt.ItemDataRole.DisplayRole), "Default")
         # fmt_price column
         row_b_idx = w.model.index_of_key(UPC_B)
@@ -1003,7 +1004,11 @@ class TestTableSearchSortAuditCatalog(QtInventoryCase):
         self.assertEqual([r["upc"] for r in w.model.rows], [UPC_A, UPC_C, UPC_B])
         w._sort_by("title")
         self.assertEqual([r["upc"] for r in w.model.rows], [UPC_B, UPC_C, UPC_A])
-        self.assertIn("▼", [c.label for c in w.columns if c.key == "title"][0])
+        self.assertEqual([c.label for c in w.columns if c.key == "title"][0], "Product")
+        title_idx = [i for i, c in enumerate(w.columns) if c.key == "title"][0]
+        header = w.table.horizontalHeader()
+        self.assertEqual(header.sortIndicatorSection(), title_idx)
+        self.assertEqual(header.sortIndicatorOrder(), Qt.SortOrder.DescendingOrder)
         # numeric qty sort
         w._sort_by("qty")
         self.assertEqual([r["upc"] for r in w.model.rows], [UPC_C, UPC_B, UPC_A])

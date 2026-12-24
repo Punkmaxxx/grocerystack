@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from suiteqt.dialogs import BaseDialog, add_form_row, button_row, form_grid
 from suiteqt.models import ListTableModel
 from suiteqt.widgets import button, hline, label, table_card
+from suiteqt.tableview import notify
 
 import qt_logic as ql
 from qt_models import BACKUP_COLUMNS, backup_rows, configure_app_table
@@ -173,6 +174,7 @@ class BackupsDialog(BaseDialog):
                    f"{result.get('safety_backup_id')}")
         self.app.log(f"Restored backup {backup_id}: {message}")
         self.status_label.setText(message)
+        notify(self, f"Restored backup {backup_id}", "success")
         self.refresh()
         if self.on_restored is not None:
             try:
@@ -207,6 +209,7 @@ class BackupsDialog(BaseDialog):
             self.app.show_error("Delete failed", str(exc))
             return None
         self.app.log(f"Deleted CoPOS import backup {record['id']}")
+        notify(self, f"Deleted backup {record['id']}", "success")
         self.refresh()
         return result
 
@@ -219,6 +222,7 @@ class BackupsDialog(BaseDialog):
         pruned = self.ledger.prune(keep=ql.bk.KEEP_DEFAULT)
         self.app.log(f"Pruned {len(pruned)} old CoPOS backup(s)")
         self.status_label.setText(f"Pruned {len(pruned)} old backup(s)")
+        notify(self, f"Pruned {len(pruned)} old backup(s)", "info")
         self.refresh()
         return pruned
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,9 +15,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QKeyEvent
-from PySide6.QtWidgets import QApplication, QTableView
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMainWindow, QTableView, QWidget
 
 from suiteqt import upstream
 from suiteqt.dialogs import PromptDialog, TextReportDialog
@@ -32,6 +34,17 @@ from suiteqt.models import (
     sort_rows,
 )
 from suiteqt.scan import ScannerBurstFilter, is_rapid_sequence
+from suiteqt.tableview import (
+    ColumnController,
+    copy_cell,
+    copy_row,
+    copy_selection,
+    enable_frozen_first_column,
+    install_table_copy,
+    notify,
+    row_tsv,
+    selection_tsv,
+)
 from suiteqt.theme import (  # noqa: E402
     BADGE_COLORS,
     LEVEL_COLORS,
@@ -304,7 +317,171 @@ class WidgetTests(unittest.TestCase):
         dlg = StatusPillDelegate()
         self.assertEqual(dlg._pair("OK"), BADGE_COLORS["ok"])
         self.assertEqual(dlg._pair("LOW"), BADGE_COLORS["warn"])
+        self.assertEqual(dlg._pair("Not found"), BADGE_COLORS["not found"])
+        self.assertEqual(dlg._pair("Discontinued"), BADGE_COLORS["discontinued"])
+        self.assertEqual(dlg._pair("Expired"), BADGE_COLORS["expired"])
         self.assertEqual(dlg.sizeHint(None, None).width(), 92)
+        custom = StatusPillDelegate(
+            colors={"expired": ("#8B0000", "#FFD6D6"), "ok": BADGE_COLORS["ok"]},
+            width_hint=80, status_key=lambda idx: idx)
+        self.assertEqual(custom.sizeHint(None, None).width(), 80)
+        self.assertEqual(custom._pair(custom.status_key("expired")),
+                         ("#8B0000", "#FFD6D6"))
+
+
+class TableEnhancementTests(unittest.TestCase):
+    def test_column_controller_hide_reorder_persist_and_reset(self):
+        def make_table(pinned="name"):
+            table = QTableView()
+            configure_table_view(table, ListTableModel(_columns(), _rows(), row_key="key"))
+            for idx, width in enumerate((160, 80, 140)):
+                table.setColumnWidth(idx, width)
+            return table
+
+        table = make_table()
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "settings.ini")
+            settings = QSettings(path, QSettings.Format.IniFormat)
+            ctl = ColumnController(table, _columns(), settings_key="t1",
+                                   settings=settings, pinned_key="name")
+            table._suite_columns = ctl
+            self.assertTrue(table.horizontalHeader().sectionsMovable())
+            from PySide6.QtWidgets import QHeaderView
+            for idx in range(3):
+                self.assertEqual(table.horizontalHeader().sectionResizeMode(idx),
+                                 QHeaderView.ResizeMode.Interactive)
+            menu = ctl.build_menu()
+            self.assertEqual([a.text() for a in menu.actions()[:3]],
+                             ["Name", "Qty", "Note"])
+            self.assertTrue(ctl.action_for("name").isChecked())
+            ctl.action_for("note").setChecked(False)
+            self.assertTrue(table.isColumnHidden(2))
+            self.assertFalse(ctl.action_for("note").isChecked())
+            ctl.action_for("qty").setChecked(False)
+            self.assertTrue(table.isColumnHidden(1))
+            # cannot hide the last remaining column
+            ctl.action_for("name").setChecked(False)
+            self.assertFalse(table.isColumnHidden(0))
+            self.assertTrue(ctl.action_for("name").isChecked())
+            ctl.action_for("note").setChecked(True)
+            ctl.action_for("qty").setChecked(True)
+            self.assertFalse(table.isColumnHidden(1))
+            self.assertFalse(table.isColumnHidden(2))
+            table.setColumnWidth(2, 211)
+            table.horizontalHeader().moveSection(
+                table.horizontalHeader().visualIndex(2), 1)
+            self.assertEqual(table.horizontalHeader().visualIndex(0), 0)
+            self.assertEqual(table.horizontalHeader().logicalIndex(1), 2)
+            saved = str(settings.value("columns/t1", "")).replace(" ", "")
+            self.assertIn('"hidden":[]', saved)
+            self.assertIn('"note":211', saved)
+
+            # restore into a fresh table/settings object
+            table2 = make_table()
+            settings2 = QSettings(path, QSettings.Format.IniFormat)
+            ctl2 = ColumnController(table2, _columns(), settings_key="t1",
+                                    settings=settings2, pinned_key="name")
+            ctl2.build_menu()
+            self.assertFalse(table2.isColumnHidden(2))
+            self.assertEqual(table2.horizontalHeader().logicalIndex(1), 2)
+            self.assertEqual(table2.columnWidth(2), 211)
+            self.assertTrue(ctl2.action_for("note").isChecked())
+            ctl2.action_for("qty").setChecked(False)
+            self.assertTrue(table2.isColumnHidden(1))
+
+            table3 = make_table()
+            ctl3 = ColumnController(
+                table3, _columns(), settings_key="t1",
+                settings=QSettings(path, QSettings.Format.IniFormat),
+                pinned_key="name")
+            ctl3.build_menu()
+            self.assertTrue(table3.isColumnHidden(1))
+            self.assertFalse(ctl3.action_for("qty").isChecked())
+            ctl3.reset_columns()
+            self.assertFalse(table3.isColumnHidden(1))
+            self.assertEqual(table3.horizontalHeader().logicalIndex(0), 0)
+            self.assertEqual(table3.horizontalHeader().logicalIndex(1), 1)
+            self.assertEqual(table3.columnWidth(2), 140)
+            self.assertTrue(ctl3.action_for("qty").isChecked())
+            table.close(); table2.close(); table3.close()
+
+    def test_frozen_first_column_overlay_sync(self):
+        win = QMainWindow()
+        table = QTableView()
+        configure_table_view(table, ListTableModel(_columns(), _rows() * 30,
+                                                   row_key="key"), select_rows=True)
+        for idx, width in enumerate((160, 80, 140)):
+            table.setColumnWidth(idx, width)
+        ctl = ColumnController(table, _columns(), settings_key="frozen",
+                               parent=win, pinned_key="name")
+        table._suite_columns = ctl
+        win.setCentralWidget(table)
+        win.resize(360, 220)
+        win.show()
+        QTest.qWait(20)
+        ctl_overlay = enable_frozen_first_column(table, sticky_key="name")
+        QTest.qWait(20)
+        self.assertTrue(ctl_overlay.frozen.isVisible())
+        self.assertEqual(ctl_overlay.frozen.geometry().width(), table.columnWidth(0))
+        self.assertGreater(table.verticalScrollBar().maximum(), 0)
+        table.verticalScrollBar().setValue(5)
+        QTest.qWait(10)
+        self.assertEqual(ctl_overlay.frozen.verticalScrollBar().value(), 5)
+        ctl.set_column_visible("name", False)
+        self.assertFalse(ctl_overlay.frozen.isVisible())
+        ctl.set_column_visible("name", True)
+        self.assertTrue(ctl_overlay.frozen.isVisible())
+        win.close()
+        win.deleteLater()
+        QTest.qWait(10)
+
+    def test_copy_cell_row_selection_and_shortcut(self):
+        table = QTableView()
+        configure_table_view(table, ListTableModel(_columns(), _rows(), row_key="key"),
+                             select_rows=True)
+        install_table_copy(table, cell_label="name")
+        self.assertEqual(table.contextMenuPolicy(), Qt.ContextMenuPolicy.CustomContextMenu)
+        self.assertTrue(callable(getattr(table, "_suite_context_handler", None)))
+        self.assertEqual(copy_cell(table, table.model().index(1, 0)), "apple")
+        self.assertEqual(QApplication.clipboard().text(), "apple")
+        self.assertEqual(row_tsv(table, 1), "apple\t1\t")
+        table.selectRow(1)
+        self.assertEqual(copy_selection(table), "apple\t1\t")
+        self.assertEqual(selection_tsv(table, copy=False), "apple\t1\t")
+        table.clearSelection()
+        table.setCurrentIndex(table.model().index(0, 0))
+        table.clearSelection()
+        QApplication.clipboard().clear()
+        table._suite_copy_shortcut.activated.emit()
+        self.assertEqual(QApplication.clipboard().text(), "Whole Milk")
+        table.selectRow(1)
+        QApplication.clipboard().clear()
+        table._suite_copy_shortcut.activated.emit()
+        self.assertEqual(QApplication.clipboard().text(), "apple\t1\t")
+        ctl = ColumnController(table, _columns(), settings_key="cp")
+        ctl.set_column_visible("note", False)
+        self.assertEqual(copy_row(table, 0), "Whole Milk\t4")
+        table.clearSelection()
+        table.selectRow(0)
+        self.assertEqual(selection_tsv(table, copy=False), "Whole Milk\t4")
+
+    def test_notify_toast_shows_and_hides(self):
+        win = QWidget()
+        win.resize(420, 300)
+        win.show()
+        lab = notify(win, "Saved 3 units", kind="success", ms=40)
+        self.assertIsNotNone(lab)
+        self.assertTrue(lab.isVisible())
+        self.assertEqual(lab.text(), "Saved 3 units")
+        self.assertEqual(lab.objectName(), "toast")
+        lab2 = notify(win, "Invalid GTIN", kind="error", ms=40)
+        self.assertIs(lab2, lab)
+        self.assertEqual(lab.text(), "Invalid GTIN")
+        QTest.qWait(80)
+        self.assertFalse(lab.isVisible())
+        win.close()
+        win.deleteLater()
+        QTest.qWait(10)
 
 
 class DialogTests(unittest.TestCase):

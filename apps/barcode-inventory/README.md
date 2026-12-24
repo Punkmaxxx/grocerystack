@@ -45,6 +45,20 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   removed. Search, Category selector, Re-lookup and Delete share one row;
   Undo, Data quality, Populate from CoPOS, Move to, Add/Manage categories,
   Price batches and Category changes are direct toolbar buttons.
+- **Table UX**: per-cell status pills (`OK` / `LOW` / `OUT`, audit `New` /
+  `Missing`, `Not found`, `Discontinued`); **Columns ▾** menu (show/hide, drag
+  reorder, reset, persisted with `QSettings`); sticky/frozen UPC column;
+  Ctrl+C + context-menu copy (Copy UPC, row as TSV, selection as TSV);
+  non-blocking toasts for saves/errors/syncs; responsive toolbar rows; all
+  headings use consistent Interactive resizing (no Stretch column or
+  duplicate sort arrows). Product Details opens non-modally and supports
+  Enter = Save & close (Ctrl+Enter in multiline fields).
+- **Parity fixes**: Audit inventory defaults to the sibling Spoilage Tracker
+  store and **Open Spoilage check ↗** launches it; scanner bursts work while
+  the product table has focus; the audit count dialog detects a scanner burst
+  in the qty field and Enter confirms; wipe-and-refresh cancels pending
+  lookups; read-only users can view Data quality; Populate from CoPOS works
+  in Live Mode; switching databases preserves sort order.
 - **System-following typography**: `suiteqt/theme.py` reads the desktop's
   font family, point size and GNOME `text-scaling-factor` (e.g. 85%) from
   `gsettings` and derives all QSS/inline sizes from that effective base size,
@@ -53,8 +67,8 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  inventory_qt/tests` (**174/174**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**36/36**). Needs PySide6 (e.g.
+  inventory_qt/tests` (**179/179**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  unittest discover -s suiteqt/tests` (**40/40**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
   existing `test_inventory.py` (**172/172**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.

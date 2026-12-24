@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from suiteqt.models import ListTableModel
 from suiteqt.widgets import button, label, table_card
+from suiteqt.tableview import notify
 
 import qt_logic as ql
 from qt_models import (
@@ -58,7 +59,7 @@ class ImportTab(QWidget):
         row.addWidget(button("Folder…", self._browse_barcode_dir))
         row.addWidget(button("DB file…", self._browse_database_file))
         row.addWidget(button("Barcode DBs", self._use_barcode_folder))
-        row.addWidget(button("Reload", self.app.reload_export_preview))
+        row.addWidget(button("Reload", self._reload_barcode_dir))
         sl.addLayout(row)
         sl.addWidget(label(
             "Choose the barcode-inventory databases folder to select aisle databases below; "
@@ -190,6 +191,14 @@ class ImportTab(QWidget):
         self.barcode_edit.blockSignals(True)
         self.barcode_edit.setText(str(path or ""))
         self.barcode_edit.blockSignals(False)
+
+    def _reload_barcode_dir(self):
+        """Reload using this tab's path box, syncing both tabs like Tk."""
+        path = self.current_barcode_dir()
+        self.app.barcode_dir = path
+        self.set_barcode_dir(path)
+        self.app.export_tab.set_barcode_dir(path)
+        return self.app.reload_export_preview()
 
     def rebuild_scope_boxes(self, databases: list[dict]) -> None:
         self.scope_boxes.rebuild(databases, self.app.db_scope_state)
@@ -374,6 +383,7 @@ class ImportTab(QWidget):
         except ValueError as exc:
             app.log(f"ERROR: {exc}")
             self.import_log_status.setText(str(exc))
+            notify(self, str(exc), "error")
             return None
         app.barcode_dir = self.current_barcode_dir()
         self.set_barcode_dir(app.barcode_dir)
@@ -449,6 +459,8 @@ class ImportTab(QWidget):
         self.import_status.setText(
             f"{counts['matched']} matched · {counts['new']} new · "
             f"{counts['conflicts']} conflicts · {counts['duplicate_copos']} CoPOS duplicates")
+        notify(self, f"Preview ready: {counts['matched']} matched · "
+                     f"{counts['new']} new · {counts['conflicts']} conflicts", "info")
         fields_txt = ql.tr.field_selection_label(plan.get("selected_fields"))
         self.import_log_status.setText(
             f"Fields: {fields_txt} · Preview: {len(plan['entries'])} CoPOS items compared "
@@ -463,6 +475,7 @@ class ImportTab(QWidget):
         except ValueError as exc:
             app.log(f"ERROR: {exc}")
             self.import_log_status.setText(str(exc))
+            notify(self, str(exc), "error")
             return {"error": str(exc)}
         if self.plan is None or self.plan.get("selected_fields") != current_fields:
             plan = self.preview_import()
@@ -491,6 +504,7 @@ class ImportTab(QWidget):
         self.import_status.setText(
             f"Applied: {res['added']} added · {res['updated']} updated · "
             f"{res['skipped']} skipped")
+        notify(self, f"Import applied: {res['added']} added · {res['updated']} updated", "success")
         self.plan = None
         self._plan_sig = None
         app.reload_export_preview()

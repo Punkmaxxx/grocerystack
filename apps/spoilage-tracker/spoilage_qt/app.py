@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""PySide6 prototype of the Spoilage Tracker desktop app.
+"""PySide6 desktop application for the Spoilage Tracker.
 
 Reuses the real data layer from ``../spoilage-tracker`` (``spoilage_db``,
-``inventory_parity``) and the same dialogs/workflows as the shipping Tk app:
+``inventory_parity``) and mirrors the shipping Tk app's dialogs/workflows:
 
     • Delivery check-in (scan UPC → date + units + location → save)
     • Inventory check wizard (location → total → date lots → confirm)
@@ -10,9 +10,8 @@ Reuses the real data layer from ``../spoilage-tracker`` (``spoilage_db``,
     • Quick admin stock audit, undo history (last edits), expiring report
     • Export CSV / JSON, reference database filter, search, sortable table
     • Absolute stock parity mirror onto the reference Barcode Inventory DB
-
-Cloud sync, scheduled email and multi-user workflow stay in the Tk app for
-now (buttons are present as clearly-labelled stubs — no network calls).
+    • Cloud sync (D1/GitHub), scheduled report email (Brevo/SMTP) and shared
+      multi-user workflow UI (identity, inbox, tasks, activity, users, log)
 """
 from __future__ import annotations
 
@@ -68,9 +67,17 @@ from dialogs import (
     UndoHistoryDialog,
 )
 from suiteqt.workers import start_worker
+from suiteqt.tableview import (
+    ColumnController,
+    enable_frozen_first_column,
+    install_table_copy,
+    notify,
+)
+from suiteqt.widgets import StatusPillDelegate
 from models import (
     COL_INDEX,
     COLUMNS,
+    EXPIRY_PILL_COLORS,
     ExpiryTableModel,
     format_logged,
     shelfback_text,
@@ -155,7 +162,7 @@ class SpoilageMainWindow(QMainWindow):
         self.current_group: dict | None = None
         self._columns_sized = False
 
-        self.setWindowTitle(f"{sd.APP_NAME} — Expiration log (PySide6 prototype)")
+        self.setWindowTitle(f"{sd.APP_NAME} — Expiration log")
         self.resize(1200, 860)
         self.setMinimumSize(1020, 700)
 
@@ -301,8 +308,10 @@ class SpoilageMainWindow(QMainWindow):
         self.undo_btn.clicked.connect(self._show_undo_history)
         self.audit_btn = QPushButton("Audit stock…")
         self.audit_btn.clicked.connect(self._audit_stock_selected)
+        self.columns_btn = QPushButton("Columns ▾")
+        self.columns_btn.setToolTip("Show/hide, reorder or reset table columns")
         for w in (self.recipients_btn, self.sync_btn, self.reload_btn, self.throw_btn,
-                  self.undo_btn, self.audit_btn):
+                  self.undo_btn, self.audit_btn, self.columns_btn):
             b2.addWidget(w)
         b2.addStretch(1)
         outer.addWidget(bar2)
@@ -380,6 +389,20 @@ class SpoilageMainWindow(QMainWindow):
         header_view.sectionClicked.connect(self._on_header_click)
         self.table.doubleClicked.connect(lambda _idx: self._edit_selected())
         self.table.selectionModel().currentRowChanged.connect(self._on_selection_changed)
+        self.table.setItemDelegateForColumn(
+            COL_INDEX["status"],
+            StatusPillDelegate(
+                colors=EXPIRY_PILL_COLORS, width_hint=90, parent=self.table,
+                status_key=lambda idx: (
+                    (self.table_model.group_at(idx.row()) or {}).get("level") or "ok")))
+        self.column_controller = ColumnController(
+            self.table, COLUMNS, settings_key="spoilage", parent=self,
+            pinned_key="status")
+        self.table._suite_columns = self.column_controller
+        self.columns_btn.setMenu(
+            self.column_controller.build_menu(self.columns_btn))
+        install_table_copy(self.table, cell_label="UPC")
+        enable_frozen_first_column(self.table, sticky_key="status")
         tl.addWidget(self.table)
         outer.addWidget(table_card, 1)
 
@@ -474,10 +497,9 @@ class SpoilageMainWindow(QMainWindow):
             signed_in = bool(getattr(self.workflow_client, "signed_in", False))
             suffix = "" if signed_in else " · last-known identity"
             self.workflow_badge.setText(f"Workflow: {name} ({role}){suffix}")
-            self._refresh_source_choices()
         else:
             self.workflow_badge.setText("")
-            self._refresh_source_choices()
+        self._refresh_source_choices()
 
     def _open_workflow_ui(self) -> None:
         win = self.workflow_window
@@ -503,6 +525,13 @@ class SpoilageMainWindow(QMainWindow):
     def _log(self, msg: str) -> None:
         line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
         self.log_edit.appendPlainText(line)
+
+    def _toast(self, msg: str, kind: str = "info", ms: int = 2600):
+        """Non-blocking toast for instant feedback (log keeps audit detail)."""
+        try:
+            return notify(self, msg, kind=kind, ms=ms)
+        except Exception:  # noqa: BLE001
+            return None
 
     def _clear_log(self) -> None:
         self.log_edit.clear()
@@ -628,16 +657,16 @@ class SpoilageMainWindow(QMainWindow):
         header.setResizeContentsPrecision(250)
         self.table.resizeColumnsToContents()
         caps = {
-            "status": 112, "expires": 98, "upc": 118, "brand": 190, "category": 150,
+            "status": 112, "expires": 98, "upc": 118, "title": 280,
+            "brand": 190, "category": 150,
             "stock": 92, "shelfback": 112, "note": 200, "source": 100, "logged": 100,
         }
         for i, (key, _label, base_width) in enumerate(COLUMNS):
-            if key == "title":
-                continue
             width = max(self.table.columnWidth(i) + 6, base_width)
             width = min(width, caps.get(key, width))
             self.table.setColumnWidth(i, width)
-        header.setSectionResizeMode(COL_INDEX["title"], QHeaderView.ResizeMode.Stretch)
+        # every heading stays Interactive (consistent resize behavior); the
+        # ColumnController persists widths/order/visibility.
         self._columns_sized = True
 
     def _on_header_click(self, column: int) -> None:
@@ -694,10 +723,12 @@ class SpoilageMainWindow(QMainWindow):
             return
         if not code.isdigit():
             self._log(f"Ignored non-numeric input: {code!r}")
+            self._toast(f"Invalid UPC/EAN: {code}", "error")
             return
         if not sd.is_valid_gtin(code):
             self._log(f"{code}: warning — GTIN check digit failed "
                       f"(possible mis-scan); matching against reference anyway")
+            self._toast(f"Invalid GTIN check digit: {code}", "warning")
         try:
             self.catalog.reload()
             self._refresh_source_choices()
@@ -707,6 +738,7 @@ class SpoilageMainWindow(QMainWindow):
         if not product:
             self._log(f"{code}: not found in reference databases "
                       f"({self.catalog.reference_dir.name}) — no expiration logged")
+            self._toast(f"Not found in reference databases: {code}", "error")
             QApplication.beep()
             return
         self._log(f"{code}  {product.get('title') or '(no title)'}  "
@@ -857,12 +889,15 @@ class SpoilageMainWindow(QMainWindow):
                 self._log(
                     f"Current stock for {product.get('title') or product['upc']}: "
                     f"{self.store.current_stock(product['upc'])} units")
+                qty = int(saved.get('quantity') or 0)
+                self._toast(f"Saved {qty} {'unit' if qty == 1 else 'units'}", "success")
             else:
                 self._log(
                     f"Updated entry #{entry['id']}: "
                     f"{product.get('upc', saved['upc'])} — "
                     f"expires {saved['expiration_date']} · stock {saved['quantity']} · "
                     f"{saved.get('location', 'backstock')}")
+                self._toast("Entry updated", "success")
             self._sync_inventory_stock(sync_upc, sync_source, log=True)
             self.refresh_list(prefer_id=saved["id"])
             self._maybe_sync_auto()
@@ -915,8 +950,10 @@ class SpoilageMainWindow(QMainWindow):
                     f"Marked thrown away: entry #{entry_id} {title} — "
                     f"{thrown} of {int(saved.get('quantity') or 0)} unit(s) "
                     f"thrown away ({max(0, int(saved.get('quantity') or 0) - thrown)} remaining)")
+                self._toast(f"Marked {thrown} thrown away", "success")
             else:
                 self._log(f"Cleared thrown-away mark for entry #{entry_id} {title}.")
+                self._toast("Cleared thrown-away mark", "info")
             self._sync_inventory_stock(
                 saved.get("upc") or row.get("upc") or "",
                 product.get("source") or saved.get("source_db") or row.get("source_db") or "",
@@ -1025,6 +1062,7 @@ class SpoilageMainWindow(QMainWindow):
         if self.store.delete_entry(entry_id):
             self._log(f"Deleted entry #{entry_id}: {title} — "
                       f"expires {row['expiration_date']} · stock {row['quantity']}")
+            self._toast("Deleted entry", "success")
             self._sync_inventory_stock(
                 row.get("upc") or "", prod.get("source") or row.get("source_db") or "",
                 log=True)
@@ -1069,6 +1107,7 @@ class SpoilageMainWindow(QMainWindow):
         if deleted:
             self._log(f"Deleted entry: {title} — expires {group.get('expiration_date')} · "
                       f"{deleted} lot(s) removed (Shelf {shelf} · Backstock {back})")
+            self._toast(f"Deleted {deleted} lot(s)", "success")
             prod = self.catalog.lookup(group.get("upc")) or {}
             self._sync_inventory_stock(
                 group.get("upc") or "",
@@ -1113,6 +1152,7 @@ class SpoilageMainWindow(QMainWindow):
             self._log(
                 f"Stock audit saved: {title} — expires {exp} · "
                 f"Shelf {shelf} · Backstock {back} · Total {shelf + back} unit(s)")
+            self._toast(f"Stock audit saved: total {shelf + back} unit(s)", "success")
             inv = saved.get("inventory") or {}
             if inv.get("updated"):
                 self._log(
@@ -1131,8 +1171,9 @@ class SpoilageMainWindow(QMainWindow):
     # ── inventory check wizard + audit-override deep link ────────────
     def open_inventory_check_deeplink(self, upc: str, shelf=None,
                                       backstock=None, total=None) -> None:
-        if not self._workflow_write_ok("inventory check"):
-            return
+        # Deep links arrive from Barcode Inventory audit overrides; match Tk
+        # and let the inventory-check flow run even with a last-known/read-only
+        # workflow identity.
         code = sd.normalize_code(str(upc or "")) or str(upc or "").strip()
         self.catalog.reload()
         product = self.catalog.lookup(code)
@@ -1160,8 +1201,6 @@ class SpoilageMainWindow(QMainWindow):
         self._open_inventory_check_dialog(product, prefill=prefill)
 
     def _open_inventory_check_dialog(self, product: dict, prefill=None):
-        if not self._workflow_write_ok("inventory check"):
-            return
         upc = product["upc"]
         stock = self.store.stock_by_location(upc)
         parity: dict = {}
@@ -1188,6 +1227,7 @@ class SpoilageMainWindow(QMainWindow):
                 f"Inventory check ({loc}): "
                 f"{product.get('title') or upc} — stock {units} unit(s) "
                 f"across {len(mine)} lot(s) [{product.get('source', '')}]")
+            self._toast(f"Inventory check saved: {units} unit(s) ({loc})", "success")
             if parity.get("updated"):
                 self._log(
                     f"Barcode Inventory stock updated to match: "
@@ -1262,6 +1302,10 @@ class SpoilageMainWindow(QMainWindow):
         return True, f"Exported {len(rows)} entries to {path}"
 
     def _export(self, fmt: str) -> None:
+        rows = self._filtered_rows(sorted_for_display=False)
+        if not rows:
+            self._log("Nothing to export — no expiration entries match.")
+            return
         default = f"spoilage-{date.today():%Y%m%d}.{fmt}"
         path, _ = QFileDialog.getSaveFileName(
             self, f"Export spoilage entries as {fmt.upper()}",
@@ -1291,7 +1335,8 @@ class SpoilageMainWindow(QMainWindow):
         for key in ("created", "updated", "deleted", "conflicts"):
             n = int(applied.get(key) or 0)
             if n:
-                bits.append(f"{key} {n}")
+                bits.append(f"conflict(s) {n}" if key == "conflicts"
+                            else f"{key} {n}")
         for key, label in (("inserted_local", "pulled new"),
                            ("updated_local", "pulled changes"),
                            ("removed_local", "removed cloud-deleted")):
@@ -1505,10 +1550,14 @@ class SpoilageMainWindow(QMainWindow):
                 self._log(msg)
             if res.get("error"):
                 self._log(res["error"])
+                self._toast("Email failed", "error")
+            elif res.get("messages"):
+                self._toast("Report email sent", "success")
 
         def failed(message: str):
             self._email_busy = False
             self._log(f"Email failed ({trigger}): {message}")
+            self._toast(f"Email failed: {message}", "error")
 
         start_worker(self, work, on_done=done, on_error=failed)
 
@@ -1721,6 +1770,8 @@ class SpoilageMainWindow(QMainWindow):
                              and not cloud_res.get("errors"))
                     if trigger == "manual" or not quiet:
                         self._log(msg)
+                        if trigger == "manual":
+                            self._toast("Synced", "success")
                     conflicts = cloud_res.get("conflicts") or []
                     if conflicts:
                         fields = sorted({
@@ -1737,6 +1788,8 @@ class SpoilageMainWindow(QMainWindow):
         def failed(message: str):
             self._sync_busy = False
             self._log(f"Cloud sync ({trigger}) unavailable: {message}")
+            if trigger == "manual":
+                self._toast("Sync failed", "error")
 
         start_worker(self, work, on_done=done, on_error=failed)
 
@@ -1793,11 +1846,6 @@ class SpoilageMainWindow(QMainWindow):
             self.store.close()
         except Exception:
             pass
-
-    # ── prototype stubs ──────────────────────────────────────────────
-    def _stub(self, name: str) -> None:
-        self._log(f"{name} is not wired in the PySide6 prototype "
-                  "(cloud sync / email stay in the Tk app for now).")
 
     def closeEvent(self, event):
         try:
@@ -1870,7 +1918,8 @@ def main(argv=None) -> int:
             print(f"SHOT {args.shot} {ok}", flush=True)
             app.quit()
         QTimer.singleShot(900, _shot)
-    QTimer.singleShot(180_000, app.quit)  # safety exit for unattended runs
+    if args.shot:
+        QTimer.singleShot(180_000, app.quit)  # safety exit for screenshot runs only
     return app.exec()
 
 

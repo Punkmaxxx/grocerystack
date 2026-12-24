@@ -93,6 +93,8 @@ from suiteqt.models import (
     configure_table_view,
     set_sort_indicator,
 )
+from suiteqt.tableview import install_table_copy, notify
+from suiteqt.widgets import StatusPillDelegate
 
 CoPOSSim = simdb.CoPOSSim
 parse_number = simdb.parse_number
@@ -363,6 +365,23 @@ class CoposMainWindow(QMainWindow):
     def set_status(self, msg: str):
         self.status_text = msg
         self.status_label.setText(msg)
+        # Non-blocking toast for important outcomes/errors; full text stays in
+        # the terminal status line/log as usual.
+        low = str(msg or "").lower()
+        kind = None
+        if msg.startswith("***") or " failed" in low or "invalid " in low:
+            kind = "error"
+        elif any(msg.startswith(prefix) for prefix in (
+                "Item saved:", "Item updated:", "Item added:", "Deleted ",
+                "Saved ", "Count saved", "Pricing saved", "Constants saved",
+                "Merged ", "Replaced ", "Database backed up", "Merged category",
+                "Seeded dirty demo data", "Location saved", "Category saved")):
+            kind = "success"
+        if kind:
+            try:
+                notify(self, msg, kind=kind, ms=3200)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _log_to(self, wname: str, text: str):
         """Append to the current screen's log view (upstream ``_log_to``)."""
@@ -379,7 +398,9 @@ class CoposMainWindow(QMainWindow):
 
     def _autosize(self, view: QTableView, columns, stretch_key="description", cap=460):
         try:
-            autosize_columns(view, columns, caps={stretch_key: cap}, stretch_key=stretch_key)
+            # Keep every heading Interactive so resizing behaves consistently.
+            caps = {stretch_key: cap} if stretch_key else None
+            autosize_columns(view, columns, caps=caps, stretch_key=None)
         except Exception:  # noqa: BLE001 - layout cosmetics only
             pass
 
@@ -389,6 +410,13 @@ class CoposMainWindow(QMainWindow):
         configure_table_view(view, model)
         view.setFont(mono_font(10))
         view.verticalHeader().setDefaultSectionSize(22)
+        for idx, col in enumerate(columns):
+            if col.key in ("active", "status"):
+                view.setItemDelegateForColumn(
+                    idx, StatusPillDelegate(width_hint=max(74, col.width),
+                                            parent=view))
+        install_table_copy(view, cell_label="item code" if "code" in
+                           [c.key for c in columns] else "cell")
         return view, model
 
     # ------------------------------------------------------------------ sources
@@ -892,16 +920,22 @@ class CoposMainWindow(QMainWindow):
         self.refresh_store_label()
 
     def _line_preview(self, item, qty: float, price_override=None):
+        if item is None:
+            return 0.0, 0.0, False
         if hasattr(self.db, "active_sale_price"):
             price, used_sale = self.db.active_sale_price(item, self._sale_date or today_iso())
         else:
             price, used_sale = row_val(item, "unit_srp"), False
         if price_override is not None:
             price, used_sale = price_override, False
-        if price is None or price <= 0:
+        try:
+            price_f = float(parse_number(price) if isinstance(price, str) else price)
+        except (TypeError, ValueError):
+            price_f = 0.0
+        if price_f <= 0:
             raise ValueError(f"item {row_val(item, 'code')} has no sellable price")
-        ext = round(float(price) * qty, 2)
-        return float(price), ext, used_sale
+        ext = round(price_f * qty, 2)
+        return price_f, ext, used_sale
 
     def ring_item(self, code: str | None = None, qty: str | None = None,
                   price: str | None = None):
@@ -970,17 +1004,26 @@ class CoposMainWindow(QMainWindow):
         trate = float(self.db.get_meta("tax_rate", "7.0") or 0) / 100.0
         for i, cart_entry in enumerate(self._cart, 1):
             item = self.db.find_item(cart_entry["code"])
-            price, ext, used_sale = self._line_preview(item, cart_entry["qty"], cart_entry.get("price"))
-            discount = round(ext * mrate, 2) if (
-                member and mrate > 0
-                and (row_val(item, "discountable") or "").upper() == "Y") else 0.0
-            taxable = str(row_val(item, "taxable") or "").strip().upper().startswith("Y")
-            line_tax = round((ext - discount) * trate, 2) if taxable else 0.0
+            if item is None:
+                desc = f"(item {cart_entry['code']} removed)"
+                price = ext = 0.0
+                used_sale = False
+                discount = 0.0
+                taxable = False
+                line_tax = 0.0
+            else:
+                price, ext, used_sale = self._line_preview(
+                    item, cart_entry["qty"], cart_entry.get("price"))
+                discount = round(ext * mrate, 2) if (
+                    member and mrate > 0
+                    and (row_val(item, "discountable") or "").upper() == "Y") else 0.0
+                taxable = str(row_val(item, "taxable") or "").strip().upper().startswith("Y")
+                line_tax = round((ext - discount) * trate, 2) if taxable else 0.0
+                desc = row_val(item, "description")
             gross += ext
             disc += discount
             tax += line_tax
             total += ext - discount + line_tax
-            desc = row_val(item, "description")
             tax_s = "Y" if taxable else "N"
             line = (f"{i:>4}  {desc[:32]:<32}  {tax_s}  {price:>7.2f} {cart_entry['qty']:>5g} "
                     f"{ext:>9.2f}" + ("  SALE" if used_sale else ""))
