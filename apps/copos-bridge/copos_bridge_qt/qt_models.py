@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView
 
 from suiteqt.models import Column, ListTableModel, configure_table_view
@@ -98,9 +99,73 @@ BACKUP_COLUMNS = [
 ]
 
 
+def _sort_bridge_rows(rows: list[dict], col: Column,
+                      descending: bool = False) -> list[dict]:
+    """Stable click-sort: numeric-like values first, text next, blanks last."""
+    numeric: list[tuple[float, int, dict]] = []
+    text: list[tuple[str, int, dict]] = []
+    blank: list[dict] = []
+    for order, row in enumerate(rows):
+        value = col.sortable_value(row)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            blank.append(row)
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            numeric.append((float(value), order, row))
+            continue
+        raw = str(value).strip()
+        try:
+            numeric.append((float(raw.replace("$", "").replace(",", "")),
+                            order, row))
+        except ValueError:
+            text.append((raw.lower(), order, row))
+    numeric.sort(key=lambda item: (item[0], item[1]), reverse=descending)
+    text.sort(key=lambda item: (item[0], item[1]), reverse=descending)
+    return [row for _, _, row in numeric] + [row for _, _, row in text] + blank
+
+
+def install_app_table_sorting(view, model: ListTableModel,
+                              columns: list[Column]) -> None:
+    """Click a column header to sort (asc/desc indicator; selection kept)."""
+    view.setSortingEnabled(False)
+    header = view.horizontalHeader()
+    header.setSectionsClickable(True)
+    header.setSortIndicatorShown(True)
+    header.setToolTip("Click a column heading to sort ascending/descending")
+    state = {"key": None, "descending": False}
+
+    def on_section_clicked(index: int) -> None:
+        if not (0 <= index < len(columns)):
+            return
+        col = columns[index]
+        if state["key"] == col.key:
+            descending = not state["descending"]
+        else:
+            descending = False
+        selected_key = None
+        current = view.currentIndex()
+        if current.isValid():
+            row = model.row_at(current.row())
+            if row is not None:
+                selected_key = row.get(model.row_key)
+        model.set_rows(_sort_bridge_rows(model.rows, col,
+                                         descending=descending))
+        header.setSortIndicator(
+            index, Qt.SortOrder.DescendingOrder if descending
+            else Qt.SortOrder.AscendingOrder)
+        state["key"] = col.key
+        state["descending"] = descending
+        if selected_key is not None:
+            restored = model.index_of_key(selected_key)
+            if restored >= 0:
+                view.selectRow(restored)
+
+    header.sectionClicked.connect(on_section_clicked)
+
+
 def configure_app_table(view, model: ListTableModel, columns: list[Column],
                         stretch_key: str | None = None) -> None:
-    """Standard read-only table setup with status pills/copy + spec widths."""
+    """Standard read-only table setup with status pills/copy/sorting + widths."""
     configure_table_view(view, model, select_rows=True, single=True)
     view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     # all columns keep the same Interactive resize mode (no Stretch column)
@@ -115,6 +180,7 @@ def configure_app_table(view, model: ListTableModel, columns: list[Column],
     from suiteqt.tableview import install_table_copy
     install_table_copy(view, cell_label="code" if any(
         c.key == "code" for c in columns) else "cell")
+    install_app_table_sorting(view, model, columns)
 
 
 # ── row builders ──────────────────────────────────────────────────────
@@ -232,6 +298,7 @@ def backup_rows(records: list[dict]) -> list[dict]:
 
 __all__ = [
     "MAPPING_COLUMNS", "PREVIEW_COLUMNS", "IMPORT_PLAN_COLUMNS", "AMEND_PLAN_COLUMNS",
-    "BACKUP_COLUMNS", "configure_app_table", "mapping_rows", "export_preview_rows",
+    "BACKUP_COLUMNS", "configure_app_table", "install_app_table_sorting",
+    "mapping_rows", "export_preview_rows",
     "import_plan_rows", "amend_plan_rows", "backup_rows", "STATUS_FG",
 ]

@@ -2076,5 +2076,60 @@ class UiEnhancementTests(BridgeFixture):
         self.assertEqual(itab.target_combo.count() >= 1, True)
 
 
+
+    def test_bridge_tables_sort_on_header_click_and_amend_status_override(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QTableView
+        from suiteqt.models import ListTableModel
+        from qt_models import MAPPING_COLUMNS, configure_app_table
+        from amend_tab import AmendTab
+        rows = [
+            {"key": "zeta", "category": "Zeta", "code": "03",
+             "department": "3", "description": "Z", "random_weight": "N",
+             "vendor": "", "cost": "10.00", "price": "2.00"},
+            {"key": "alpha", "category": "Alpha", "code": "01",
+             "department": "1", "description": "A", "random_weight": "N",
+             "vendor": "", "cost": "9.50", "price": "1.50"},
+            {"key": "beta", "category": "Beta", "code": "02",
+             "department": "2", "description": "B", "random_weight": "N",
+             "vendor": "", "cost": "100.00", "price": "12.00"},
+        ]
+        model = ListTableModel(MAPPING_COLUMNS, rows)
+        view = QTableView()
+        view.show()
+        configure_app_table(view, model, MAPPING_COLUMNS)
+        header = view.horizontalHeader()
+        cat_idx = next(i for i, c in enumerate(MAPPING_COLUMNS) if c.key == "category")
+        cost_idx = next(i for i, c in enumerate(MAPPING_COLUMNS) if c.key == "cost")
+        header.sectionClicked.emit(cat_idx)
+        self.assertEqual([r["category"] for r in model.rows],
+                         ["Alpha", "Beta", "Zeta"])
+        self.assertEqual(header.sortIndicatorSection(), cat_idx)
+        self.assertEqual(header.sortIndicatorOrder(),
+                         Qt.SortOrder.AscendingOrder)
+        header.sectionClicked.emit(cat_idx)
+        self.assertEqual([r["category"] for r in model.rows],
+                         ["Zeta", "Beta", "Alpha"])
+        self.assertEqual(header.sortIndicatorOrder(),
+                         Qt.SortOrder.DescendingOrder)
+        # numeric sorting for prices/costs ("9.50" < "10.00" < "100.00")
+        header.sectionClicked.emit(cost_idx)
+        self.assertEqual([r["cost"] for r in model.rows],
+                         ["9.50", "10.00", "100.00"])
+        # every bridge app table is click-sortable
+        app = self.new_app()
+        for v in (app.export_tab.map_view, app.export_tab.preview_view,
+                  app.import_tab.import_view, app.amend_tab.amend_view):
+            self.assertTrue(v.horizontalHeader().sectionsClickable())
+            self.assertTrue(v.horizontalHeader().isSortIndicatorShown())
+        # amend status can be set directly by callers (no "Preview reset" flash)
+        tab = AmendTab(app)
+        applied = "Applied: 1 updated · 0 added — backup saved x"
+        tab.clear_amend_plan(status=applied)
+        self.assertEqual(tab.status_label.text(), applied)
+        tab.clear_amend_plan()
+        self.assertIn("Preview reset", tab.status_label.text())
+
+
 if __name__ == "__main__":
     unittest.main()

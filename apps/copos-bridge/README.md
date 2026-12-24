@@ -73,13 +73,16 @@ Suite desktop apps.
   Amend tabs, Ctrl+C + context menu copy (Copy UPC / row TSV / selection
   TSV), non-blocking toasts, uniform Interactive headings, and Import tab
   **Reload** now reloads the path typed into the Import tab (syncing both
-  tabs instead of resetting to the stale Export path).
+  tabs instead of resetting to the stale Export path). All bridge tables sort
+  on header click (ascending/descending indicator, numeric-aware values,
+  selected row retained); the Amend status line is updated atomically with
+  the final applied message instead of flashing "Preview reset".
 - **System-following typography**: shared `suiteqt/theme.py` reads GNOME
   font/scaling settings (`gsettings`) and scales typography to match system
   text; overrides `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_bridge_qt/tests` (**36/36**) and `… -s suiteqt/tests` (**40/40**).
+  copos_bridge_qt/tests` (**37/37**) and `… -s suiteqt/tests` (**40/40**).
   Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays
   green with `xvfb-run -a python3 -m unittest test_copos_bridge
   test_integration_copos_sim -q`.

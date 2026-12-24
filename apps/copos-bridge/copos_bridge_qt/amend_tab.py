@@ -203,12 +203,14 @@ class AmendTab(QWidget):
         return (self.file_edit.text().strip(), self.db_edit.text().strip(),
                 tuple(self.current_groups()), bool(self.allow_new_cb.isChecked()))
 
-    def clear_amend_plan(self, *_):
+    def clear_amend_plan(self, *_, status: str | None = None):
         self.amend_plan = None
         self._amend_sig = None
         self.amend_model.set_rows([])
         self.ack_cb.setChecked(False)
-        self.status_label.setText("Preview reset — click Preview amendment.")
+        self.status_label.setText(
+            status if status is not None
+            else "Preview reset — click Preview amendment.")
         self.update_apply_state()
 
     def update_apply_state(self, *_):
@@ -385,10 +387,10 @@ class AmendTab(QWidget):
         if res.get("backup_dir"):
             app.log(f"  Backup saved to {res['backup_dir']}")
             app.log("  Restore via Amend backups… / Backups… if needed.")
-        self.clear_amend_plan()
-        self.status_label.setText(
+        applied_status = (
             f"Applied: {res['updated']} updated · {res['added']} added — backup saved "
             f"{os.path.basename(res.get('backup_dir') or '')} (restore from Backups…)")
+        self.clear_amend_plan(status=applied_status)
         notify(self, f"Amend applied: {res['updated']} updated · {res['added']} added", "success")
         app.log(f"  Selected fields: {', '.join(plan.get('selected_fields') or [])}")
         app.show_info(
