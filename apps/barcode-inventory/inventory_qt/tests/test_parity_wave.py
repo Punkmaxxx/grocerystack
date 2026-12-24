@@ -1096,6 +1096,7 @@ class TestDetailsImageGS1(WaveCase):
                            open_url=opened.append)
         self.assertEqual(dlg.image_url, valid)
         self.assertFalse(dlg.image_btn.isHidden())
+        self.assertEqual(dlg.image_btn.text(), "Image")
         self.assertEqual(dlg._open_product_image(), valid)
         opened.clear()
         dlg.image_btn.click()
@@ -1182,20 +1183,27 @@ class TestDetailsImageGS1(WaveCase):
         self.assertTrue(dlg.image_btn.isHidden())
         self.assertFalse(dlg._thumb_timer.isActive())
 
-    def test_legacy_open_link_callback_receives_details_url(self):
+    def test_legacy_open_link_callback_is_not_used_for_details_urls(self):
         w = self.make_window()
-        seen = []
-        w.open_link_callback = lambda link, info: (seen.append((link, info)), True)[1]
+        opened = []
+        spoilage_calls = []
+        w.open_url_callback = opened.append
+        w.open_link_callback = lambda link, info: (spoilage_calls.append((link, info)), True)[1]
         self.seed(w, "Default", UPC_A, title="Legacy Link",
                   image_url="https://images.example.invalid/a.png")
         dlg = w.build_details_dialog(UPC_A)
         self.add_dialog(dlg)
         dlg._open_gs1_lookup()
-        self.assertEqual(seen[-1][0], idb.gs1_verified_url(UPC_A))
-        self.assertEqual(seen[-1][1]["source"], "external")
+        self.assertEqual(opened[-1], idb.gs1_verified_url(UPC_A))
         dlg._open_product_image()
-        self.assertEqual(seen[-1][0],
+        self.assertEqual(opened[-1],
                          "https://images.example.invalid/a.png")
+        # External product/GS1 URLs must never launch the Spoilage check.
+        self.assertEqual(spoilage_calls, [])
+        # Spoilage deep links still use the injected link callback.
+        w.open_spoilage_check(UPC_A, 1, 2, 3)
+        self.assertEqual(len(spoilage_calls), 1)
+        self.assertEqual(spoilage_calls[0][1]["code"], UPC_A)
 
     def test_app_thumbnail_injection_via_constructor_and_no_network(self):
         valid = "https://images.example.invalid/model.png"

@@ -32,9 +32,7 @@
   const FORM_FIELDS = [
     ["title", "pfTitle"], ["brand", "pfBrand"], ["vendor", "pfVendor"],
     ["gpc_category", "pfGpc"], ["size", "pfSize"],
-    ["image_url", "pfImage"], ["allergens", "pfAllergens"],
-    ["description", "pfDescription"], ["ingredients", "pfIngredients"],
-    ["nutriments", "pfNutriments"],
+    ["image_url", "pfImage"], ["description", "pfDescription"],
   ];
   const PRICE_FIELDS = new Set(["srp", "cost"]);
   const STOCK_FIELDS = new Set(["shelf_stock", "back_stock", "quantity_on_hand"]);
@@ -95,8 +93,8 @@
   let dqPreview = { proposals: [], selected: new Set(), targets: null, sourceSlug: null };
   let columnResizeClickGuardUntil = 0;
   const METADATA_FIELD_IDS = ["pfTitle", "pfBrand", "pfVendor", "pfCategory",
-    "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfAllergens",
-    "pfDescription", "pfIngredients", "pfNutriments", "pfDiscontinued",
+    "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost",
+    "pfDescription", "pfDiscontinued",
     "pfManuallyPopulated"];
 
   function $(id) { return document.getElementById(id); }
@@ -5145,8 +5143,8 @@ function effectivePermissions() {
       "productModal", "productModalTitle", "productModalUpc", "productModalMeta",
       "productForm", "pfTitle", "pfBrand", "pfVendor", "pfCategory",
       "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost", "pfShelf", "pfBack",
-      "pfQuantity", "pfDiscontinued", "pfManuallyPopulated", "pfStockWarning", "pfAllergens",
-      "pfDescription", "pfIngredients", "pfNutriments", "pfError",
+      "pfQuantity", "pfDiscontinued", "pfManuallyPopulated", "pfStockWarning",
+      "pfDescription", "pfError",
       "pfRelookupBtn", "pfCancelBtn", "pfSaveBtn", "pfSaveCloseBtn",
       "newDbModal", "newDbForm", "newDbLabel", "newDbError", "newDbCancel",
       "manageDbModal", "manageDbList", "manageDbError", "manageDbClose",

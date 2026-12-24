@@ -8,7 +8,6 @@ logic in plain methods so tests can drive them without modal ``exec()``.
 from __future__ import annotations
 
 import inspect
-import json
 import queue
 import threading
 import time
@@ -232,9 +231,6 @@ class ProductDetailsDialog(BaseDialog):
 
         for key, title_text, height, mono in (
             ("description", "Description", 52, False),
-            ("allergens", "Allergens", 52, False),
-            ("ingredients", "Ingredients", 70, False),
-            ("nutriments", "Nutrition (JSON)", 100, True),
         ):
             widget = make_text(key, text_value(key), height)
             if mono:
@@ -257,7 +253,7 @@ class ProductDetailsDialog(BaseDialog):
         if self.on_refresh is not None:
             self.refresh_btn = button("Re-lookup", self._do_refresh)
             btns.append(self.refresh_btn)
-        self.image_btn = button("Open product image", self._open_product_image,
+        self.image_btn = button("Image", self._open_product_image,
                                 tooltip=self.image_url or "No valid image URL")
         self.image_btn.setVisible(bool(self.image_url))
         btns.append(self.image_btn)
@@ -429,14 +425,6 @@ class ProductDetailsDialog(BaseDialog):
             if n > idb.MAX_QUANTITY:
                 return None, f"{labels[key]} is too large."
             fields[key] = n
-        nutr = str(fields.get("nutriments", "")).strip()
-        if nutr:
-            try:
-                fields["nutriments"] = json.dumps(json.loads(nutr))
-            except ValueError:
-                return None, "Nutrition must be valid JSON, or left blank."
-        else:
-            fields["nutriments"] = ""
         fields["discontinued"] = 1 if self.discontinued_check.isChecked() else 0
         fields["manually_populated"] = (
             1 if self.manually_populated_check.isChecked() else 0)

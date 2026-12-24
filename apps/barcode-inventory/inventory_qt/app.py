@@ -4377,21 +4377,15 @@ class InventoryMainWindow(QMainWindow):
         return open_copos_populate_dialog(self, copos_db=self.copos_db_path)
 
     def _handle_open_url(self, url):
-        """Open a URL via injected callback, legacy link callback, or browser."""
+        """Open an external URL via injected callback or the system browser.
+
+        Product image / GS1 links and data-quality GS1 Verified links must
+        never invoke the spoilage-check deep-link callback; that callback is
+        reserved for ``open_spoilage_check``.
+        """
         if callable(self.open_url_callback):
             try:
                 return self.open_url_callback(url)
-            except Exception:
-                pass
-        if callable(self.open_link_callback):
-            try:
-                return self.open_link_callback(url, {"link": url,
-                                                     "source": "external"})
-            except TypeError:
-                try:
-                    return self.open_link_callback(url)
-                except Exception:
-                    pass
             except Exception:
                 pass
         return QDesktopServices.openUrl(QUrl(str(url)))

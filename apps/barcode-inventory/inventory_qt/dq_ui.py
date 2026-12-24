@@ -1032,10 +1032,10 @@ class DataQualityDialog(QDialog):
                 opener = candidate
                 break
         if opener is None:
-            app_cb = getattr(self.app, "open_link_callback", None)
+            app = getattr(self, "app", None)
+            app_cb = getattr(app, "open_url_callback", None) if app else None
             if callable(app_cb):
-                info = {"code": upc, "link": url, "source": "gs1_verified"}
-                opener = lambda u, _cb=app_cb, _i=info: _cb(u, _i)
+                opener = app_cb
         if opener is not None:
             opener(url)
         else:

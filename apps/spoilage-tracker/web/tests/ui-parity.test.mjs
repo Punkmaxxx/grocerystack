@@ -150,6 +150,14 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.match(invJs, /el\.matchCount\.textContent/);
   assert.match(priceJs, /#toolsMenuPanel, #spoilToolsMenuPanel/);
   assert.match(categoryJs, /#toolsMenuPanel, #spoilToolsMenuPanel/);
+  // Product edit dialog simplification: legacy long-form fields are no longer
+  // rendered or collected (data stays in schema/exports/sync).
+  for (const removedId of ["pfAllergens", "pfIngredients", "pfNutriments"]) {
+    assert.ok(!invHtml.includes(`id="${removedId}"`), `${removedId} removed from modal`);
+  }
+  assert.ok(!invJs.includes('["allergens", "pfAllergens"]'));
+  assert.ok(!invJs.includes('["ingredients", "pfIngredients"]'));
+  assert.ok(!invJs.includes('["nutriments", "pfNutriments"]'));
 });
 
 test("spoilage web app adds dashboard cards, quick filters and multi-select bulk actions", () => {

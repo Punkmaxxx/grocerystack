@@ -241,7 +241,7 @@ class DetailPopover(tk.Toplevel):
     """Editable product-details popover (opened by double-clicking a row).
 
     Every editable database field is shown as a text entry (or a text area
-    for long text / nutrition JSON) prefilled with the current value.
+    for long text) prefilled with the current value.
     "Save changes" validates the values and writes them through the
     ``on_save(upc, fields) -> (ok, row_or_error)`` callback.
     """
@@ -465,9 +465,6 @@ class DetailPopover(tk.Toplevel):
                     "write", lambda *_a: self._update_stock_warning())
         self._update_stock_warning()
         add_full("Description", "description", "text", 2)
-        add_full("Allergens", "allergens", "text", 2)
-        add_full("Ingredients", "ingredients", "text", 3)
-        add_full("Nutrition (JSON)", "nutriments", "text", 5, mono=True)
 
         # Timestamps footer
         self.info_var = tk.StringVar(value="")
@@ -489,10 +486,11 @@ class DetailPopover(tk.Toplevel):
                      if image_url.scheme in ("http", "https") and image_url.netloc
                      else "")
         if image_url:
-            self._mac_button(
-                btn_row, "Open product image",
+            self.image_btn = self._mac_button(
+                btn_row, "Image",
                 lambda u=image_url: webbrowser.open(u)
-            ).pack(side="left", padx=(0, 8))
+            )
+            self.image_btn.pack(side="left", padx=(0, 8))
         if self.on_refresh:
             self._mac_button(btn_row, "Re-lookup",
                              lambda: self._do_refresh()).pack(
@@ -631,14 +629,6 @@ class DetailPopover(tk.Toplevel):
             if n > MAX_QUANTITY:
                 return None, f"{labels[key]} is too large."
             fields[key] = n
-        nutr = fields.get("nutriments", "").strip()
-        if nutr:
-            try:
-                fields["nutriments"] = json.dumps(json.loads(nutr))
-            except ValueError:
-                return None, "Nutrition must be valid JSON, or left blank."
-        else:
-            fields["nutriments"] = ""
         fields["discontinued"] = 1 if self.discontinued_var.get() else 0
         fields["manually_populated"] = 1 if self.manually_populated_var.get() else 0
         return fields, ""

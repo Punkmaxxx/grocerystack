@@ -743,14 +743,15 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         dlg.set_field("cost", "-2")
         self.assertIn("Cost cannot be negative", dlg._collect_fields()[1])
         dlg.set_field("cost", "0.5")
-        # nutrition JSON
-        dlg.set_field("nutriments", "{broken")
-        self.assertIn("Nutrition must be valid JSON", dlg._collect_fields()[1])
-        dlg.set_field("nutriments", '{ "b": 1, "a": 2 }')
+        # Dialog simplification: legacy long-form fields stay in the schema and
+        # exports but are no longer editable in the product dialog.
+        self.assertNotIn("allergens", dlg.line_edits)
+        self.assertNotIn("ingredients", dlg.text_edits)
+        self.assertNotIn("nutriments", dlg.text_edits)
         fields, err = dlg._collect_fields()
         self.assertEqual(err, "")
-        self.assertEqual(json.loads(fields["nutriments"]), {"b": 1, "a": 2})
-        dlg.set_field("nutriments", "")
+        for removed in ("allergens", "ingredients", "nutriments"):
+            self.assertNotIn(removed, fields)
         # quantity blank -> negative error
         dlg.set_field("quantity_on_hand", "")
         self.assertIn("Quantity on hand cannot be negative", dlg._collect_fields()[1])

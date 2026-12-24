@@ -911,15 +911,17 @@ class TestGs1AndOpen(DqUiCase):
         product2 = dlg.open_selected_invalid()
         self.assertEqual(product2["upc"], UPC_BAD2)
         self.assertEqual(w.label, "Dairy")
-        # App-level open_link_callback is honored when no opener is injected.
-        w.open_link_callback = lambda link, info: opened.append((link, info))
+        # App-level injected URL callback is honored when no opener is
+        # injected; the spoilage deep-link callback must not be used for GS1.
+        w.open_url_callback = opened.append
+        spoilage_calls = []
+        w.open_link_callback = lambda link, info: spoilage_calls.append((link, info))
         dlg.url_opener = None
         dlg.gs1_table.selectRow(d_index)
         url2 = dlg.open_gs1_verified()
         self.assertEqual(url2, idb.gs1_verified_url(UPC_BAD2))
-        last_link, last_info = opened[-1]
-        self.assertEqual(last_link, url2)
-        self.assertEqual(last_info["code"], UPC_BAD2)
+        self.assertEqual(opened[-1], url2)
+        self.assertEqual(spoilage_calls, [])
         # No selection -> no URL.
         dlg.gs1_table.clearSelection()
         self.assertIsNone(dlg.open_gs1_verified())

@@ -4263,6 +4263,22 @@ class TestDetailPopoverPaste(unittest.TestCase):
         self.root.update()
         self.assertEqual(desc.get("1.0", "end-1c"), "helPASTEDrld")
 
+    def test_details_form_omits_legacy_long_fields_and_uses_image_label(self):
+        for removed in ("allergens", "ingredients", "nutriments"):
+            self.assertNotIn(removed, self.dlg.vars)
+            self.assertNotIn(removed, self.dlg.text_widgets)
+        fields, err = self.dlg._collect_fields()
+        self.assertEqual(err, "")
+        for removed in ("allergens", "ingredients", "nutriments"):
+            self.assertNotIn(removed, fields)
+        row = dict(self.row, image_url="https://images.example.invalid/x.png")
+        dlg = DetailPopover(self.root, row, on_save=lambda *a, **k: (True, row))
+        self.root.update()
+        try:
+            self.assertEqual(dlg.image_btn.cget("text"), "Image")
+        finally:
+            dlg.destroy()
+
 
 class TestDetailPopoverEnterSave(unittest.TestCase):
     def setUp(self):

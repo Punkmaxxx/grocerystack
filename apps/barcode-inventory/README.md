@@ -201,7 +201,9 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   changes** validates and writes back without closing (status shows Saved ✓),
   while **Save & close** validates, saves, and closes the window only on
   success (validation/save errors keep the window open so nothing is lost).
-  Prices, quantity, stock split and nutrition JSON are validated before write.
+  Prices, quantity, and stock split are validated before write. Legacy
+  allergens, ingredients, and nutrition fields remain stored, exported and
+  synced, but are no longer shown/edited in the product-details window.
 - **Quick category curation from the table** — click any Category cell in
   the main table (or use the “Category for selected product” dropdown) to
   pick or clear a preset category and save immediately, without opening the
@@ -343,9 +345,9 @@ flat buttons with hover effects, alternating table rows, **Database:**
 dropdown + **+ New database** dialog for switching labels, an **Edit
 databases…** popup for reordering, copying, renaming, clearing and deleting
 databases, live search across
-UPC/title/brand/category, double-click a row for an **editable product
-details window** (every field is a text entry, **Save changes** writes back
-to SQLite; nutrition JSON, thumbnail, inline re-lookup), and action buttons for
+UPC/title/brand/category, double-click a row for a **streamlined editable product
+details window** (description, **Save changes** writes back to SQLite; compact
+**Image** button, GS1 lookup, thumbnail, inline re-lookup), and action buttons for
 **↻ Re-lookup**, **+1/−1 Qty**, **Delete**, and **Export CSV/JSON** via
 dropdown menu (the export filename follows the current label). Select multiple
 rows with Ctrl/Cmd-click or Shift-click and press **↻ Re-lookup** — every
@@ -499,7 +501,10 @@ does the GTIN correction for you:
   `https://www.gs1.org/services/verified-by-gs1/results?gtin=00850077328084`
 - **GS1 lookup ↗** in the product details window opens that page in your
   browser (accept the terms / solve the captcha to see brand, product
-  description, net content and the global product category).
+  description, net content and the global product category). External
+  details/GS1 links use the system browser or injected URL opener and never
+  launch Spoilage Tracker; the spoilage deep-link callback is only used by
+  Audit inventory override checks.
 - Log the GS1 **Global product category (GPC)** in the **GS1 category
   (GPC)** field of the details window — it lives in the `gpc_category`
   column (searchable, exported to CSV/JSON) alongside the provider
