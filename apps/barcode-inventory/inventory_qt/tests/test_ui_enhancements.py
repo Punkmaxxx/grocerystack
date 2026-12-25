@@ -525,6 +525,11 @@ class InventoryNewWaveTests(unittest.TestCase):
                      "categories_btn", "audit_menu_btn", "bulk_btn", "columns_btn"):
             btn = getattr(w, attr)
             self.assertIsNotNone(btn.menu(), attr)
+            self.assertTrue(bool(btn.property("hasMenu")), attr)
+            self.assertNotIn("▾", btn.text())
+        from PySide6.QtWidgets import QComboBox
+        self.assertIsInstance(w.db_combo, QComboBox)
+        self.assertIsInstance(w.table_cat_combo, QComboBox)
         # grouped actions kept compatibility attributes as QActions on menus
         self.assertIsInstance(w.live_btn, QAction)
         self.assertTrue(w.live_btn.isCheckable())

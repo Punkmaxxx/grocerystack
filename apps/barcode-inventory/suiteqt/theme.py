@@ -467,9 +467,19 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
     color: {p['disabled_input_fg']}; background: {p['disabled_bg']};
 }}
 QComboBox QAbstractItemView {{ background: {p['card']}; selection-background-color: {p['accent']}; selection-color: {p['checked_fg']}; }}
-QComboBox {{ padding-right: 22px; }}
+QComboBox {{ padding-right: 24px; }}
 QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right;
     width: 22px; border: 0; background: transparent; }}
+QComboBox::down-arrow {{ width: 0px; height: 0px;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid {p['secondary']}; }}
+QPushButton[hasMenu="true"], QToolButton[hasMenu="true"] {{ padding-right: 24px; }}
+QPushButton::menu-indicator, QToolButton::menu-indicator {{
+    image: none; width: 0px; height: 0px;
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid {p['secondary']};
+    subcontrol-origin: padding; subcontrol-position: center right; right: 8px;
+}}
 QPlainTextEdit#noteBox {{ padding: 8px; }}
 QPlainTextEdit#logBox {{
     font-family: {mono_stack}; font-size: {px(0.92)}; padding: 7px;

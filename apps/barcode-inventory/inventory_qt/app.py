@@ -582,8 +582,9 @@ class InventoryMainWindow(QMainWindow):
         audit_menu.addAction("Reset audit marks", lambda: self._reset_audit_marks())
         row1.addWidget(self.audit_menu_btn)
 
-        self.columns_btn = button("Columns ▾",
+        self.columns_btn = button("Columns",
                                   tooltip="Show/hide, reorder or reset table columns")
+        self.columns_btn.setProperty("hasMenu", True)
         row1.addWidget(self.columns_btn)
         layout.addLayout(row1)
 

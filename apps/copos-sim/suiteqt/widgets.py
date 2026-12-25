@@ -53,8 +53,15 @@ def button(text: str, slot=None, kind: str = "", tooltip: str | None = None) -> 
 
 def menu_button(text: str, tooltip: str | None = None, kind: str = "",
                 parent=None) -> tuple[QPushButton, QMenu]:
-    """Compact toolbar dropdown: returns (button, menu) with menu attached."""
-    btn = QPushButton(text, parent)
+    """Compact toolbar dropdown: returns (button, menu) with menu attached.
+
+    The QSS paints one consistent dropdown arrow via ``::menu-indicator``;
+    literal trailing arrows in ``text`` are stripped so Qt never renders a
+    duplicate native indicator + text caret.
+    """
+    clean = " ".join(str(text or "").replace("▾", "").replace("▼", "").split())
+    btn = QPushButton(clean, parent)
+    btn.setProperty("hasMenu", True)
     if kind:
         btn.setObjectName(kind)
     if tooltip:

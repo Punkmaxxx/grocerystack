@@ -372,7 +372,8 @@ class SpoilageMainWindow(QMainWindow):
         self.export_btn = self.data_menu_btn
         b1.addWidget(self.data_menu_btn)
 
-        self.columns_btn = QPushButton("Columns ▾")
+        self.columns_btn = QPushButton("Columns")
+        self.columns_btn.setProperty("hasMenu", True)
         self.columns_btn.setToolTip("Show/hide, reorder or reset table columns")
         b1.addWidget(self.columns_btn)
         b1.addStretch(1)
