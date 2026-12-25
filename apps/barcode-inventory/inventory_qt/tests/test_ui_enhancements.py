@@ -107,9 +107,20 @@ class InventoryEnhancementTests(unittest.TestCase):
                                                      status_idx),
                                       Qt.ItemDataRole.DisplayRole), "OK")
         rows = {r["upc"]: r for r in w.model.rows}
+        self.assertNotIn(UPC_MISSING, rows)
         self.assertEqual(status_display(rows[UPC_LOW]), "LOW")
         self.assertEqual(status_display(rows[UPC_OUT]), "OUT")
+        # Not-found rows are isolated behind the Product-menu/quick-filter toggle
+        self.assertEqual(w.filter_chips["notfound"].text(), "Not found (1)")
+        self.assertEqual(w.show_not_found_action.text(), "Show not found products (1)")
+        w.show_not_found_action.trigger()
+        self.assertTrue(w.filter_chips["notfound"].isChecked())
+        rows = {r["upc"]: r for r in w.model.rows}
+        self.assertEqual(list(rows), [UPC_MISSING])
         self.assertEqual(status_display(rows[UPC_MISSING]), "Not found")
+        w.show_not_found_action.trigger()
+        self.assertFalse(w.filter_chips["notfound"].isChecked())
+        self.assertIn(UPC_OK, [r["upc"] for r in w.model.rows])
         self.assertIsInstance(w.table.itemDelegateForColumn(status_idx),
                               StatusPillDelegate)
         # every heading is interactive & movable (no Stretch column)
@@ -328,7 +339,7 @@ class InventoryEnhancementTests(unittest.TestCase):
         from PySide6.QtWidgets import QMessageBox
         w = self.win
         self._seed()
-        self.assertEqual(w.match_label.text(), "4 shown")
+        self.assertEqual(w.match_label.text(), "3 shown")
         w.search_entry.setText("Apple")
         self.assertEqual(w.match_label.text(), "1 match(es)")
         self.assertEqual([r["upc"] for r in w.model.rows], [UPC_OK])
@@ -338,7 +349,7 @@ class InventoryEnhancementTests(unittest.TestCase):
         w._suite_shortcuts["refresh"].activated.emit()
         QTest.keyClick(w.search_entry, Qt.Key.Key_Escape)
         self.assertEqual(w.search_entry.text(), "")
-        self.assertEqual(w.match_label.text(), "4 shown")
+        self.assertEqual(w.match_label.text(), "3 shown")
         # F2 opens the non-modal product details dialog
         w.select_row(UPC_OK)
         with patch.object(QApplication, "focusWidget", return_value=w.table):
@@ -404,15 +415,24 @@ class InventoryEnhancementTests(unittest.TestCase):
         self._seed()
         w.db.update_fields(UPC_OK, {"discontinued": 1}, history=False)
         w.refresh_list()
-        for key in ("missing", "low", "discontinued"):
+        for key in ("notfound", "missing", "low", "discontinued"):
             self.assertIn(key, w.filter_chips)
         w.filter_chips["discontinued"].setChecked(True)
         self.assertEqual([r["upc"] for r in w.model.rows], [UPC_OK])
         w.filter_chips["low"].setChecked(True)  # AND: discontinued + low = none
         self.assertEqual(w.model.rows, [])
         w.clear_filters_btn.click()
-        self.assertEqual(len(w.model.rows), 4)
+        self.assertEqual(len(w.model.rows), 3)
         self.assertFalse(any(c.isChecked() for c in w.filter_chips.values()))
+        self.assertEqual(w.match_label.text(), "3 shown")
+        # isolate unknown products; Product-menu toggle and chip stay in sync
+        w.show_not_found_action.trigger()
+        self.assertTrue(w.filter_chips["notfound"].isChecked())
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_MISSING])
+        self.assertEqual(w.match_label.text(), "1 shown")
+        w.show_not_found_action.trigger()
+        self.assertFalse(w.filter_chips["notfound"].isChecked())
+        self.assertEqual(w.match_label.text(), "3 shown")
         # diagnostics + shortcuts help dialogs
         text = w._diagnostics_text()
         self.assertIn("Barcode Inventory", text)
@@ -666,6 +686,7 @@ class InventoryNewWaveTests(unittest.TestCase):
             "title": "Unknown Item", "brand": "", "category": "Misc",
             "size": "", "srp": 0, "cost": 0, "lookup_status": "not_found"},
             [], 1)
+        w.filter_chips["notfound"].setChecked(True)
         w.refresh_list()  # rows decorated while light
         apply_theme(APP, mode="dark")
         self.assertEqual(STATUS_PILL_COLORS["ok"], ("#86EFAC", "#14532D"))

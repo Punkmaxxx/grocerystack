@@ -115,12 +115,21 @@ def fmt_price(value) -> str:
 def sort_rows(rows: Iterable[dict], column: str, descending: bool = False) -> list[dict]:
     """Return product rows sorted by a table column (case-insensitive, stable).
 
-    Unknown columns return a shallow copy unchanged.
+    Products still waiting for lookup information (``not_found`` and not marked
+    manually populated) are always grouped after identified/manual rows, even
+    when sorting a title/brand/category column whose blank values would
+    otherwise put them at the top. The selected column ordering is preserved
+    within each group. Unknown columns return a shallow copy unchanged.
     """
     key = SORT_KEYS.get(column)
     if key is None:
         return list(rows)
-    return sorted(rows, key=key, reverse=descending)
+    items = list(rows)
+    known = [r for r in items if not needs_lookup_highlight(r)]
+    unknown = [r for r in items if needs_lookup_highlight(r)]
+    known.sort(key=key, reverse=descending)
+    unknown.sort(key=key, reverse=descending)
+    return known + unknown
 
 
 def needs_lookup_highlight(row: dict) -> bool:

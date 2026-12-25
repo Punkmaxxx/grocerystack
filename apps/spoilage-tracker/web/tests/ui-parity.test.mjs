@@ -123,6 +123,8 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.match(invHtml, /<summary class="btn">Tools ▾<\/summary>/);
   assert.match(invHtml, /<summary class="btn">Categories ▾<\/summary>/);
   assert.match(invHtml, /<summary class="btn">Audit ▾<\/summary>/);
+  assert.match(invHtml, /id="chipNotFoundBtn"[^>]*>Not found \(0\)</);
+  assert.match(invHtml, /id="showNotFoundBtn"[^>]*>Show not found products \(0\)</);
   assert.match(invHtml, /id="chipMissingBtn"[^>]*>Missing info</);
   assert.match(invHtml, /id="chipLowBtn"[^>]*>Low stock</);
   assert.match(invHtml, /id="chipDiscontinuedBtn"[^>]*>Discontinued</);
@@ -139,11 +141,16 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.ok(!invHtml.includes('id="coposPopulateBtn"') ||
     /id="coposPopulateBtn"[^>]*menu-item/.test(invHtml));
   assert.match(invJs, /QUICK_FILTERS_KEY = "inventory_quick_filters_v1"/);
+  assert.match(invJs, /function productIsNotFound\(p\)/);
   assert.match(invJs, /function productMissingInfo\(p\)/);
   assert.match(invJs, /function productMatchesQuickFilters\(p\)/);
+  assert.match(invJs, /active\.has\("notfound"\)/);
   assert.match(invJs, /active\.has\("missing"\)/);
   assert.match(invJs, /active\.has\("low"\)/);
   assert.match(invJs, /active\.has\("discontinued"\)/);
+  assert.match(invJs, /el\.showNotFoundBtn\.textContent/);
+  assert.match(invJs, /\["notfound", "missing", "low", "discontinued"\]/);
+  assert.match(invJs, /const ua = productIsNotFound\(a\) \? 1 : 0/);
   assert.match(invJs, /function toggleQuickFilter\(key\)/);
   assert.match(invJs, /function exportSelectedData\(fmt\)/);
   assert.match(invJs, /inventory-selected-\$\{stamp\}/);
@@ -224,6 +231,6 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v55|groceryslim-shell-v6)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v56|groceryslim-shell-v6)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

@@ -559,8 +559,13 @@ function effectivePermissions() {
     return Number.isFinite(n) ? n.toFixed(2) : String(value);
   }
 
+  function productIsNotFound(p) {
+    if (Number(p.manually_populated || 0)) return false;
+    return String(p.lookup_status || "").trim().toLowerCase() !== "found";
+  }
+
   function productMissingInfo(p) {
-    const found = p.lookup_status === "found" || Boolean(Number(p.manually_populated || 0));
+    const found = !productIsNotFound(p);
     if (!found) return true;
     if (!String(p.vendor || "").trim()) return true;
     if (!String(p.category || "").trim()) return true;
@@ -571,6 +576,14 @@ function effectivePermissions() {
 
   function productMatchesQuickFilters(p) {
     const active = state.quickFilters;
+    const unknown = productIsNotFound(p);
+    if (active && active.has("notfound")) {
+      if (!unknown) return false;
+    } else if (unknown && !state.auditMode) {
+      // Unknown rows stay hidden from the normal view; Audit catalog still
+      // shows everything so newly scanned UPCs keep their green highlight.
+      return false;
+    }
     if (!active || !active.size) return true;
     if (active.has("missing") && !productMissingInfo(p)) return false;
     if (active.has("low") && Number(p.quantity_on_hand || 0) > 2) return false;
@@ -580,10 +593,21 @@ function effectivePermissions() {
 
   function syncQuickFilterChips() {
     const chips = {
+      notfound: el.chipNotFoundBtn,
       missing: el.chipMissingBtn,
       low: el.chipLowBtn,
       discontinued: el.chipDiscontinuedBtn,
     };
+    const unknownCount = (state.products || []).filter(productIsNotFound).length;
+    if (el.chipNotFoundBtn) el.chipNotFoundBtn.textContent = `Not found (${unknownCount})`;
+    if (el.showNotFoundBtn) {
+      const active = state.quickFilters.has("notfound");
+      el.showNotFoundBtn.textContent = active
+        ? "Showing not found only — click to restore"
+        : `Show not found products (${unknownCount})`;
+      el.showNotFoundBtn.setAttribute("aria-pressed", String(active));
+      el.showNotFoundBtn.classList.toggle("active-filter", active);
+    }
     for (const [key, btn] of Object.entries(chips)) {
       if (btn) btn.setAttribute("aria-pressed", String(state.quickFilters.has(key)));
     }
@@ -616,6 +640,11 @@ function effectivePermissions() {
     });
     const keyFn = SORT_KEYS[state.sortCol] || SORT_KEYS.last_scanned;
     rows.sort((a, b) => {
+      // Unknown/no-info rows always group after identified/manual rows, even
+      // descending on a column whose blank values would sort them to the top.
+      const ua = productIsNotFound(a) ? 1 : 0;
+      const ub = productIsNotFound(b) ? 1 : 0;
+      if (ua !== ub) return ua - ub;
       const ka = keyFn(a);
       const kb = keyFn(b);
       let cmp = (typeof ka === "number" && typeof kb === "number")
@@ -4914,6 +4943,8 @@ function effectivePermissions() {
     el.exportJsonBtn.addEventListener("click", () => exportData("json"));
     if (el.exportSelCsvBtn) el.exportSelCsvBtn.addEventListener("click", () => exportSelectedData("csv"));
     if (el.exportSelJsonBtn) el.exportSelJsonBtn.addEventListener("click", () => exportSelectedData("json"));
+    if (el.chipNotFoundBtn) el.chipNotFoundBtn.addEventListener("click", () => toggleQuickFilter("notfound"));
+    if (el.showNotFoundBtn) el.showNotFoundBtn.addEventListener("click", () => toggleQuickFilter("notfound"));
     if (el.chipMissingBtn) el.chipMissingBtn.addEventListener("click", () => toggleQuickFilter("missing"));
     if (el.chipLowBtn) el.chipLowBtn.addEventListener("click", () => toggleQuickFilter("low"));
     if (el.chipDiscontinuedBtn) el.chipDiscontinuedBtn.addEventListener("click", () => toggleQuickFilter("discontinued"));
@@ -5126,7 +5157,7 @@ function effectivePermissions() {
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
       "auditBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
       "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
-      "exportSelCsvBtn", "exportSelJsonBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
+      "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
       "bulkCatModal", "bulkCatInfo", "bulkCatSelect", "bulkCatDiscSelect", "bulkCatError", "bulkCatCancel", "bulkCatApply",
       "manageCatModal", "manageCatList", "manageCatError", "manageCatClose",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
@@ -5177,7 +5208,7 @@ function effectivePermissions() {
     const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
     state.quickFilters = new Set(
       Array.isArray(savedQuick)
-        ? savedQuick.filter((k) => ["missing", "low", "discontinued"].includes(k))
+        ? savedQuick.filter((k) => ["notfound", "missing", "low", "discontinued"].includes(k))
         : []);
     const savedWidths = readLocal(COLUMN_WIDTHS_KEY, {});
     state.columnWidths = savedWidths && typeof savedWidths === "object" && !Array.isArray(savedWidths)

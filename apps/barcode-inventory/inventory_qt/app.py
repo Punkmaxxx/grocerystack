@@ -386,6 +386,7 @@ class InventoryMainWindow(QMainWindow):
                 chip.blockSignals(True)
                 chip.setChecked(True)
                 chip.blockSignals(False)
+        self._sync_not_found_controls()
         self._refresh_db_choices()
         self._apply_workflow_permissions()
         self.refresh_list()
@@ -538,6 +539,13 @@ class InventoryMainWindow(QMainWindow):
         self.clear_manually_populated_action = add_menu_action(
             product_menu, "Clear manually populated (selected)",
             self._clear_manually_populated_selected)
+        product_menu.addSeparator()
+        self.show_not_found_action = add_menu_action(
+            product_menu, "Show not found products (0)",
+            self._toggle_show_not_found,
+            checkable=True,
+            tooltip="Products not found by lookup are hidden from the normal "
+                    "view; toggle on to show only those unknown products")
         self.export_btn = self.product_btn
         row1.addWidget(self.product_btn)
 
@@ -644,6 +652,8 @@ class InventoryMainWindow(QMainWindow):
         filter_row.addWidget(label("Quick filters:", "muted"))
         self.filter_chips: dict[str, QPushButton] = {}
         for key, title, tip in (
+            ("notfound", "Not found (0)",
+             "Show only products not found by lookup; unchecked hides them from the normal view"),
             ("missing", "Missing info",
              "Products missing lookup status, vendor, category, cost or SRP"),
             ("low", "Low stock", "Low or out-of-stock quantities (≤2 units)"),
@@ -809,18 +819,72 @@ class InventoryMainWindow(QMainWindow):
     def _on_quick_filter_toggled(self) -> None:
         active = sorted(self._active_quick_filters())
         self._set_ui_pref("quick_filters", ",".join(active))
+        self._sync_not_found_controls()
         self.refresh_list()
+
+    def _set_not_found_count(self, count: int) -> None:
+        """Update the hidden not-found toggle count and menu/chip labels."""
+        self._not_found_count = max(0, int(count))
+        chip = getattr(self, "filter_chips", {}).get("notfound")
+        if chip is not None:
+            chip.setText(f"Not found ({self._not_found_count})")
+        act = getattr(self, "show_not_found_action", None)
+        if act is not None:
+            act.setText(f"Show not found products ({self._not_found_count})")
+
+    def _sync_not_found_controls(self) -> None:
+        """Keep the Product-menu toggle and quick-filter chip in sync."""
+        chip = getattr(self, "filter_chips", {}).get("notfound")
+        act = getattr(self, "show_not_found_action", None)
+        if chip is None or act is None:
+            return
+        checked = bool(chip.isChecked())
+        if act.isChecked() != checked:
+            act.blockSignals(True)
+            act.setChecked(checked)
+            act.blockSignals(False)
+
+    def _toggle_show_not_found(self) -> None:
+        chip = getattr(self, "filter_chips", {}).get("notfound")
+        act = getattr(self, "show_not_found_action", None)
+        if chip is None or act is None:
+            return
+        wanted = bool(act.isChecked())
+        if chip.isChecked() != wanted:
+            chip.blockSignals(True)
+            chip.setChecked(wanted)
+            chip.blockSignals(False)
+        self._on_quick_filter_toggled()
 
     def _clear_quick_filters(self) -> None:
         for chip in getattr(self, "filter_chips", {}).values():
             chip.blockSignals(True)
             chip.setChecked(False)
             chip.blockSignals(False)
+        self._sync_not_found_controls()
         self._set_ui_pref("quick_filters", "")
         self.refresh_list()
 
+    def _row_lookup_pending(self, row: dict) -> bool:
+        """True while a queued lookup is still in flight for this row."""
+        slug = row.get("_db_slug")
+        if not slug and hasattr(self, "_current_slug"):
+            slug = self._current_slug()
+        jobs = getattr(self, "_pending_jobs", {}).get(slug) or {}
+        return bool(row.get("upc")) and row.get("upc") in jobs
+
     def _passes_quick_filters(self, row: dict) -> bool:
         active = self._active_quick_filters()
+        unknown = needs_lookup_highlight(row)
+        if "notfound" in active:
+            if not unknown:
+                return False
+        elif (unknown and not getattr(self, "audit_mode", False)
+              and not self._row_lookup_pending(row)):
+            # Unknown (not found, not manually populated) products are hidden
+            # from the normal view; Audit catalog and in-flight scans remain
+            # visible so new scans keep their green highlight/feedback.
+            return False
         if not active:
             return True
         if "missing" in active:
@@ -1766,6 +1830,8 @@ class InventoryMainWindow(QMainWindow):
     def _refresh_all_databases_list(self, prefer_code: str | None = None) -> list[dict]:
         query = self.search_entry.text() if hasattr(self, "search_entry") else ""
         rows = [r for r in self._all_rows if self._all_row_matches(r, query)]
+        self._set_not_found_count(sum(
+            1 for r in rows if needs_lookup_highlight(r)))
         rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
@@ -2780,6 +2846,8 @@ class InventoryMainWindow(QMainWindow):
             return self._refresh_all_databases_list(prefer_code)
         query = self.search_entry.text() if hasattr(self, "search_entry") else ""
         rows = self.db.search(query, limit=1000)
+        self._set_not_found_count(sum(
+            1 for r in rows if needs_lookup_highlight(r)))
         rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)

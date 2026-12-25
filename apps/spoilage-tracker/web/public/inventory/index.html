@@ -99,6 +99,7 @@
             <button id="qtyMinusBtn" class="btn menu-item" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
             <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
             <button id="relookupBtn" class="btn menu-item" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
+            <button id="showNotFoundBtn" class="btn menu-item" type="button" aria-pressed="false" title="Unknown (not found) products are hidden from the normal view; toggle on to show only those unknown products">Show not found products (0)</button>
             <button id="coposPopulateBtn" class="btn menu-item" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
             <div class="menu-sep"></div>
             <button id="exportCsvBtn" class="btn menu-item" type="button">Export CSV…</button>
@@ -158,6 +159,7 @@
     </div>
     <div class="chip-row" aria-label="Quick filters">
       <span class="hint">Quick filters:</span>
+      <button id="chipNotFoundBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Show only products not found by lookup; unchecked hides them from the normal view">Not found (0)</button>
       <button id="chipMissingBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products missing lookup status, vendor, category, cost or SRP">Missing info</button>
       <button id="chipLowBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Low or out-of-stock quantities (≤2 units)">Low stock</button>
       <button id="chipDiscontinuedBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products flagged discontinued">Discontinued</button>

@@ -652,7 +652,11 @@ class TestScanningAndLookup(QtInventoryCase):
         self.assertIn("no online match", log)
         self.assertIn("saved as unknown", log)
         self.assertIn("[qty 1]", log)
-        # not-found amber tint via the table model
+        # hidden from the normal view; the Not found toggle isolates it
+        w.refresh_list()
+        self.assertEqual(w.model.index_of_key(UPC_B), -1)
+        self.assertEqual(w.filter_chips["notfound"].text(), "Not found (1)")
+        w.filter_chips["notfound"].setChecked(True)
         w.refresh_list()
         idx = w.model.index(w.model.index_of_key(UPC_B), 0)
         bg = w.model.data(idx, Qt.ItemDataRole.BackgroundRole)
@@ -888,13 +892,17 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         w.db.update_fields(UPC_A, {"title": ""}, history=False)
         self.seed_found(w, UPC_B, "Known Item", qty=2)
         w.refresh_list()
-        idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
         idx_b = w.model.index(w.model.index_of_key(UPC_B), 0)
+        # Unknown rows are hidden from the normal view and isolated by toggle
+        self.assertEqual(w.model.index_of_key(UPC_A), -1)
+        self.assertEqual(w.filter_chips["notfound"].text(), "Not found (1)")
+        self.assertIn(w.model.data(idx_b, Qt.ItemDataRole.BackgroundRole),
+                      (QColor(ROW_EVEN_BG), QColor(ROW_ODD_BG)))
+        w.filter_chips["notfound"].setChecked(True)
+        idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
         self.assertEqual(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
                          QColor(NOT_FOUND_BG))
         # flag mismatch highlight assertions
-        self.assertIn(w.model.data(idx_b, Qt.ItemDataRole.BackgroundRole),
-                      (QColor(ROW_EVEN_BG), QColor(ROW_ODD_BG)))
         self.assertEqual(w.model.data(idx_a, Qt.ItemDataRole.DisplayRole), UPC_A)
         title_col = 1
         title_idx = w.model.index(w.model.index_of_key(UPC_A), title_col)
@@ -907,6 +915,7 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         dlg.set_field("title", "Manual Item")
         self.assertTrue(dlg._save())
         self.assertIn("Manually populated", dlg.badge_label.text())
+        w.filter_chips["notfound"].setChecked(False)
         w.refresh_list()
         idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
         self.assertNotEqual(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
@@ -914,9 +923,11 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertIn(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
                       (QColor(ROW_EVEN_BG), QColor(ROW_ODD_BG)))
         self.assertTrue(w.db.get(UPC_A)["manually_populated"])
-        # unchecking through save path restores tint
+        # unchecking through save path hides it again; view it via the toggle
         ok, _row = w._save_product(UPC_A, {"manually_populated": 0})
         self.assertTrue(ok)
+        self.assertEqual(w.model.index_of_key(UPC_A), -1)
+        w.filter_chips["notfound"].setChecked(True)
         idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
         self.assertEqual(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
                          QColor(NOT_FOUND_BG))
@@ -942,6 +953,7 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertIsNone(w.db.get(UPC_A))
         dlg2.close()
         # main-window delete respects the confirmation hook too
+        w.filter_chips["notfound"].setChecked(False)
         self.seed_found(w, UPC_C, "Third", qty=1)
         w.refresh_list()
         w.select_row(UPC_C)

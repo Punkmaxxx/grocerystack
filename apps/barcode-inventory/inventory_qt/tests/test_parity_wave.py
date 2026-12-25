@@ -1230,5 +1230,51 @@ class TestDetailsImageGS1(WaveCase):
             self.assertIsNone(dlg2.wait_for_thumbnail(0.05))
 
 
+class TestNotFoundVisibility(WaveCase):
+    def test_unknowns_hidden_by_default_toggled_manual_and_sorted_last(self):
+        from models import sort_rows
+        w = self.make_window()
+        self.seed(w, "Default", UPC_A, title="Z Known", lookup_status="found", qty=5)
+        self.seed(w, "Default", UPC_B, title="", lookup_status="not_found", qty=3)
+        w.refresh_list()
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_A])
+        self.assertEqual(w.filter_chips["notfound"].text(), "Not found (1)")
+        self.assertEqual(w.show_not_found_action.text(),
+                         "Show not found products (1)")
+        self.assertFalse(w.show_not_found_action.isChecked())
+        # Product-menu toggle and quick-filter chip stay in sync and isolate
+        w.show_not_found_action.trigger()
+        self.assertTrue(w.filter_chips["notfound"].isChecked())
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_B])
+        self.assertEqual(w.match_label.text(), "1 shown")
+        w.clear_filters_btn.click()
+        self.assertFalse(w.show_not_found_action.isChecked())
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_A])
+        self.assertFalse(w._passes_quick_filters({
+            "upc": UPC_B, "lookup_status": "not_found",
+            "manually_populated": 0}))
+        # Audit catalog still displays unknowns so new scans keep green marks
+        w.audit_mode = True
+        w.refresh_list()
+        self.assertEqual({r["upc"] for r in w.model.rows}, {UPC_A, UPC_B})
+        w.audit_mode = False
+        # Manual populate removes the unknown state; clearing hides it again
+        w.db.update_fields(UPC_B, {"manually_populated": 1}, history=False)
+        w.refresh_list()
+        self.assertIn(UPC_B, [r["upc"] for r in w.model.rows])
+        self.assertEqual(w.filter_chips["notfound"].text(), "Not found (0)")
+        w.db.update_fields(UPC_B, {"manually_populated": 0}, history=False)
+        w.refresh_list()
+        self.assertEqual(w.model.index_of_key(UPC_B), -1)
+        # Sorting keeps unknown/no-info rows after identified rows in both dirs,
+        # even when an empty title would normally sort first.
+        rows = [{"upc": "b", "title": "", "lookup_status": "not_found"},
+                {"upc": "a", "title": "Z", "lookup_status": "found"}]
+        self.assertEqual([r["upc"] for r in sort_rows(rows, "title")],
+                         ["a", "b"])
+        self.assertEqual([r["upc"] for r in sort_rows(rows, "title", True)],
+                         ["a", "b"])
+
+
 if __name__ == "__main__":
     unittest.main()

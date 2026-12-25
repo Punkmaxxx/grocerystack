@@ -738,6 +738,7 @@ body.is-mobile .dq-body, body.is-mobile .dq-table-wrap { max-height: 40vh; }
 .filter-chip { padding: 3px 10px; min-height: 30px; border-radius: 14px; font-size: 12px; color: var(--text); border: 1px solid var(--border); background: var(--card); }
 .filter-chip:hover { background: var(--sidebar); }
 .filter-chip[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+.menu-item[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .chip-row #clearFiltersBtn { border-radius: 8px; color: var(--secondary); }
 
 .menu-btn { position: relative; display: inline-block; }
