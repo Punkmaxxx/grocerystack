@@ -915,6 +915,10 @@ class ThemePreferencesNewKitTests(unittest.TestCase):
         self.assertIn("QPushButton::menu-indicator", qss)
         self.assertIn("QToolButton::menu-indicator", qss)
         self.assertIn('QPushButton[hasMenu="true"]', qss)
+        self.assertIn("image: url(", qss)
+        assets = Path(theme.__file__).resolve().parent / "assets"
+        for name in ("arrow-down-light.png", "arrow-down-dark.png"):
+            self.assertTrue((assets / name).is_file(), name)
         act = add_menu_action(menu, "Run", slot_with_optional,
                               tooltip="run it")
         act.setCheckable(True)

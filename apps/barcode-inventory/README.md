@@ -68,7 +68,7 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   auto-sync toggle; saved under `QSettings` `settings/*` and applied live
   (incl. `default_aisle` when no database/remembered choice exists,
   `confirm_before_delete` confirmation gate and live refresh interval).
-- **One consistent dropdown arrow**: every `QComboBox` (Database/Category pickers, dialogs, Settings) draws the same theme-colored QSS triangle through `QComboBox::down-arrow`, and menu buttons hide Qt's native indicator (`::menu-indicator { image: none }`) while painting the matching QSS triangle; `menu_button()` strips literal `▾` from labels and sets a `hasMenu` property for uniform right padding, so menus and combos show exactly one congruent arrow (light/dark safe).
+- **One consistent dropdown arrow**: every `QComboBox` (Database/Category pickers, dialogs, Settings) shows the same bundled arrow image through `QComboBox::down-arrow`, and menu buttons hide Qt's native indicator (`::menu-indicator { image: none }`) while showing the matching arrow image (`suiteqt/assets/arrow-down-{light,dark}.png`, 10×6 in QSS); `menu_button()` strips literal `▾` from labels and sets a `hasMenu` property for uniform right padding, so menus and combos show exactly one congruent triangular arrow (light/dark safe).
 - **Dark-mode readability + collapsible activity log**: dark palette
   secondary/disabled text contrast is tuned for readability; status pills and
   row tints (including the amber Not found tint and audit marks) register with

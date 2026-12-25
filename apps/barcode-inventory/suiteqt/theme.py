@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
@@ -395,6 +396,9 @@ def build_qss(base_pt: float = BASE_FONT_PT,
         f'"{mono_family}", "Ubuntu Sans Mono", "DejaVu Sans Mono", '
         f'"Noto Sans Mono", monospace'
     )
+    arrow_name = ("arrow-down-dark.png"
+                  if p.get("bg") == PAL_DARK["bg"] else "arrow-down-light.png")
+    arrow_url = (Path(__file__).resolve().parent / "assets" / arrow_name).as_posix()
     return f"""
 QMainWindow, QDialog {{ background: {p['bg']}; }}
 QWidget#root {{ background: {p['bg']}; }}
@@ -470,14 +474,10 @@ QComboBox QAbstractItemView {{ background: {p['card']}; selection-background-col
 QComboBox {{ padding-right: 24px; }}
 QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right;
     width: 22px; border: 0; background: transparent; }}
-QComboBox::down-arrow {{ width: 0px; height: 0px;
-    border-left: 4px solid transparent; border-right: 4px solid transparent;
-    border-top: 5px solid {p['secondary']}; }}
+QComboBox::down-arrow {{ image: url({arrow_url}); width: 10px; height: 6px; }}
 QPushButton[hasMenu="true"], QToolButton[hasMenu="true"] {{ padding-right: 24px; }}
 QPushButton::menu-indicator, QToolButton::menu-indicator {{
-    image: none; width: 0px; height: 0px;
-    border-left: 4px solid transparent; border-right: 4px solid transparent;
-    border-top: 5px solid {p['secondary']};
+    image: url({arrow_url}); width: 10px; height: 6px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 8px;
 }}
 QPlainTextEdit#noteBox {{ padding: 8px; }}

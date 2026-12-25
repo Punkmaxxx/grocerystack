@@ -54,7 +54,15 @@
   ],
   "allow_binary_exact": [
     "web/tests/fixtures/copos-itemdb.xlsx",
-    "web/public/vendor/zxing_reader.wasm"
+    "web/public/vendor/zxing_reader.wasm",
+    "barcode-inventory/suiteqt/assets/arrow-down-light.png",
+    "barcode-inventory/suiteqt/assets/arrow-down-dark.png",
+    "spoilage-tracker/suiteqt/assets/arrow-down-light.png",
+    "spoilage-tracker/suiteqt/assets/arrow-down-dark.png",
+    "copos-sim/suiteqt/assets/arrow-down-light.png",
+    "copos-sim/suiteqt/assets/arrow-down-dark.png",
+    "copos-bridge/suiteqt/assets/arrow-down-light.png",
+    "copos-bridge/suiteqt/assets/arrow-down-dark.png"
   ],
   "redactions": [
     [
