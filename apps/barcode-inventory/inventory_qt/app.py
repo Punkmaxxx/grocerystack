@@ -2208,10 +2208,10 @@ class InventoryMainWindow(QMainWindow):
         if hasattr(self.live_btn, "setStyleSheet"):
             if self.live_mode:
                 self.live_btn.setStyleSheet(
-                    f"background: {PAL['green']}; color: white; font-weight: 700;")
+                    f"background: {PAL['green']}; color: white; font-weight: 500;")
             else:
                 self.live_btn.setStyleSheet(
-                    f"color: {PAL['green']}; font-weight: 600;")
+                    f"color: {PAL['green']}; font-weight: 500;")
 
     def _live_show_conflict(self, data: dict) -> str:
         dlg = LiveConflictDialog(self, data)

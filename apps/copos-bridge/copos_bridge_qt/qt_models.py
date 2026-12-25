@@ -15,7 +15,7 @@ STATUS_FG = {
     "conflict": BADGE_COLORS["warn"][0],
     "update": BADGE_COLORS["info"][0],
     "unknown": BADGE_COLORS["warn"][0],
-    "unchanged": "#86868B",
+    "unchanged": "#5B6775",
 }
 
 

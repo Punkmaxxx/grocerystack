@@ -298,9 +298,11 @@ Almost all wireless/USB barcode readers work in **HID (keyboard wedge)
 mode**: pulling the trigger types the barcode digits exactly like a
 keyboard, then sends **Enter**. No driver or special API is needed.
 
-- **GUI** (`scanner_app.py`): macOS-inspired design with custom styling,
-  scanner bursts detected by keystroke timing (digits arriving milliseconds
-  apart, ending with Enter) anywhere in the window except the Search box.
+- **GUI** (`scanner_app.py`): modern-minimal Graphite + Teal desktop UI
+  (PySide6/Qt 6 by default; the one-release legacy Tk escape hatch shares the
+  light palette), with scanner bursts detected by keystroke timing (digits
+  arriving milliseconds apart, ending with Enter) anywhere in the window
+  except the Search box.
   You can also type/paste a code into the entry box and press Enter. New
   products are looked up in a background thread while you keep scanning.
 - **CLI** (`barcode_scanner.py`): keep the `UPC>` prompt focused and scan;
@@ -340,8 +342,9 @@ python3 scanner_app.py --label "Canned Goods"   # one labeled database (aisle)
 python3 scanner_app.py --db /path/to/my.db      # explicit file outside databases/
 ```
 
-GUI highlights: macOS-inspired design with iOS color palette, custom
-flat buttons with hover effects, alternating table rows, **Database:**
+GUI highlights: modern-minimal Graphite + Teal design with neutral surfaces,
+restrained teal accent, semantic status colours, compact regular-weight
+buttons, alternating table rows, **Database:**
 dropdown + **+ New database** dialog for switching labels, an **Edit
 databases…** popup for reordering, copying, renaming, clearing and deleting
 databases, live search across
@@ -730,7 +733,7 @@ to the SQLite databases and are git-ignored with the rest of `databases/`.
 
 | File | Purpose |
 |---|---|
-| `scanner_app.py` | Tkinter GUI: scanner-burst detection, product table, `DetailPopover` (macOS-style details popup), database switching, Audit modes, Sync Data dialog, Live Mode, background cloud-sync status, export |
+| `scanner_app.py` | Desktop GUI launcher: PySide6 (Qt) UI with modern-minimal Graphite + Teal theme; legacy Tk `DetailPopover` escape hatch shares the light palette; scanner-burst detection, product table, database switching, Audit modes, Sync Data dialog, Live Mode, background cloud-sync status, export |
 | `cloud_sync.py` | Desktop ↔ shared D1 catalog sync (additive push/pull, merge, backed-up wipe refresh, sync state + outbox persistence) |
 | `cloud_agent.py` | Background local-mode auto-pull + outbox adapter (`CloudAgent`, `SyncedInventoryDB`) |
 | `barcode_scanner.py` | Terminal CLI: interactive scanning, one-shot mode, export/stats |

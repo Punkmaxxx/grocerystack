@@ -2,8 +2,9 @@
 
 A local-first **expiration-date & incoming-stock log** for products that
 already exist in your [barcode-inventory](https://github.com/YOUR-ORG/barcode-inventory)
-databases. Built with the scanner app's macOS-inspired desktop UI (PySide6 / Qt
-6 by default, with a one-release legacy Tkinter escape hatch): scan a UPC/EAN
+databases. Built with the same modern-minimal Graphite + Teal desktop UI as
+the scanner app (PySide6 / Qt 6 by default, with a one-release legacy Tkinter
+escape hatch sharing the light palette): scan a UPC/EAN
 with a standard wireless barcode reader (HID / keyboard-wedge), it matches the
 product in your reference databases, then works in one of two modes:
 

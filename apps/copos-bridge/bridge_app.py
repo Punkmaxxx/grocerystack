@@ -31,13 +31,13 @@ import copos_formats as fmt
 import translator as tr
 from store import BridgeStore
 
-BG = "#f5f5f7"
-PANEL = "#ffffff"
-INK = "#1d1d1f"
-MUTED = "#6e6e73"
-ACCENT = "#007aff"
-BORDER = "#d9d9de"
-WARN = "#b25e09"
+BG = "#F6F7F8"
+PANEL = "#FFFFFF"
+INK = "#111827"
+MUTED = "#5B6775"
+ACCENT = "#0F766E"
+BORDER = "#DCE2E8"
+WARN = "#B45309"
 
 
 def _pick_family(root, candidates):
@@ -56,8 +56,8 @@ class BridgeApp(tk.Tk):
         self.geometry("1200x780")
         self.minsize(980, 640)
         self.configure(bg=BG)
-        self.ui_font = _pick_family(self, ["SF Pro Text", "Helvetica Neue", "DejaVu Sans", "Arial"])
-        self.mono_font = _pick_family(self, ["SF Mono", "Menlo", "DejaVu Sans Mono", "Courier New"])
+        self.ui_font = _pick_family(self, ["Adwaita Sans", "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "Arial"])
+        self.mono_font = _pick_family(self, ["Ubuntu Sans Mono", "JetBrains Mono", "DejaVu Sans Mono", "Courier New"])
         self.barcode_dir = barcode_dir or tr.default_barcode_dir()
         self.mapping_path = mapping_path or tr.default_mapping_path()
         self.store_path = store_path or tr.default_store_path()
@@ -94,19 +94,19 @@ class BridgeApp(tk.Tk):
         style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=(self.ui_font, 10))
         style.configure("TButton", font=(self.ui_font, 11), padding=(10, 5), background="#ffffff",
                         bordercolor=BORDER, focusthickness=0)
-        style.map("TButton", background=[("active", "#e8e8ee")])
-        style.configure("Accent.TButton", font=(self.ui_font, 11, "bold"), padding=(12, 6),
+        style.map("TButton", background=[("active", "#EEF0F2")])
+        style.configure("Accent.TButton", font=(self.ui_font, 11), padding=(12, 6),
                         background=ACCENT, foreground="#ffffff", bordercolor=ACCENT)
-        style.map("Accent.TButton", background=[("active", "#0066d6"), ("disabled", "#b9d6fb")])
+        style.map("Accent.TButton", background=[("active", "#0D5F59"), ("disabled", "#8FB8B3")])
         style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 8, 0, 0))
-        style.configure("TNotebook.Tab", font=(self.ui_font, 11), padding=(16, 8), background="#e7e7ec",
+        style.configure("TNotebook.Tab", font=(self.ui_font, 11), padding=(16, 8), background="#EEF0F2",
                         foreground=INK)
         style.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", INK)])
         style.configure("Treeview", font=(self.ui_font, 10), rowheight=25, background=PANEL,
                         fieldbackground=PANEL, bordercolor=BORDER)
-        style.configure("Treeview.Heading", font=(self.ui_font, 10, "bold"), background="#ededf0",
+        style.configure("Treeview.Heading", font=(self.ui_font, 10, "bold"), background="#EEF0F2",
                         foreground=INK, relief="flat")
-        style.map("Treeview", background=[("selected", "#cfe4ff")], foreground=[("selected", INK)])
+        style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", "#FFFFFF")])
         style.configure("TCheckbutton", background=PANEL, font=(self.ui_font, 10))
         style.configure("TCombobox", font=(self.ui_font, 10))
 
@@ -302,7 +302,7 @@ class BridgeApp(tk.Tk):
         ttk.Button(btns, text="Add files…", command=self._add_files_clicked).pack(side="left")
         ttk.Button(btns, text="Remove selected", command=self._remove_selected_file).pack(side="left", padx=6)
         ttk.Button(btns, text="Clear", command=self.clear_import_files).pack(side="left")
-        self.file_list = tk.Listbox(files_panel, height=4, bg="#fbfbfd", fg=INK, relief="flat",
+        self.file_list = tk.Listbox(files_panel, height=4, bg="#FAFBFC", fg=INK, relief="flat",
                                     font=(self.mono_font, 10), activestyle="none", selectmode="extended")
         self.file_list.pack(fill="x", padx=8, pady=(0, 8))
 
@@ -410,7 +410,7 @@ class BridgeApp(tk.Tk):
         iy.pack(side="right", fill="y")
         ix.pack(side="bottom", fill="x")
         self.import_tree.pack(side="left", fill="both", expand=True)
-        for status, color in (("new", "#1b7f3b"), ("matched", "#1f4fa3"), ("conflict", WARN)):
+        for status, color in (("new", "#15803D"), ("matched", "#0F766E"), ("conflict", WARN)):
             self.import_tree.tag_configure(status, foreground=color)
 
         self.import_log_status = tk.Label(root, text="", bg=BG, fg=MUTED,
@@ -524,7 +524,7 @@ class BridgeApp(tk.Tk):
         ay.pack(side="right", fill="y")
         ax.pack(side="bottom", fill="x")
         self.amend_tree.pack(side="left", fill="both", expand=True)
-        for status, color in (("update", "#1f4fa3"), ("new", "#1b7f3b"),
+        for status, color in (("update", "#0F766E"), ("new", "#15803D"),
                               ("unknown", WARN), ("unchanged", MUTED)):
             self.amend_tree.tag_configure(status, foreground=color)
 

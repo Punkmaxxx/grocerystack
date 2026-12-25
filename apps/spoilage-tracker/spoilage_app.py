@@ -67,32 +67,48 @@ from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
 from inventory_parity import sync_catalog_stock
 
 
-# ── macOS-inspired style constants (shared with barcode-inventory) ────
+# ── modern-minimal Graphite + Teal style constants (shared with barcode-inventory) ────
+
+class _FontCandidates(tuple):
+    """Candidate font families; ``+ (size, ...)`` resolves an installed family.
+
+    Tk accepts only one family in a font tuple.  Keeping the fallback list
+    inside a tuple subclass preserves ``MAC["font"] + (11,)`` call sites while
+    resolving the first installed family at widget/style creation time.
+    """
+    def __new__(cls, kind, candidates):
+        obj = super().__new__(cls, candidates)
+        obj.kind = kind
+        return obj
+
+    def __add__(self, other):
+        return (font_family(self.kind),) + tuple(other)
+
 
 MAC = {
-    "bg": "#F5F5F7",            # window background
+    "bg": "#F6F7F8",            # window background
     "card": "#FFFFFF",          # card/panel background
-    "sidebar": "#E8E8ED",       # secondary surface
-    "accent": "#007AFF",        # iOS blue
-    "accent_hover": "#0066D6",
-    "green": "#34C759",
-    "red": "#FF3B30",
-    "orange": "#FF9500",
-    "yellow": "#FFCC00",
-    "text": "#1D1D1F",
-    "secondary": "#86868B",
-    "tertiary": "#C7C7CC",
-    "border": "#D2D2D7",
-    "separator": "#E5E5EA",
-    "font": ("-apple-system", "SF Pro", "Helvetica Neue", "Segoe UI", "sans-serif"),
-    "mono": ("SF Mono", "Menlo", "Consolas", "monospace"),
+    "sidebar": "#EEF0F2",       # secondary surface
+    "accent": "#0F766E",        # restrained teal accent
+    "accent_hover": "#0D5F59",
+    "green": "#15803D",
+    "red": "#B91C1C",
+    "orange": "#B45309",
+    "yellow": "#A16207",
+    "text": "#111827",
+    "secondary": "#5B6775",
+    "tertiary": "#94A3B8",
+    "border": "#DCE2E8",
+    "separator": "#E8EDF1",
+    "font": _FontCandidates("font", ("Adwaita Sans", "Inter", "Segoe UI", "Noto Sans", "DejaVu Sans", "sans-serif")),
+    "mono": _FontCandidates("mono", ("Ubuntu Sans Mono", "JetBrains Mono", "DejaVu Sans Mono", "Consolas", "monospace")),
 }
 
 
 # ── Style setup ──────────────────────────────────────────────────────
 
 def setup_mac_style(style: ttk.Style) -> None:
-    """Configure ttk styles for a macOS-inspired appearance."""
+    """Configure ttk styles for the modern-minimal Graphite + Teal look."""
     style.theme_use("clam")
 
     style.configure(".", background=MAC["bg"], foreground=MAC["text"],
@@ -101,18 +117,18 @@ def setup_mac_style(style: ttk.Style) -> None:
     style.configure("TLabel", background=MAC["bg"], foreground=MAC["text"],
                     font=MAC["font"] + (12,))
 
-    style.configure("TButton", font=MAC["font"] + (12,), padding=(14, 6),
+    style.configure("TButton", font=MAC["font"] + (11,), padding=(14, 6),
                     background=MAC["card"], foreground=MAC["text"],
                     borderwidth=0, focusthickness=0)
     style.map("TButton",
               background=[("active", MAC["separator"]), ("pressed", MAC["tertiary"])],
               relief=[("pressed", "sunken")])
 
-    style.configure("Accent.TButton", font=MAC["font"] + (12,), padding=(14, 6),
+    style.configure("Accent.TButton", font=MAC["font"] + (11,), padding=(14, 6),
                     background=MAC["accent"], foreground="white",
                     borderwidth=0, focusthickness=0)
     style.map("Accent.TButton",
-              background=[("active", MAC["accent_hover"]), ("pressed", "#0056B3")])
+              background=[("active", MAC["accent_hover"]), ("pressed", "#0B4F4A")])
 
     style.configure("TEntry", font=MAC["font"] + (13,), fieldbackground=MAC["card"],
                     borderwidth=1, relief="solid", padding=(8, 4))
@@ -126,7 +142,7 @@ def setup_mac_style(style: ttk.Style) -> None:
     style.configure("Treeview", font=MAC["font"] + (12,), rowheight=30,
                     background=MAC["card"], fieldbackground=MAC["card"],
                     foreground=MAC["text"], borderwidth=0)
-    style.configure("Treeview.Heading", font=MAC["font"] + (12, "bold"),
+    style.configure("Treeview.Heading", font=MAC["font"] + (11,),
                     background=MAC["sidebar"], foreground=MAC["text"],
                     borderwidth=0, relief="flat", padding=(8, 6))
     style.map("Treeview",
@@ -361,7 +377,7 @@ class ExpiryDialog(tk.Toplevel):
 
     @staticmethod
     def _mac_button(parent, text, command, primary=False):
-        """Create a macOS-style button (primary = filled accent button)."""
+        """Create a modern-minimal button (primary = filled accent button)."""
         if primary:
             btn = tk.Button(parent, text=text, command=command,
                             font=MAC["font"] + (11,),
@@ -1815,7 +1831,7 @@ class SpoilageApp:
 
     @staticmethod
     def _mac_button(parent, text, command, primary=False):
-        """Create a macOS-style button (primary = filled accent button)."""
+        """Create a modern-minimal button (primary = filled accent button)."""
         if primary:
             btn = tk.Button(parent, text=text, command=command,
                             font=MAC["font"] + (11,),

@@ -44,6 +44,7 @@ from suiteqt.dialogs import (
     button_row,
     form_grid,
 )
+from suiteqt.layouts import FlowLayout
 from suiteqt.models import (
     Column,
     ListTableModel,
@@ -133,9 +134,9 @@ class ProductDetailsDialog(BaseDialog):
         self.badge_label = label("", "muted")
         meta.addWidget(self.badge_label)
         meta.addSpacing(10)
-        self.discontinued_badge = label("⛔ Discontinued", "redFlag")
+        self.discontinued_badge = label("Discontinued", "redFlag")
         self.discontinued_badge.setStyleSheet(
-            f"color: {PAL['orange']}; font-weight: 700; {font_css(0.92)}")
+            f"color: {PAL['orange']}; font-weight: 500; {font_css(0.88)}")
         meta.addWidget(self.discontinued_badge)
         meta.addStretch(1)
         self.status_label = label("", "okStatus")
@@ -223,9 +224,6 @@ class ProductDetailsDialog(BaseDialog):
         self.stock_warning_label = QLabel("")
         self.stock_warning_label.setWordWrap(True)
         self.stock_warning_label.setObjectName("stockWarning")
-        self.stock_warning_label.setStyleSheet(
-            "background: #FFEDD5; color: #9A3412; font-weight: 700; "
-            f"padding: 5px 8px; border-radius: 6px; {font_css(0.92)}")
         self.stock_warning_label.setVisible(False)
         grid.addWidget(self.stock_warning_label, r, 0, 1, 2); r += 1
 
@@ -244,28 +242,34 @@ class ProductDetailsDialog(BaseDialog):
         self.error_label = label("", "error", wrap=True)
         outer.addWidget(self.error_label)
 
-        btns = []
+        # Grouped action rows: secondary tools + destructive on top, primary
+        # save actions right-aligned below; the lower row wraps via FlowLayout.
         self.save_close_btn = button(
             "Save && close", lambda: self._save(close_after=True), "primary")
-        btns.append(self.save_close_btn)
         self.save_btn = button("Save changes", lambda: self._save())
-        btns.append(self.save_btn)
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(6)
         if self.on_refresh is not None:
             self.refresh_btn = button("Re-lookup", self._do_refresh)
-            btns.append(self.refresh_btn)
+            tools_row.addWidget(self.refresh_btn)
         self.image_btn = button("Image", self._open_product_image,
                                 tooltip=self.image_url or "No valid image URL")
         self.image_btn.setVisible(bool(self.image_url))
-        btns.append(self.image_btn)
+        tools_row.addWidget(self.image_btn)
         self.gs1_btn = button("GS1 lookup ↗", self._open_gs1_lookup,
                               tooltip="Open the GS1 Verified page for this UPC")
-        btns.append(self.gs1_btn)
+        tools_row.addWidget(self.gs1_btn)
+        tools_row.addStretch(1)
         if self.on_delete is not None:
             self.delete_btn = button("Delete product", self._delete_clicked, "danger")
-            btns.append(self.delete_btn)
+            tools_row.addWidget(self.delete_btn)
+        outer.addLayout(tools_row)
         self.close_btn = button("Close", self.reject)
-        btns.append(self.close_btn)
-        outer.addLayout(button_row(*btns, stretch=True))
+        actions = FlowLayout(spacing=6, align="right")
+        actions.addWidget(self.close_btn)
+        actions.addWidget(self.save_btn)
+        actions.addWidget(self.save_close_btn)
+        outer.addLayout(actions)
 
         if self.image_url:
             self.thumbnail_label = QLabel()
@@ -927,10 +931,7 @@ class InventoryAuditDialog(BaseDialog):
         c.addWidget(label("Confirm override stock count", "dialogTitle"))
         self.confirm_summary_label = box_label("")
         c.addWidget(self.confirm_summary_label)
-        self.confirm_warning_label = label("", "prefillNote", wrap=True)
-        self.confirm_warning_label.setStyleSheet(
-            "background: #FFEDD5; color: #9A3412; padding: 5px 8px; "
-            f"border-radius: 6px; {font_css(0.85)}")
+        self.confirm_warning_label = label("", "stockWarning", wrap=True)
         self.confirm_warning_label.setVisible(False)
         c.addWidget(self.confirm_warning_label)
         self.confirm_error_label = label("", "error", wrap=True)

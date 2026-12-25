@@ -94,7 +94,7 @@ class SyncDataDialog(BaseDialog):
         self.mode_descriptions: dict[str, QLabel] = {}
         for value, title, desc in self.MODES:
             rb = QRadioButton(title)
-            rb.setStyleSheet(f"font-weight: 700; {font_css(1.0)}")
+            rb.setStyleSheet(f"font-weight: 500; {font_css(1.0)}")
             rb.setChecked(value == "merge")
             modes_layout.addWidget(rb)
             desc_label = QLabel(desc)
@@ -358,7 +358,7 @@ class LiveConflictDialog(BaseDialog):
         self.keep_btn = button("Keep existing data", lambda: self._pick("keep"))
         self.force_btn = button("Force this add/edit", lambda: self._pick("force"))
         self.force_btn.setStyleSheet(
-            f"background: {PAL['orange']}; color: white; font-weight: 700;")
+            f"background: {PAL['orange']}; color: white; font-weight: 500;")
         outer.addLayout(button_row(self.keep_btn, self.force_btn, stretch=True))
 
     def _pick(self, choice: str) -> None:

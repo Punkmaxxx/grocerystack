@@ -1,7 +1,7 @@
 """SuiteQt — shared PySide6 UI framework for the Grocery Suite desktop ports.
 
 Modules:
-    theme    — light macOS-inspired palette + QSS (matches the Tk apps' MAC palette)
+    theme    — modern-minimal Graphite + Teal palette + QSS
     models   — generic ListTableModel, Column spec, sorting + table helpers
     widgets  — labels/buttons/log panel/pill delegate/cards
     scan.py  — keyboard-wedge barcode burst detection

@@ -240,13 +240,13 @@ class StatusPillDelegate(QAbstractItemDelegate):
         painter.save()
         painter.setRenderHint(painter.RenderHint.Antialiasing)
         if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, QColor("#007AFF"))
+            painter.fillRect(option.rect, QColor(PAL["accent"]))
         pill = option.rect.adjusted(6, 5, -6, -5)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(bg))
-        painter.drawRoundedRect(pill, 9, 9)
+        painter.drawRoundedRect(pill, 6, 6)
         painter.setPen(QColor(fg))
-        font = theme.ui_font(0.85, bold=True)
+        font = theme.ui_font(0.85, weight=500)
         painter.setFont(font)
         from PySide6.QtGui import QFontMetrics
         fm = QFontMetrics(font)

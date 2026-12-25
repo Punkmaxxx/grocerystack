@@ -1,13 +1,14 @@
-"""Shared light/dark macOS-inspired theme (palette + QSS + system-font sizing).
+"""Shared light/dark modern-minimal theme (Graphite + Teal): palette + QSS + system-font sizing.
 
-Mirrors the ``MAC`` constants used by the shipping Tk apps so the PySide6
-ports stay visually consistent.  Typography follows the desktop environment:
-on Linux/GNOME the configured font family, point size and text-scaling factor
+Used by the PySide6 desktop apps (inventory, spoilage, bridge) so they share
+a neutral Graphite + Teal design system with restrained accent usage.
+Typography follows the desktop environment: on Linux/GNOME the configured
+font family, point size and text-scaling factor
 (e.g. 85%) are read from ``gsettings`` (with a safe fallback to the Qt default
 font); all QSS and inline sizes are derived from that effective base size, so
 the PySide6 apps match system text instead of imposing a fixed DejaVu Sans size.
-CoPOS apps that need the terminal blue-screen look override this with their own
-QSS (see apps/copos_sim).
+Apps with their own visual identity override this with a dedicated QSS theme
+(CoPOS Sim keeps its blue-screen terminal look).
 
 Theme mode (light / dark / system) and table font scale are persisted under
 ``QSettings`` keys ``settings/theme`` / ``settings/table_font_scale`` (see
@@ -24,34 +25,35 @@ from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 PAL_LIGHT = {
-    "bg": "#F5F5F7",
+    # Graphite + Teal modern-minimal light palette.
+    "bg": "#F6F7F8",
     "card": "#FFFFFF",
-    "sidebar": "#E8E8ED",
-    "accent": "#007AFF",
-    "accent_hover": "#0066D6",
-    "green": "#34C759",
-    "red": "#FF3B30",
-    "orange": "#FF9500",
-    "yellow": "#FFCC00",
-    "text": "#1D1D1F",
-    "secondary": "#86868B",
-    "tertiary": "#C7C7CC",
-    "border": "#D2D2D7",
-    "separator": "#E5E5EA",
+    "sidebar": "#EEF0F2",
+    "accent": "#0F766E",
+    "accent_hover": "#0D5F59",
+    "green": "#15803D",
+    "red": "#B91C1C",
+    "orange": "#B45309",
+    "yellow": "#A16207",
+    "text": "#111827",
+    "secondary": "#5B6775",
+    "tertiary": "#94A3B8",
+    "border": "#DCE2E8",
+    "separator": "#E8EDF1",
     "error_text": "#991B1B",
     # QSS detail colours (overridden in dark mode)
     "row_odd": "#FAFAFA",
-    "item_border": "#F0F0F3",
-    "disabled_bg": "#F8F8FA",
-    "disabled_fg": "#B3B3B8",
-    "disabled_input_fg": "#A0A0A6",
-    "primary_disabled_bg": "#A9CBF8",
-    "primary_disabled_fg": "#F4F8FF",
-    "danger_hover_bg": "#FFE5E3",
+    "item_border": "#EDF0F3",
+    "disabled_bg": "#F1F3F5",
+    "disabled_fg": "#6F7B89",
+    "disabled_input_fg": "#76828F",
+    "primary_disabled_bg": "#8FB8B3",
+    "primary_disabled_fg": "#F8FBFA",
+    "danger_hover_bg": "#FEE2E2",
     "checked_fg": "#FFFFFF",
-    "warning_text": "#7A4500",
-    "warning_bg": "#FFF4E5",
-    "warning_border": "#E0A13A",
+    "warning_text": "#92400E",
+    "warning_bg": "#FFFBEB",
+    "warning_border": "#D97706",
     "ok_pill_bg": "#DCFCE7",
     "ok_pill_fg": "#166534",
     "warn_pill_bg": "#FEF3C7",
@@ -61,35 +63,35 @@ PAL_LIGHT = {
 }
 
 PAL_DARK = {
-    "bg": "#1C1C1E",
-    "card": "#2C2C2E",
-    "sidebar": "#3A3A3C",
-    "accent": "#0A84FF",
-    "accent_hover": "#409CFF",
-    "green": "#30D158",
-    "red": "#FF453A",
-    "orange": "#FF9F0A",
-    "yellow": "#FFD60A",
-    "text": "#F2F2F7",
-    # Secondary/disabled text are deliberately bright enough to stay readable
-    # against bg/card/sidebar in dark mode (contrast >= ~5:1 for secondary).
-    "secondary": "#C2C2C7",
-    "tertiary": "#6E6E73",
-    "border": "#48484A",
-    "separator": "#38383A",
-    "error_text": "#FF7B72",
-    "row_odd": "#252527",
-    "item_border": "#333336",
-    "disabled_bg": "#2A2A2C",
-    "disabled_fg": "#B0B0B6",
-    "disabled_input_fg": "#B4B4BA",
-    "primary_disabled_bg": "#1E4C7A",
-    "primary_disabled_fg": "#C7D8EA",
-    "danger_hover_bg": "#4A1F1C",
-    "checked_fg": "#FFFFFF",
-    "warning_text": "#FFD60A",
-    "warning_bg": "#3A2E14",
-    "warning_border": "#A67C2E",
+    # Graphite + Teal dark palette (equal contrast tuning).
+    "bg": "#0E1114",
+    "card": "#15191D",
+    "sidebar": "#1C2227",
+    "accent": "#2DD4BF",
+    "accent_hover": "#5EEAD4",
+    "green": "#4ADE80",
+    "red": "#F87171",
+    "orange": "#FBBF24",
+    "yellow": "#FACC15",
+    "text": "#E8EDF0",
+    # Secondary/disabled text deliberately stay readable against bg/card/sidebar.
+    "secondary": "#B9C2CB",
+    "tertiary": "#76828E",
+    "border": "#29323A",
+    "separator": "#222A31",
+    "error_text": "#FCA5A5",
+    "row_odd": "#12161A",
+    "item_border": "#1E252C",
+    "disabled_bg": "#191F24",
+    "disabled_fg": "#99A5B0",
+    "disabled_input_fg": "#9FACB8",
+    "primary_disabled_bg": "#124544",
+    "primary_disabled_fg": "#A7F3D0",
+    "danger_hover_bg": "#3A1D1D",
+    "checked_fg": "#042F2B",
+    "warning_text": "#FCD34D",
+    "warning_bg": "#2D240D",
+    "warning_border": "#B45309",
     "ok_pill_bg": "#14532D",
     "ok_pill_fg": "#86EFAC",
     "warn_pill_bg": "#4A3A12",
@@ -333,20 +335,27 @@ def font_css(scale: float = 1.0) -> str:
     return f"font-size: {font_px(scale):.1f}px;"
 
 
-def ui_font(scale: float = 1.0, bold: bool = False) -> QFont:
+def _apply_weight(font: QFont, bold: bool = False, weight=None) -> QFont:
+    if weight is not None:
+        try:
+            font.setWeight(QFont.Weight(int(weight)))
+        except Exception:
+            font.setWeight(int(weight))
+    elif bold:
+        font.setBold(True)
+    return font
+
+
+def ui_font(scale: float = 1.0, bold: bool = False, weight=None) -> QFont:
     font = QFont(_THEME["ui_family"])
     font.setPointSizeF(max(5.0, _THEME["base_pt"] * float(scale)))
-    if bold:
-        font.setBold(True)
-    return font
+    return _apply_weight(font, bold=bold, weight=weight)
 
 
-def mono_font(scale: float = 1.0, bold: bool = False) -> QFont:
+def mono_font(scale: float = 1.0, bold: bool = False, weight=None) -> QFont:
     font = QFont(_THEME["mono_family"])
     font.setPointSizeF(max(5.0, _THEME["base_pt"] * float(scale)))
-    if bold:
-        font.setBold(True)
-    return font
+    return _apply_weight(font, bold=bold, weight=weight)
 
 
 def table_font(scale: float | None = None) -> QFont:
@@ -391,37 +400,42 @@ QMainWindow, QDialog {{ background: {p['bg']}; }}
 QWidget#root {{ background: {p['bg']}; }}
 QWidget#toolbar {{ background: {p['bg']}; }}
 QLabel {{ color: {p['text']}; background: transparent; }}
-QLabel#title {{ font-size: {px(1.55)}; font-weight: 700; }}
-QLabel#subtitle, QLabel#muted, QLabel#hint {{ color: {p['secondary']}; font-size: {px(0.92)}; }}
+QLabel#title {{ font-size: {px(1.42)}; font-weight: 600; }}
+QLabel#subtitle, QLabel#muted, QLabel#hint {{ color: {p['secondary']}; font-size: {px(0.90)}; }}
 QLabel#statPill {{
-    background: {p['sidebar']}; color: {p['text']}; padding: 3px 9px;
-    border-radius: 8px; font-size: {px(0.85)}; font-weight: 600;
+    background: {p['sidebar']}; color: {p['text']}; padding: 2px 8px;
+    border-radius: 6px; font-size: {px(0.82)}; font-weight: 500;
 }}
 QLabel#okPill, QLabel#warnPill, QLabel#badPill {{
-    padding: 3px 9px; border-radius: 8px; font-size: {px(0.85)}; font-weight: 600;
+    padding: 2px 8px; border-radius: 6px; font-size: {px(0.80)}; font-weight: 500;
 }}
 QLabel#okPill {{ background: {p['ok_pill_bg']}; color: {p['ok_pill_fg']}; }}
 QLabel#warnPill {{ background: {p['warn_pill_bg']}; color: {p['warn_pill_fg']}; }}
 QLabel#badPill {{ background: {p['bad_pill_bg']}; color: {p['bad_pill_fg']}; }}
-QLabel#warnText {{ color: {p['warning_text']}; font-weight: 600; }}
+QLabel#warnText {{ color: {p['warning_text']}; font-weight: 500; }}
+QLabel#stockWarning {{
+    background: {p['warning_bg']}; color: {p['warning_text']};
+    border: 1px solid {p['warning_border']}; border-radius: 6px;
+    padding: 5px 8px; font-size: {px(0.90)}; font-weight: 500;
+}}
 QFrame#amendWarn {{
     background: {p['warning_bg']}; border: 1px solid {p['warning_border']}; border-radius: 8px;
 }}
-QLabel#redFlag {{ color: {p['error_text']}; font-weight: 700; font-size: {px(0.92)}; }}
-QLabel#error {{ color: {p['red']}; font-size: {px(0.92)}; }}
-QLabel#okStatus {{ color: {p['green']}; font-size: {px(0.92)}; }}
-QLabel#dialogTitle {{ font-size: {px(1.25)}; font-weight: 700; }}
-QLabel#sectionTitle {{ font-size: {px(0.92)}; font-weight: 700; }}
-QLabel#summary {{ font-size: {px(0.92)}; font-weight: 700; }}
+QLabel#redFlag {{ color: {p['error_text']}; font-weight: 600; font-size: {px(0.90)}; }}
+QLabel#error {{ color: {p['red']}; font-size: {px(0.90)}; }}
+QLabel#okStatus {{ color: {p['green']}; font-size: {px(0.90)}; }}
+QLabel#dialogTitle {{ font-size: {px(1.18)}; font-weight: 600; }}
+QLabel#sectionTitle {{ font-size: {px(0.90)}; font-weight: 600; }}
+QLabel#summary {{ font-size: {px(0.92)}; font-weight: 500; }}
 QLabel#mono {{ font-family: {mono_stack}; font-size: {px(0.92)}; }}
-QLabel#bigPrompt {{ font-size: {px(1.10)}; font-weight: 700; }}
+QLabel#bigPrompt {{ font-size: {px(1.05)}; font-weight: 600; }}
 QLabel#prefillNote, QLabel#boxText {{
-    background: {p['bg']}; color: {p['text']}; padding: 5px 8px; border-radius: 6px; font-size: {px(0.85)};
+    background: {p['bg']}; color: {p['text']}; border: 1px solid {p['separator']}; padding: 5px 8px; border-radius: 6px; font-size: {px(0.85)};
 }}
 QLabel#kpiCaption {{ color: {p['secondary']}; font-size: {px(0.85)}; }}
-QLabel#kpiValue {{ font-size: {px(1.50)}; font-weight: 700; }}
+QLabel#kpiValue {{ font-size: {px(1.42)}; font-weight: 600; }}
 QFrame#card, QFrame#tableCard, QFrame#panel {{
-    background: {p['card']}; border: 1px solid {p['border']}; border-radius: 10px;
+    background: {p['card']}; border: 1px solid {p['border']}; border-radius: 8px;
 }}
 QFrame#hline {{ background: {p['separator']}; max-height: 1px; min-height: 1px; border: 0; }}
 QPushButton, QToolButton {{
@@ -439,11 +453,11 @@ QPushButton#danger {{ color: {p['red']}; }}
 QPushButton#danger:hover {{ background: {p['danger_hover_bg']}; border-color: {p['red']}; }}
 QPushButton#danger:disabled {{ color: {p['disabled_fg']}; }}
 QPushButton:disabled, QToolButton:disabled {{ color: {p['disabled_fg']}; background: {p['disabled_bg']}; border-color: {p['separator']}; }}
-QPushButton#filterChip {{ padding: 2px 10px; border-radius: 10px; }}
-QPushButton#filterChip:checked {{ background: {p['accent']}; color: {p['checked_fg']}; border-color: {p['accent']}; }}
+QPushButton#filterChip {{ padding: 3px 9px; border-radius: 6px; font-size: {px(0.82)}; }}
+QPushButton#filterChip:checked {{ background: {p['accent']}; color: {p['checked_fg']}; border-color: {p['accent']}; font-weight: 500; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit, QTableWidget, QTableView, QListWidget, QTreeWidget {{
     background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
-    border-radius: 6px; padding: 4px 7px; selection-background-color: {p['accent']};
+    border-radius: 6px; padding: 5px 8px; selection-background-color: {p['accent']};
     selection-color: {p['checked_fg']};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{
@@ -452,8 +466,11 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTe
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {p['disabled_input_fg']}; background: {p['disabled_bg']};
 }}
-QComboBox QAbstractItemView {{ background: {p['card']}; selection-background-color: {p['accent']}; selection-color: #fff; }}
-QPlainTextEdit#noteBox {{ padding: 7px; }}
+QComboBox QAbstractItemView {{ background: {p['card']}; selection-background-color: {p['accent']}; selection-color: {p['checked_fg']}; }}
+QComboBox {{ padding-right: 22px; }}
+QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right;
+    width: 22px; border: 0; background: transparent; }}
+QPlainTextEdit#noteBox {{ padding: 8px; }}
 QPlainTextEdit#logBox {{
     font-family: {mono_stack}; font-size: {px(0.92)}; padding: 7px;
 }}
@@ -461,10 +478,10 @@ QTextEdit#reportBox, QPlainTextEdit#reportBox {{
     font-family: {mono_stack}; font-size: {px(0.92)}; padding: 9px;
 }}
 QTableView {{ border: 0; outline: 0; gridline-color: {p['separator']}; }}
-QTableView::item {{ padding: 3px 5px; border-bottom: 1px solid {p['item_border']}; }}
+QTableView::item {{ padding: 4px 6px; border-bottom: 1px solid {p['item_border']}; }}
 QHeaderView::section {{
-    background: {p['sidebar']}; color: {p['text']}; font-weight: 600; font-size: {px(0.92)};
-    border: 0; border-bottom: 1px solid {p['border']}; padding: 5px 7px;
+    background: {p['sidebar']}; color: {p['text']}; font-weight: 500; font-size: {px(0.86)};
+    border: 0; border-bottom: 1px solid {p['border']}; padding: 6px 7px;
 }}
 QTableCornerButton::section {{ background: {p['sidebar']}; border: 0; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
@@ -472,29 +489,29 @@ QScrollBar::handle:vertical {{ background: {p['tertiary']}; border-radius: 4px; 
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {p['tertiary']}; border-radius: 4px; min-width: 26px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
-QMenu {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 4px; }}
-QMenu::item {{ padding: 5px 20px 5px 10px; border-radius: 5px; }}
+QMenu {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 6px; padding: 4px; }}
+QMenu::item {{ padding: 5px 20px 5px 10px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {p['accent']}; color: {p['checked_fg']}; }}
 QMenu::item:disabled {{ color: {p['disabled_fg']}; }}
 QMenu::separator {{ height: 1px; background: {p['separator']}; margin: 4px 8px; }}
-QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 10px; background: {p['card']}; top: -1px; }}
+QTabWidget::pane {{ border: 1px solid {p['border']}; border-radius: 8px; background: {p['card']}; top: -1px; }}
 QTabBar::tab {{
     background: transparent; color: {p['secondary']}; padding: 6px 12px; border: 0;
-    border-bottom: 2px solid transparent; font-weight: 600;
+    border-bottom: 2px solid transparent; font-weight: 500;
 }}
 QTabBar::tab:selected {{ color: {p['accent']}; border-bottom: 2px solid {p['accent']}; }}
 QTabBar::tab:hover {{ color: {p['text']}; }}
 QCheckBox, QRadioButton {{ color: {p['text']}; }}
 QGroupBox {{
     border: 1px solid {p['border']}; border-radius: 8px; margin-top: 12px;
-    padding: 10px 8px 8px 8px; background: {p['card']}; font-weight: 600;
+    padding: 10px 8px 8px 8px; background: {p['card']}; font-weight: 500;
 }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {p['text']}; }}
 QMessageBox {{ background: {p['bg']}; }}
 QMessageBox QLabel {{ color: {p['text']}; }}
 QToolTip {{
     background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
-    padding: 4px 6px;
+    border-radius: 6px; padding: 4px 6px;
 }}
 QStatusBar {{ background: {p['bg']}; color: {p['secondary']}; }}
 QStatusBar::item {{ border: 0; }}
@@ -523,7 +540,7 @@ def _palette_from(src: dict) -> QPalette:
     pal.setColor(QPalette.ColorRole.Button, QColor(src["card"]))
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(src["text"]))
     pal.setColor(QPalette.ColorRole.Highlight, QColor(src["accent"]))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(src["checked_fg"]))
     pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(src["secondary"]))
     pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(src["card"]))
     pal.setColor(QPalette.ColorRole.ToolTipText, QColor(src["text"]))
@@ -636,6 +653,12 @@ def apply_theme(app: QApplication, mode: str | None = None,
             "light" if str(mode).lower() == "light" else concrete)
     _THEME["mode"] = concrete
     _THEME["mode_setting"] = setting_value or (mode or "system")
+    try:
+        from PySide6.QtCore import Qt as _Qt
+        app.styleHints().setColorScheme(
+            _Qt.ColorScheme.Dark if concrete == "dark" else _Qt.ColorScheme.Light)
+    except Exception:
+        pass
     _apply_palette(concrete)
     global QSS
     QSS = build_qss(spec["base_pt"], spec["mono_family"], pal=PAL)

@@ -164,7 +164,7 @@ class SpoilageDashboard(QWidget):
                          int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          "Red flags (3–4 days)")
         painter.setPen(QColor(PAL["red"] if self.red_flag_count else PAL["green"]))
-        value_font = theme.ui_font(1.35, bold=True)
+        value_font = theme.ui_font(1.35, weight=600)
         painter.setFont(value_font)
         painter.drawText(QRect(rect.left() + 10, rect.top() + 24, rect.width() - 20, 30),
                          int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
@@ -189,7 +189,7 @@ class SpoilageDashboard(QWidget):
                          int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          "Waste trend (7 days)")
         painter.setPen(QColor(PAL["text"]))
-        painter.setFont(theme.ui_font(1.35, bold=True))
+        painter.setFont(theme.ui_font(1.35, weight=600))
         painter.drawText(QRect(rect.left() + 10, rect.top() + 24, rect.width() - 20, 30),
                          int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          f"{self.waste_recent} units")

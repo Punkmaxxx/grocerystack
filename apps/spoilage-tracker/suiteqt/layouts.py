@@ -11,10 +11,11 @@ from PySide6.QtWidgets import QLayout, QSizePolicy
 
 
 class FlowLayout(QLayout):
-    def __init__(self, parent=None, spacing: int = 6):
+    def __init__(self, parent=None, spacing: int = 6, align: str = "left"):
         super().__init__(parent)
         self._items = []
         self._spacing = int(spacing)
+        self._align = align if align in ("left", "right", "center") else "left"
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(self._spacing)
 
@@ -63,25 +64,46 @@ class FlowLayout(QLayout):
 
     def _do_layout(self, rect: QRect, test_only: bool) -> int:
         margins = self.contentsMargins()
+        left = rect.x() + margins.left()
+        top = rect.y() + margins.top()
         right = rect.right() - margins.right()
-        x = rect.x() + margins.left()
-        y = rect.y() + margins.top()
-        line_height = 0
-        for item in self._items:
-            if item.isEmpty():
-                continue
+        avail = max(0, right - left + 1)
+        items = [item for item in self._items if not item.isEmpty()]
+        rows: list[list[tuple[object, QSize]]] = []
+        row: list[tuple[object, QSize]] = []
+        row_width = 0
+        for item in items:
             hint = item.sizeHint()
-            next_x = x + hint.width() + self._spacing
-            if next_x - self._spacing > right and line_height > 0:
-                x = rect.x() + margins.left()
-                y += line_height + self._spacing
-                next_x = x + hint.width() + self._spacing
-                line_height = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x = next_x
-            line_height = max(line_height, hint.height())
-        return y + line_height - rect.y() + margins.bottom()
+            width = hint.width()
+            add = width if not row else width + self._spacing
+            if row and row_width + add > avail:
+                rows.append(row)
+                row = [(item, hint)]
+                row_width = width
+            else:
+                row.append((item, hint))
+                row_width += add
+        if row:
+            rows.append(row)
+        y = top
+        for r in rows:
+            row_width = sum(h.width() for _i, h in r) + self._spacing * max(0, len(r) - 1)
+            if self._align == "right":
+                x = left + max(0, avail - row_width)
+            elif self._align == "center":
+                x = left + max(0, (avail - row_width) // 2)
+            else:
+                x = left
+            line_height = 0
+            for item, hint in r:
+                if not test_only:
+                    item.setGeometry(QRect(QPoint(x, y), hint))
+                x += hint.width() + self._spacing
+                line_height = max(line_height, hint.height())
+            y += line_height + self._spacing
+        if not rows:
+            return margins.top() + margins.bottom()
+        return y - top - self._spacing + margins.top() + margins.bottom()
 
 
 __all__ = ["FlowLayout"]

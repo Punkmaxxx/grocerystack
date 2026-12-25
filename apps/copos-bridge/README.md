@@ -27,8 +27,9 @@ Two directions, one app:
   snapshot is always saved before the first write (local BackupLedger / cloud
   `copos_amend_backups` tables with restore).
 
-Built with the same stdlib-only, local-first, macOS-ish desktop style as its
-sibling apps: PySide6 (Qt 6) GUI by default (`bridge_app.py` launcher,
+Built with the same stdlib-only, local-first desktop style as its sibling
+apps — modern-minimal Graphite + Teal Qt theme: PySide6 (Qt 6) GUI by default
+(`bridge_app.py` launcher,
 `copos_bridge_qt/` package; legacy Tk UI via `--legacy-tk` / `GROCERY_UI=tk`)
 and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 (`translator.py`).

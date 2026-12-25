@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QGridLayout,
     QHBoxLayout,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from suiteqt.theme import PAL
 from suiteqt.widgets import box_label, button, hline, label
 
 
@@ -69,10 +71,16 @@ class BaseDialog(QDialog):
         super().accept()
 
 
-def button_row(*buttons, stretch: bool = True) -> QHBoxLayout:
-    row = QHBoxLayout()
-    if stretch:
-        row.addStretch(1)
+def button_row(*buttons, stretch: bool = True) -> QLayout:
+    """Wrapping dialog action row (right-aligned when ``stretch=True``).
+
+    Uses the shared FlowLayout so crowded action rows wrap onto a second line
+    instead of squeezing/clipping button labels on narrower dialogs or larger
+    system font scales.
+    """
+    from suiteqt.layouts import FlowLayout
+
+    row = FlowLayout(spacing=6, align="right" if stretch else "left")
     for b in buttons:
         row.addWidget(b)
     return row
@@ -163,7 +171,7 @@ class TextReportDialog(BaseDialog):
     def _copy(self) -> None:
         QApplication.clipboard().setText(self.text)
         self.copy_status.setText("Copied ✓")
-        self.copy_status.setStyleSheet("color: #34C759;")
+        self.copy_status.setStyleSheet(f"color: {PAL['green']};")
 
 
 class DiagnosticsDialog(BaseDialog):
