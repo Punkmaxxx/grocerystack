@@ -110,6 +110,62 @@ def display_upc(raw) -> str:
     return s
 
 
+_ZERO_PADDED_PLU_RE = re.compile(r"^0{5,}\d+$")
+
+
+def is_zero_padded_plu(raw) -> bool:
+    """True for PLU-style UPCs padded with at least five leading zeros."""
+    s = clean_text(raw).replace("'", "")
+    base, _ = split_pack_suffix(s)
+    return bool(_ZERO_PADDED_PLU_RE.fullmatch(base))
+
+
+def plu_crosscheck_candidates(raw) -> list[str]:
+    """Possible PLU translations for a zero-padded UPC (5+ leading zeros).
+
+    Handles codes like ``000000050128`` where CoPOS stores the PLU ``50128``
+    (or a shorter last-3/4/5/6-digit form such as ``128``/``0128``).  Returns
+    candidates ordered from most specific (full stripped / last 6 digits) to
+    least specific (last 3 digits), including bare and local ``.PLU`` forms.
+    Only active for numeric codes with at least five leading zeros so normal
+    GTINs are untouched; callers use these as a fallback after normal matches.
+    """
+    s = clean_text(raw).replace("'", "")
+    base, _ = split_pack_suffix(s)
+    if not _ZERO_PADDED_PLU_RE.fullmatch(base):
+        return []
+    out: list[str] = []
+
+    def add(value):
+        value = clean_text(value)
+        if value and value not in out:
+            out.append(value)
+
+    for n in (6, 5, 4, 3):
+        if len(base) < n:
+            continue
+        suffix = base[-n:]
+        digits = suffix.lstrip("0") or "0"
+        for candidate in (digits, suffix, "." + digits, "." + suffix):
+            add(candidate)
+    stripped = base.lstrip("0")
+    if stripped and 1 <= len(stripped) <= 7:
+        add(stripped)
+        add("." + stripped)
+    return out
+
+
+def plu_crosscheck_plu_keys(raw) -> list[str]:
+    """Canonical ``PLU:<n>`` keys derived from zero-padded UPC last-3–6 digits."""
+    keys: list[str] = []
+    for candidate in plu_crosscheck_candidates(raw):
+        if re.fullmatch(r"\.?\d{1,7}", candidate):
+            key = canonical_code(candidate)
+            if key.startswith("PLU:") and key not in keys:
+                keys.append(key)
+    return keys
+
+
 # ---------------------------------------------------------------------------
 # Text / numbers / dates / flags
 # ---------------------------------------------------------------------------

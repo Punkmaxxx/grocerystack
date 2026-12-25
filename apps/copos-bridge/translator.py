@@ -1003,6 +1003,7 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
 
     local_by_key: dict[str, list[dict]] = {}
     local_by_alt_form: dict[str, list[dict]] = {}
+    local_by_plu_suffix: dict[str, list[dict]] = {}
     allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
     local_rows = catalog["rows"]
     if allowed_slugs is not None:
@@ -1015,6 +1016,17 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
         local_by_key.setdefault(key, []).append(r)
         # alternate lookup for CoPOS alt code matching later
         local_by_alt_form.setdefault(r["upc"].upper(), []).append(r)
+        # Cross-check PLU-style local UPCs padded with 5+ leading zeros: a
+        # CoPOS item code/alt such as 50128 (PLU:50128) may correspond to a
+        # local UPC 000000050128.  Only incomplete local rows participate, so
+        # an already-identified product is not overwritten by a short suffix.
+        upc_text = nz.clean_text(r.get("upc"))
+        if nz.is_zero_padded_plu(upc_text):
+            title_text = nz.clean_text(r.get("title") or r.get("description") or "")
+            status_text = nz.clean_text(r.get("lookup_status") or "").lower()
+            if not title_text or status_text == "not_found":
+                for suffix_key in nz.plu_crosscheck_plu_keys(upc_text):
+                    local_by_plu_suffix.setdefault(suffix_key, []).append(r)
 
     # index alt canonical keys too
     alt_index: dict[str, list[dict]] = {}
@@ -1057,6 +1069,25 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
             # try exact code string for non-GTIN codes (PLUs etc.)
             matches = local_by_alt_form.get(best["item_code"].strip().upper(), [])
             match_method = "code"
+        if not matches:
+            # PLU suffix cross-check fallback for zero-padded local UPCs:
+            # CoPOS code 50128 (canonical PLU:50128) can match a local
+            # 000000050128 by last-3..6 digits; only incomplete local rows
+            # participate and ambiguous suffix collisions are skipped.
+            plu_keys: list[str] = []
+            if str(key).startswith("PLU:"):
+                plu_keys.append(str(key))
+            alt_key = str(best.get("alt_canonical_key") or "")
+            if alt_key.startswith("PLU:") and alt_key not in plu_keys:
+                plu_keys.append(alt_key)
+            cross_matches: list[dict] = []
+            for plu_key in plu_keys:
+                for candidate_row in local_by_plu_suffix.get(plu_key, []):
+                    if candidate_row not in cross_matches:
+                        cross_matches.append(candidate_row)
+            if cross_matches and len({m.get("upc") for m in cross_matches}) <= 1:
+                matches = cross_matches
+                match_method = "plu_suffix"
         if matches:
             matches = sorted(matches, key=lambda r: (
                 r.get("qty", 0) > 0, bool(r.get("title")), r["source_db"] == mapping.data.get("target_label")))
@@ -1921,7 +1952,7 @@ def apply_counts(comparison: dict, barcode_dir: str,
 # ---------------------------------------------------------------------------
 # Read-only per-UPC lookup (desktop offline fallback for inventory populate)
 # ---------------------------------------------------------------------------
-def _lookup_code_candidates(raw_code) -> list[str]:
+def _lookup_standard_candidates(raw_code) -> list[str]:
     raw = nz.clean_text(raw_code).replace("'", "")
     if not raw:
         return []
@@ -1945,6 +1976,14 @@ def _lookup_code_candidates(raw_code) -> list[str]:
     return candidates
 
 
+def _lookup_code_candidates(raw_code) -> list[str]:
+    candidates = _lookup_standard_candidates(raw_code)
+    for c in nz.plu_crosscheck_candidates(raw_code):
+        if c not in candidates:
+            candidates.append(c)
+    return candidates
+
+
 def lookup_copos_items(copos_db_path: str, raw_upcs) -> dict:
     """Read-only CoPOS item lookup against a local copos-sim SQLite database.
 
@@ -1964,6 +2003,12 @@ def lookup_copos_items(copos_db_path: str, raw_upcs) -> dict:
     if not wanted:
         return {}
     cand_by_raw = {raw: _lookup_code_candidates(raw) for raw in wanted}
+    cross_by_raw = {}
+    for raw in wanted:
+        standard = set(_lookup_standard_candidates(raw))
+        cross_by_raw[raw] = {
+            c for c in nz.plu_crosscheck_candidates(raw) if c not in standard
+        }
     all_candidates = sorted({c for values in cand_by_raw.values() for c in values})
     uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
@@ -2041,11 +2086,16 @@ def lookup_copos_items(copos_db_path: str, raw_upcs) -> dict:
                 matched_codes.add(nz.clean_text(rows_by_alt[c][code_col]))
         row = None
         method = ""
+        cross = cross_by_raw.get(raw) or set()
         for c in candidates:
             if c in rows_by_code:
-                row = rows_by_code[c]; method = "code"; break
+                row = rows_by_code[c]
+                method = "plu_suffix" if c in cross else "code"
+                break
             if c in rows_by_alt:
-                row = rows_by_alt[c]; method = "alt_code"; break
+                row = rows_by_alt[c]
+                method = "plu_suffix" if c in cross else "alt_code"
+                break
         if row is None and raw in fallback:
             row = fallback[raw]; method = "fallback"
             matched_codes.add(nz.clean_text(row[code_col]))

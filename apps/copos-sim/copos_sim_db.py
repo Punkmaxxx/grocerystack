@@ -147,6 +147,43 @@ def canonical_code(raw) -> str:
     return "RAW:" + base.upper()
 
 
+_ZERO_PADDED_PLU_RE = re.compile(r"^0{5,}\d+$")
+
+
+def is_zero_padded_plu(raw) -> bool:
+    """True for PLU-style UPCs padded with at least five leading zeros."""
+    s = "" if raw is None else str(raw).strip().replace("'", "")
+    base, _ = split_pack_suffix(s)
+    return bool(_ZERO_PADDED_PLU_RE.fullmatch(base))
+
+
+def plu_crosscheck_candidates(raw) -> list[str]:
+    """Last-3–6-digit PLU candidates for a 5+ leading-zero padded UPC."""
+    s = "" if raw is None else str(raw).strip().replace("'", "")
+    base, _ = split_pack_suffix(s)
+    if not _ZERO_PADDED_PLU_RE.fullmatch(base):
+        return []
+    out: list[str] = []
+
+    def add(value: str) -> None:
+        value = (value or "").strip()
+        if value and value not in out:
+            out.append(value)
+
+    for n in (6, 5, 4, 3):
+        if len(base) < n:
+            continue
+        suffix = base[-n:]
+        digits = suffix.lstrip("0") or "0"
+        for candidate in (digits, suffix, "." + digits, "." + suffix):
+            add(candidate)
+    stripped = base.lstrip("0")
+    if stripped and 1 <= len(stripped) <= 7:
+        add(stripped)
+        add("." + stripped)
+    return out
+
+
 def gtin_check_digit(body: str) -> str:
     total = 0
     for i, ch in enumerate(reversed(body)):
@@ -393,6 +430,16 @@ class CoPOSSim:
                     if row is not None and (include_inactive or row["active"] != "N"):
                         return row
             return None
+        if is_zero_padded_plu(code):
+            for cand in plu_crosscheck_candidates(code):
+                row = self.get_item(cand)
+                if row is not None and (include_inactive or row["active"] != "N"):
+                    return row
+                row = self.conn.execute(
+                    "SELECT * FROM items WHERE alt_code=?", (cand,)
+                ).fetchone()
+                if row is not None and (include_inactive or row["active"] != "N"):
+                    return row
         for row in self.conn.execute(
             "SELECT * FROM items WHERE code LIKE ? OR alt_code LIKE ?",
             (f"%{code[-7:]}", f"%{code[-7:]}"),

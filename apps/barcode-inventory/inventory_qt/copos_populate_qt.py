@@ -850,6 +850,8 @@ class CoposPopulateDialog(QDialog):
             note_bits.append("Not in target database — add it with a scan first.")
         if item.get("match_method") == "alt_code":
             note_bits.append("Matched via CoPOS alternate code.")
+        if item.get("match_method") == "plu_suffix":
+            note_bits.append("Matched via PLU suffix cross-check (last 3–6 digits).")
         if item.get("match_count", 0) > 1:
             note_bits.append("Multiple CoPOS rows matched; showing first.")
         if warnings:

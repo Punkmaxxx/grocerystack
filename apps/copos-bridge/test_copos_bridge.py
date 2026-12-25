@@ -187,6 +187,21 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(nz.split_pack_suffix("0005844977198-2"), ("0005844977198", "2"))
         self.assertEqual(nz.split_pack_suffix("012000161001"), ("012000161001", ""))
 
+    def test_zero_padded_plu_crosscheck_candidates(self):
+        self.assertTrue(nz.is_zero_padded_plu("000000050128"))
+        self.assertTrue(nz.is_zero_padded_plu("0000050128"))
+        self.assertFalse(nz.is_zero_padded_plu("000050128"))
+        self.assertFalse(nz.is_zero_padded_plu("012000161001"))
+        cands = nz.plu_crosscheck_candidates("000000050128")
+        self.assertEqual(cands[0], "50128")
+        self.assertIn("050128", cands)
+        self.assertIn(".50128", cands)
+        self.assertIn("128", cands)
+        self.assertIn(".128", cands)
+        self.assertEqual(nz.plu_crosscheck_plu_keys("000000050128"), ["PLU:50128", "PLU:128"])
+        self.assertEqual(nz.plu_crosscheck_candidates("000000050111")[0], "50111")
+        self.assertEqual(nz.plu_crosscheck_candidates("012000161001"), [])
+
     def test_gtin_validation(self):
         good = nz.make_gtin("012000161")
         self.assertTrue(nz.gtin_valid(good))
@@ -1056,6 +1071,43 @@ class ImportPlanTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_plu_suffix_crosscheck_matches_incomplete_padded_local_rows_only(self):
+        def local(upc, title="", status="not_found"):
+            return {
+                "upc": upc, "canonical_key": nz.canonical_code(upc),
+                "title": title, "description": "", "lookup_status": status,
+                "source_db": "Baking", "source_slug": "baking", "source_file": "",
+                "qty": 1, "price": None, "cost": None, "brand": "", "vendor": "",
+                "category": "", "size": "",
+            }
+        catalog = {
+            "rows": [
+                local("000000050128"),
+                local("000000050111"),
+                local("000000040426", "Fresh Red Plum", "found"),
+            ],
+            "databases": [{"slug": "baking", "label": "Baking", "file": ""}],
+            "categories": [],
+        }
+        rows = tr._normalize_copos_item_rows([
+            {"code": "50128", "description": "POTATO SALAD", "unit_srp": "5.49", "qty_on_hand": "3"},
+            {"code": "111", "description": "TURKEY & BRIE SANDWICH", "unit_srp": "6.99"},
+            {"code": "426", "description": "MIND,BODY,AND SOUL", "unit_srp": "6.99"},
+        ])
+        plan = tr.build_import_plan(rows, catalog, self.mapping)
+        entries = {e["item_code"]: e for e in plan["entries"]}
+        potato = entries["50128"]
+        self.assertEqual(potato["status"], "matched")
+        self.assertEqual(potato["match_method"], "plu_suffix")
+        self.assertEqual(potato["local"]["upc"], "000000050128")
+        turkey = entries["111"]
+        self.assertEqual(turkey["status"], "matched")
+        self.assertEqual(turkey["match_method"], "plu_suffix")
+        self.assertEqual(turkey["local"]["upc"], "000000050111")
+        found = entries["426"]
+        self.assertEqual(found["status"], "new",
+                         "already-identified row must not match a short PLU suffix")
+
     def test_apply_without_new_and_plan_skips_clean(self):
         store = BridgeStore(self.store_path)
         try:
@@ -1601,7 +1653,13 @@ class TestCoposLookupReadOnly(unittest.TestCase):
                 VALUES ('012000161001', 'Cheerios Original', 'CHEESE', 'General Mills', 'VEND1',
                         5.99, 3.25, '12 OZ', 9, '', 'Y'),
                        ('012000161777', 'Alt CoPOS Item', 'CHEESE', 'AltBrand', 'AltVendor',
-                        3.49, 1.75, '8 OZ', 4, '012000161888', 'Y');
+                        3.49, 1.75, '8 OZ', 4, '012000161888', 'Y'),
+                       ('50128', 'POTATO SALAD', 'CHEESE', 'Kitchen', 'VEND1',
+                        5.49, 2.50, '8 OZ', 3, '', 'Y'),
+                       ('50111', 'TURKEY & BRIE SANDWICH', 'CHEESE', 'Deli', 'VEND2',
+                        6.99, 3.50, '1 EA', 2, '', 'Y'),
+                       ('192', 'LAST THREE PLU', 'CHEESE', 'Brand Y', 'VEND1',
+                        1.99, 0.90, '1 EA', 1, '', 'Y');
             """)
             conn.commit(); conn.close()
             before = Path(path).read_bytes()
@@ -1620,6 +1678,17 @@ class TestCoposLookupReadOnly(unittest.TestCase):
             self.assertEqual(alt["match_method"], "alt_code")
             self.assertEqual(alt["item"]["item_code"], "012000161777")
             self.assertEqual(alt["match_count"], 1)
+            # Zero-padded PLU UPCs cross-check CoPOS codes via last 3-6 digits.
+            padded = tr.lookup_copos_items(path, [
+                "000000050128", "000000050111", "000000000192",
+            ])
+            self.assertEqual(padded["000000050128"]["match_method"], "plu_suffix")
+            self.assertEqual(padded["000000050128"]["item"]["item_code"], "50128")
+            self.assertEqual(padded["000000050128"]["item"]["description"], "POTATO SALAD")
+            self.assertEqual(padded["000000050111"]["match_method"], "plu_suffix")
+            self.assertEqual(padded["000000050111"]["item"]["item_code"], "50111")
+            self.assertEqual(padded["000000000192"]["match_method"], "plu_suffix")
+            self.assertEqual(padded["000000000192"]["item"]["item_code"], "192")
             self.assertEqual(Path(path).read_bytes(), before, "lookup must be read-only")
             with self.assertRaises(FileNotFoundError):
                 tr.lookup_copos_items(os.path.join(tmp, "missing.db"), ["012000161001"])
@@ -2382,6 +2451,33 @@ class TestCoposAmend(unittest.TestCase):
     def _row(self, code):
         conn = sqlite3.connect(self.db); conn.row_factory = sqlite3.Row
         out = dict(conn.execute("select * from items where code=?", (code,)).fetchone()); conn.close(); return out
+
+    def test_plu_suffix_crosscheck_amends_padded_source_into_plu_target(self):
+        self.assertIn("50128", amend._code_candidates("000000050128"))
+        self.assertIn("128", amend._code_candidates("000000050128"))
+        self.assertNotIn("50128", amend._code_candidates("012000161001"))
+        db2 = os.path.join(self.tmp, "copos-plu.db")
+        make_copos_items_db(db2, [
+            {"code": "50128", "description": "POTATO SALAD", "unit_srp": 4.99,
+             "unit_cost": 2.50, "active": "Y", "item_int": 201, "rev": 1},
+        ])
+        path = self._write("IPTMP002.TXT", fmt.PRICING_COLUMNS, [{
+            "code": "000000050128", "description": "POTATO SALAD",
+            "unit_cost": "2.75", "unit_srp": "5.49", "qty_case": "",
+            "case_cost": "", "case_retail": "",
+        }])
+        parsed = amend.parse_amend_file(path)
+        plan = amend.build_amend_plan(parsed, amend.load_copos_target_items(db2),
+                                      groups=["pricing"])
+        self.assertEqual(plan["counts"]["update"], 1)
+        self.assertEqual(plan["entries"][0]["target_code"], "50128")
+        res = amend.apply_copos_amend(plan, db2)
+        self.assertEqual(res["updated"], 1)
+        conn = sqlite3.connect(db2); conn.row_factory = sqlite3.Row
+        row = dict(conn.execute("SELECT unit_srp, unit_cost FROM items WHERE code='50128'").fetchone())
+        conn.close()
+        self.assertAlmostEqual(row["unit_srp"], 5.49)
+        self.assertAlmostEqual(row["unit_cost"], 2.75)
 
     def test_pricing_apply_backup_restore(self):
         path = self._write("IPTMP001.TXT", fmt.PRICING_COLUMNS, [{

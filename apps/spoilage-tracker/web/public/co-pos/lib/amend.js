@@ -1,6 +1,7 @@
 // Shared CoPOS DB amendment parsing/planning for web bridge (browser + Worker).
 import {
   cleanText, cleanDescription, parseNumber, parseDateIso, excelDateToIso, yn, canonicalCode,
+  pluCrossCheckCandidates,
 } from "./format.js";
 
 export const AMEND_GROUPS = {
@@ -187,6 +188,7 @@ function codeCandidates(raw) {
     if (code.length === 13 && code.startsWith("0")) add(code.slice(1));
     if (stripped && stripped.length >= 1 && stripped.length <= 7) add("." + stripped);
   }
+  for (const extra of pluCrossCheckCandidates(code)) add(extra);
   return out;
 }
 export { codeCandidates as amendCodeCandidates };

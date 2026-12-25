@@ -5,6 +5,7 @@ import {
   parseDateIso, formatDateUs, flagYes, categoryCodeFor, categoryDescription,
   guessRandomWeight, canonicalCode, displayUpc, ITEM_COLUMNS, CATEGORY_COLUMNS,
   PRICING_COLUMNS, writeTableText, ITEM_PREAMBLE, CATEGORY_PREAMBLE,
+  pluCrossCheckCandidates,
 } from "../public/co-pos/lib/format.js";
 import { loadAppCatalogItems, findAppItem } from "./copos_app_source.js";
 import { logActivity, actorLabel } from "./users.js";
@@ -96,7 +97,7 @@ function validMonth(raw) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(raw || ""));
 }
 
-export function codeCandidates(rawCode) {
+export function standardCodeCandidates(rawCode) {
   const raw = cleanText(rawCode).replace(/^'/, "");
   if (!raw) return [];
   const candidates = new Set([raw]);
@@ -110,6 +111,14 @@ export function codeCandidates(rawCode) {
     if (stripped && stripped.length >= 1 && stripped.length <= 7) candidates.add("." + stripped);
   }
   return [...candidates];
+}
+
+export function codeCandidates(rawCode) {
+  const out = standardCodeCandidates(rawCode);
+  for (const c of pluCrossCheckCandidates(rawCode)) {
+    if (!out.includes(c)) out.push(c);
+  }
+  return out;
 }
 
 async function findCoposRow(env, rawCode) {

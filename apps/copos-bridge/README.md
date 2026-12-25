@@ -92,7 +92,7 @@ Suite desktop apps.
   `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   copos_bridge_qt/tests` (**40/40**) and `… -s suiteqt/tests` (**54/54**).
-  Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays
+  Needs PySide6. `test_copos_bridge.py` (**58/58**) + integration (**1**) stays
   green with `xvfb-run -a python3 -m unittest test_copos_bridge
   test_integration_copos_sim -q`.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
@@ -103,7 +103,7 @@ Suite desktop apps.
 ## Current status (2026-12-22)
 
 - Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, the clean adapter contract/fixtures, and the new **Amend CoPOS DB** tab (permanent previewed CoPOS database updates with automatic local/cloud backups and cloud restore).
-- Current web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v53`; tests: `test_copos_bridge.py` **55/55** (+ integration 1 = 56 total, clean under `-W error::ResourceWarning`), web `spoilage-tracker/web` **112/112**, `copos-sim` **42/42**, inventory desktop **171/171**, spoilage desktop **57/57**.
+- Current web deployment: Worker `REDACTED-DEPLOYMENT-ID`, shell cache `spoilage-tracker-shell-v55`; tests: `test_copos_bridge.py` **58/58** (+ integration 1 = 59 total, clean under `-W error::ResourceWarning`), web `spoilage-tracker/web` **122/122**, `copos-sim` **43/43**.
 - **New-item safety:** web `Do not create new items` is checked by default; when unchecked, Apply import confirms **"Are you sure you want to write X new items?"** (X = new CoPOS codes × target databases; Cancel applies nothing). Desktop **Create new items** defaults off and asks a yes/no confirmation with the new-item count when enabled.
 - **Web multi-write:** **Write selected databases** writes matched updates to every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); single-target mode writes only the chosen DB. **Deselect all databases** clears the scope.
 - **Desktop import source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist; the Import tab has a **Database / source** bar with Folder… / DB file… / Barcode DBs / Reload; Xvfb smoke showed 18 scopes and all target choices.
@@ -158,7 +158,8 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
 - **GUI and CLI** — shared `translator.py` core with a PySide6 desktop app (legacy Tk escape hatch via `--legacy-tk` / `GROCERY_UI=tk`) and scriptable command line.
 - **Companion simulator tested loop** — cross-repo round-trip tests with clean-room `copos-sim`.
-- **Read-only per-UPC lookup (`translator.lookup_copos_items`)** — optional offline fallback for barcode-inventory **Populate from CoPOS…**: opens `../copos-sim/copos-sim.db` (`items`/`categories`) with SQLite `mode=ro`, matches item code and `alt_code` via UPC candidates (raw/12/13/14/8-digit/leading-zero/PLU), returns normalized CoPOS fields + category description and matched count; never writes to CoPOS or inventory. Web uses the equivalent cloud `GET/POST /api/copos/bridge/lookup` against `copos-tracker-db`.
+- **PLU suffix cross-check for zero-padded UPCs** — when a local UPC has 5+ leading zeros (for example `000000050128` or `000000050111`), targeted CoPOS lookup, bulk import planning, amend matching and simulator lookup also check the **last 3–6 digits** as possible CoPOS PLU codes (`50128`, `050128`, `0128`, `128`, plus `.PLU` forms). Standard GTIN/PLU matches win first; targeted lookup returns `match_method: "plu_suffix"` and the desktop/web Populate dialog shows **Matched via PLU suffix cross-check**; bulk import only applies this fallback to incomplete/not-found local rows and skips ambiguous suffix collisions. Examples verified: `000000050128 → 50128 POTATO SALAD`, `000000050111 → 50111 TURKEY & BRIE SANDWICH`.
+- **Read-only per-UPC lookup (`translator.lookup_copos_items`)** — optional offline fallback for barcode-inventory **Populate from CoPOS…**: opens `../copos-sim/copos-sim.db` (`items`/`categories`) with SQLite `mode=ro`, matches item code and `alt_code` via UPC candidates (raw/12/13/14/8-digit/leading-zero/PLU + zero-padded PLU suffix cross-check), returns normalized CoPOS fields + category description and matched count; never writes to CoPOS or inventory. Web uses the equivalent cloud `GET/POST /api/copos/bridge/lookup` against `copos-tracker-db`.
 
 ## Detailed features
 

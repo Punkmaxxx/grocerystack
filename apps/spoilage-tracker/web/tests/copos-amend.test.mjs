@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ITEM_KEYS, PRICING_COLUMNS, MOVEMENT_COLUMNS, writeTableText } from "../public/co-pos/lib/format.js";
 import {
-  AMEND_GROUPS, amendSourceRows, sanitizeAmendRows, buildAmendEntries, selectedAmendFields,
+  AMEND_GROUPS, amendCodeCandidates, amendSourceRows, sanitizeAmendRows, buildAmendEntries, selectedAmendFields,
 } from "../public/co-pos/lib/amend.js";
 import {
   handleBridgeAmendPreview, handleBridgeAmendBackup, handleBridgeAmendApply,
@@ -76,6 +76,21 @@ function req(body) {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
 }
+
+test("amend candidate cross-check translates zero-padded PLU UPCs", () => {
+  const candidates = amendCodeCandidates("000000050128");
+  assert.ok(candidates.includes("000000050128"));
+  assert.ok(candidates.includes("50128"));
+  assert.ok(candidates.includes("128"));
+  assert.ok(candidates.includes(".50128"));
+  const plain = amendCodeCandidates("012000161001");
+  assert.equal(plain.includes("50128"), false, "normal GTINs do not get suffix fallbacks");
+  const target = [{ code: "50128", description: "POTATO SALAD", unit_srp: 4.99 }];
+  const plan = buildAmendEntries("items", [{ code: "000000050128", fields: { unit_srp: 5.49 } }], target, { groups: ["pricing"] });
+  assert.equal(plan.counts.update, 1);
+  assert.equal(plan.entries[0].target_code, "50128");
+  assert.equal(plan.entries[0].status, "update");
+});
 
 test("amend source rows parse pricing/movement/items and preserve blanks", () => {
   assert.deepEqual(selectedAmendFields("pricing"), AMEND_GROUPS.pricing);

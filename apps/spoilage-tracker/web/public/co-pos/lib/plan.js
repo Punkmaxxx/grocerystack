@@ -3,6 +3,7 @@ import {
   ITEM_COLUMNS, ITEM_KEYS, parseTableText, cleanText, cleanDescription,
   parseNumber, yn, canonicalCode, displayUpc, splitPackSuffix, parseDateIso,
   excelDateToIso, cleanSize, categoryCodeFor, categoryDescription, normalizeCatalog,
+  pluCrossCheckCanonicalKeys,
 } from "./format.js";
 
 export const BOOL_ITEM_FIELDS = [
@@ -359,6 +360,7 @@ export function buildImportPlan(coposInputItems, catalog, options = {}) {
   const categoriesByCode = options.categories_by_code || {};
   const localByKey = new Map();
   const localByAltForm = new Map();
+  const localByPluSuffix = new Map();
   for (const raw of catalogNorm.products) {
     const key = raw.canonical_key || canonicalCode(raw.upc);
     if (!key) continue;
@@ -367,6 +369,19 @@ export function buildImportPlan(coposInputItems, catalog, options = {}) {
     const exact = raw.upc.toUpperCase();
     if (!localByAltForm.has(exact)) localByAltForm.set(exact, []);
     localByAltForm.get(exact).push(raw);
+    // PLU cross-check fallback: padded UPCs (5+ leading zeros) whose last
+    // 3-6 digits may be a CoPOS PLU code.  Incomplete local rows only, so
+    // already-identified products cannot be matched to a short suffix.
+    if (pluCrossCheckCanonicalKeys(raw.upc).length) {
+      const titleText = cleanText(raw.title || raw.description || "");
+      const statusText = cleanText(raw.lookup_status || "").toLowerCase();
+      if (!titleText || statusText === "not_found") {
+        for (const suffixKey of pluCrossCheckCanonicalKeys(raw.upc)) {
+          if (!localByPluSuffix.has(suffixKey)) localByPluSuffix.set(suffixKey, []);
+          localByPluSuffix.get(suffixKey).push(raw);
+        }
+      }
+    }
   }
   const items = (coposInputItems || []).map((it) => (it.canonical_key ? it : normalizeCoposItem(it))).filter(Boolean);
   const grouped = new Map();
@@ -402,6 +417,22 @@ export function buildImportPlan(coposInputItems, catalog, options = {}) {
     if (!matches.length) {
       matches = localByAltForm.get(best.item_code.trim().toUpperCase()) || [];
       matchMethod = "code";
+    }
+    if (!matches.length) {
+      const pluKeys = [];
+      if (key.startsWith("PLU:")) pluKeys.push(key);
+      const altKey = best.alt_canonical_key || "";
+      if (altKey.startsWith("PLU:") && !pluKeys.includes(altKey)) pluKeys.push(altKey);
+      const crossMatches = [];
+      for (const pluKey of pluKeys) {
+        for (const row of localByPluSuffix.get(pluKey) || []) {
+          if (!crossMatches.includes(row)) crossMatches.push(row);
+        }
+      }
+      if (crossMatches.length && new Set(crossMatches.map((r) => r.upc)).size <= 1) {
+        matches = crossMatches;
+        matchMethod = "plu_suffix";
+      }
     }
     if (matches.length) {
       matches = [...matches].sort((a, b) => {

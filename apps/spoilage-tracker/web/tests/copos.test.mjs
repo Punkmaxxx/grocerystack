@@ -119,6 +119,47 @@ test("resolveFieldSelection accepts CoPOS headings and rejects unknown fields", 
   assert.match(plan.fieldSelectionLabel(["price"]), /Price/);
 });
 
+test("zero-padded PLU UPC cross-check candidates + bulk plan fallback with incomplete-row safety", () => {
+  const candidates = fmt.pluCrossCheckCandidates("000000050128");
+  assert.equal(candidates[0], "50128");
+  assert.ok(candidates.includes("050128"));
+  assert.ok(candidates.includes(".50128"));
+  assert.ok(candidates.includes("128"));
+  assert.ok(candidates.includes(".128"));
+  assert.deepEqual(fmt.pluCrossCheckCandidates("012000161001"), []);
+  assert.deepEqual(fmt.pluCrossCheckCanonicalKeys("000000050128"), ["PLU:50128", "PLU:128"]);
+  assert.equal(fmt.isZeroPaddedPlu("000000050128"), true);
+  assert.equal(fmt.isZeroPaddedPlu("0000050128"), true);
+  assert.equal(fmt.isZeroPaddedPlu("000050128"), false);
+
+  const catalog = {
+    databases: [{ slug: "a", label: "A", sort_order: 0, count: 3, units: 3 }],
+    categories: [],
+    products: [
+      { db_slug: "a", source_db: "A", upc: "000000050128", title: "", lookup_status: "not_found", quantity_on_hand: 1 },
+      { db_slug: "a", source_db: "A", upc: "000000050111", title: "", lookup_status: "not_found", quantity_on_hand: 1 },
+      { db_slug: "a", source_db: "A", upc: "000000040426", title: "Fresh Red Plum", lookup_status: "found", quantity_on_hand: 1 },
+    ],
+  };
+  const items = plan.parseCoposItemsFromRows([
+    { code: "50128", description: "POTATO SALAD", unit_srp: "5.49" },
+    { code: "111", description: "TURKEY & BRIE SANDWICH", unit_srp: "6.99" },
+    { code: "426", description: "MIND,BODY,AND SOUL", unit_srp: "6.99" },
+  ]);
+  const res = plan.buildImportPlan(items, catalog, { fields: null, target_label: "A" });
+  const potato = res.entries.find((e) => e.item_code === "50128");
+  assert.equal(potato.status, "matched");
+  assert.equal(potato.match_method, "plu_suffix");
+  assert.equal(potato.local.upc, "000000050128");
+  assert.equal(potato.fill.title, "POTATO SALAD");
+  const turkey = res.entries.find((e) => e.item_code === "111");
+  assert.equal(turkey.status, "matched");
+  assert.equal(turkey.match_method, "plu_suffix");
+  assert.equal(turkey.local.upc, "000000050111");
+  const found = res.entries.find((e) => e.item_code === "426");
+  assert.equal(found.status, "new", "already-identified row is not matched by a short suffix");
+});
+
 test("buildImportPlan reports matches, conflicts, duplicates and new item fills by selected fields", () => {
   const coposItems = plan.parseCoposItemsFromRows([
     { code: "012000161001", description: "Cheerios", unit_srp: "6.49", qty_on_hand: "9" },

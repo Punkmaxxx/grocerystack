@@ -127,7 +127,7 @@ function renderItemCard(item, index) {
     `<option value="${esc(d.slug)}"${d.slug === item.db_slug ? " selected" : ""}>${esc(d.label || d.slug)}</option>`
   ).join("");
   const matchBits = [];
-  if (item.match_method) matchBits.push(`match: ${item.match_method === "alt_code" ? "CoPOS alternate code" : (item.match_method === "code" ? "CoPOS UPC" : esc(item.match_method))}`);
+  if (item.match_method) matchBits.push(`match: ${item.match_method === "alt_code" ? "CoPOS alternate code" : (item.match_method === "code" ? "CoPOS UPC" : (item.match_method === "plu_suffix" ? "PLU suffix cross-check (last 3–6 digits)" : esc(item.match_method)))}`);
   if (item.copos && item.copos.item_code) matchBits.push(`CoPOS code ${esc(item.copos.item_code)}`);
   if (item.copos && item.copos.alt_code) matchBits.push(`alt ${esc(item.copos.alt_code)}`);
   const rows = fields.map((def) => {

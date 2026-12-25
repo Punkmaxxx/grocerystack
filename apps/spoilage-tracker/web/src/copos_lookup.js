@@ -3,12 +3,12 @@
 // category reverse mapping; writes happen only through the normal inventory
 // PATCH endpoint (optimistic rev/base_fields, undo + activity log).
 import { json, apiError, readJson, nowIso, canAccessAisle } from "./util.js";
-import { cleanText, effectiveCategoryMapping, displayUpc } from "../public/co-pos/lib/format.js";
+import { cleanText, effectiveCategoryMapping, displayUpc, pluCrossCheckCandidates } from "../public/co-pos/lib/format.js";
 import {
   normalizeCoposItem, coposLookupCandidate, lookupFieldSpecs,
 } from "../public/co-pos/lib/plan.js";
 import { loadBridgeCatalog, sanitizeCategoryReference } from "./copos_bridge.js";
-import { codeCandidates } from "./copos_sim.js";
+import { codeCandidates, standardCodeCandidates } from "./copos_sim.js";
 
 const MAX_LOOKUPS = 200;
 // Cloudflare D1 allows at most 100 bound parameters per query; the
@@ -92,7 +92,7 @@ async function loadLocalInventoryRows(env, items) {
   items.forEach((item, idx) => {
     if (!item.db) return;
     const candidates = new Set();
-    for (const c of [item.upc, displayUpc(item.upc), ...codeCandidates(item.upc)]) {
+    for (const c of [item.upc, displayUpc(item.upc), ...standardCodeCandidates(item.upc)]) {
       const v = cleanText(c);
       if (v) candidates.add(v);
     }
@@ -127,16 +127,23 @@ async function loadLocalInventoryRows(env, items) {
 
 async function loadCoposMatches(env, items) {
   const candByRaw = new Map();
+  const crossByRaw = new Map();
   const all = new Set();
   for (const item of items) {
     if (candByRaw.has(item.upc)) continue;
-    const candidates = new Set();
-    for (const c of [item.upc, displayUpc(item.upc), ...codeCandidates(item.upc)]) {
+    const standard = new Set();
+    for (const c of [item.upc, displayUpc(item.upc), ...standardCodeCandidates(item.upc)]) {
       const v = cleanText(c).replace(/^'/, "");
-      if (v) candidates.add(v);
+      if (v) standard.add(v);
     }
-    const list = [...candidates];
+    const cross = new Set();
+    for (const c of pluCrossCheckCandidates(item.upc)) {
+      const v = cleanText(c).replace(/^'/, "");
+      if (v && !standard.has(v)) cross.add(v);
+    }
+    const list = [...standard, ...cross];
     candByRaw.set(item.upc, list);
+    crossByRaw.set(item.upc, cross);
     for (const c of list) all.add(c);
   }
   const byCode = new Map();
@@ -175,6 +182,7 @@ async function loadCoposMatches(env, items) {
   for (const item of items) {
     if (resolved.has(item.upc)) continue;
     const candidates = candByRaw.get(item.upc) || [];
+    const crossCandidates = crossByRaw.get(item.upc) || new Set();
     let match = null;
     let method = "";
     let matchCodes = new Set();
@@ -183,9 +191,17 @@ async function loadCoposMatches(env, items) {
       for (const row of byAlt.get(c) || []) matchCodes.add(row.code);
     }
     for (const c of candidates) {
-      if (byCode.has(c)) { match = byCode.get(c); method = "code"; break; }
+      if (byCode.has(c)) {
+        match = byCode.get(c);
+        method = crossCandidates.has(c) ? "plu_suffix" : "code";
+        break;
+      }
       const altMatches = byAlt.get(c);
-      if (altMatches && altMatches.length) { match = altMatches[0]; method = "alt_code"; break; }
+      if (altMatches && altMatches.length) {
+        match = altMatches[0];
+        method = crossCandidates.has(c) ? "plu_suffix" : "alt_code";
+        break;
+      }
     }
     if (!match && fallback.has(item.upc)) { match = fallback.get(item.upc); method = "fallback"; matchCodes.add(match.code); }
     resolved.set(item.upc, { row: match, method, match_count: matchCodes.size });

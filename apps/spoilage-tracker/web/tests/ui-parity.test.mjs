@@ -224,6 +224,6 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v54|groceryslim-shell-v6)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v55|groceryslim-shell-v6)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

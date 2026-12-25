@@ -199,6 +199,51 @@ export function displayUpc(raw) {
   return s;
 }
 
+// PLU cross-check for zero-padded UPCs (5+ leading zeros).
+// Barcode-inventory scans can arrive as 000000050128 while CoPOS stores the
+// PLU code 50128 (or a shorter last-3/4/5/6-digit form).  These helpers are
+// fallbacks only; normal GTIN/PLU candidates win first.
+const ZERO_PADDED_PLU_RE = /^0{5,}\d+$/;
+
+export function isZeroPaddedPlu(rawCode) {
+  const s = cleanText(rawCode).replace(/^'/, "");
+  const [base] = splitPackSuffix(s);
+  return ZERO_PADDED_PLU_RE.test(base);
+}
+
+export function pluCrossCheckCandidates(rawCode) {
+  const s = cleanText(rawCode).replace(/^'/, "");
+  const [base] = splitPackSuffix(s);
+  if (!ZERO_PADDED_PLU_RE.test(base)) return [];
+  const out = [];
+  const add = (value) => {
+    const c = cleanText(value);
+    if (c && !out.includes(c)) out.push(c);
+  };
+  for (const n of [6, 5, 4, 3]) {
+    if (base.length < n) continue;
+    const suffix = base.slice(-n);
+    const digits = suffix.replace(/^0+/, "") || "0";
+    for (const candidate of [digits, suffix, "." + digits, "." + suffix]) add(candidate);
+  }
+  const stripped = base.replace(/^0+/, "");
+  if (stripped && stripped.length >= 1 && stripped.length <= 7) {
+    add(stripped);
+    add("." + stripped);
+  }
+  return out;
+}
+
+export function pluCrossCheckCanonicalKeys(rawCode) {
+  const keys = [];
+  for (const candidate of pluCrossCheckCandidates(rawCode)) {
+    if (!/^\.?\d{1,7}$/.test(candidate)) continue;
+    const key = canonicalCode(candidate);
+    if (key.startsWith("PLU:") && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 function validYmd(y, m, d) {
   if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
   if (m < 1 || m > 12 || d < 1 || d > 31) return false;

@@ -49,12 +49,16 @@ function seedEnv() {
   DB.exec(`
     INSERT INTO inventory_databases(slug,label,sort_order,created_at,updated_at,deleted) VALUES
       ('dairy','Dairy',0,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',0),
-      ('chips','Chips',1,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',0);
+      ('chips','Chips',1,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',0),
+      ('baking','Baking',2,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z',0);
     INSERT INTO inventory_categories(name,deleted) VALUES ('CHEESE',0), ('SNACKS',0), ('DAIRY',0);
     INSERT INTO inventory_products(db_slug,upc,title,brand,vendor,description,category,gpc_category,size,image_url,srp,cost,shelf_stock,back_stock,quantity_on_hand,lookup_status,lookup_sources,rev,updated_at,updated_by,created_at) VALUES
       ('dairy','012000161001','Cheerios Old','','','','','','', '',NULL,NULL,0,0,0,'not_found','copos',3,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z'),
       ('dairy','012000161002','Existing Cookies','OldBrand','OldVendor','','SNACKS','','6 OZ','',3.99,2.10,3,2,5,'found','copos',7,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z'),
-      ('dairy','012000161888','Alt Local','','','','CHEESE','','', '',2.5,1.1,1,0,1,'not_found','audit',1,'2026-12-20T00:00:00Z','staff1','2026-12-01T00:00:00Z');
+      ('dairy','012000161888','Alt Local','','','','CHEESE','','', '',2.5,1.1,1,0,1,'not_found','audit',1,'2026-12-20T00:00:00Z','staff1','2026-12-01T00:00:00Z'),
+      ('baking','000000050128','','','','','','','', '',NULL,NULL,1,0,1,'not_found','',1,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z'),
+      ('baking','000000050111','','','','','','','', '',NULL,NULL,1,0,1,'not_found','',1,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z'),
+      ('baking','000000000192','','','','','','','', '',NULL,NULL,1,0,1,'not_found','',1,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z');
     CREATE TABLE copos_meta (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE copos_items (
       code TEXT PRIMARY KEY, description TEXT, category_code TEXT, brand_code TEXT,
@@ -85,7 +89,10 @@ function seedCopos(COPOS_DB) {
       ('012000161001','Cheerios Original','CHEESE','General Mills','VEND1',5.99,3.25,'12 OZ',9,'','Y'),
       ('012000161002','Cookies Deluxe','SNACKS','NewBrand','NewVendor',4.49,2.50,'10 OZ',8,'','Y'),
       ('012000161777','Alt CoPOS Item','CHEESE','AltBrand','AltVendor',3.49,1.75,'8 OZ',4,'012000161888','Y'),
-      ('012000161999','Only CoPOS Item','19','Brand X','VENDX',6.99,4.00,'1 CT',2,'','Y');
+      ('012000161999','Only CoPOS Item','19','Brand X','VENDX',6.99,4.00,'1 CT',2,'','Y'),
+      ('50128','POTATO SALAD','CHEESE','Kitchen','VEND1',5.49,2.50,'8 OZ',3,'','Y'),
+      ('50111','TURKEY & BRIE SANDWICH','SNACKS','Deli','VEND2',6.99,3.50,'1 EA',2,'','Y'),
+      ('192','LAST THREE PLU','CHEESE','Brand Y','VEND1',1.99,0.90,'1 EA',1,'','Y');
   `);
 }
 
@@ -162,6 +169,41 @@ test("coposLookupCandidate + coposApplyPlan reuse FIELD_SPECS and fill/overwrite
   const noLocal = coposApplyPlan({ local: null, candidates: cand.candidates }, {});
   assert.equal(noLocal.ok, false);
   assert.match(noLocal.error, /not in the target inventory database/);
+});
+
+test("zero-padded PLU UPCs cross-check CoPOS code/alt_code by last 3-6 digits", async () => {
+  const { env, COPOS_DB } = seedEnv();
+  seedCopos(COPOS_DB);
+  const url = new URL("https://example.test/api/copos/bridge/lookup?upc=000000050128&db=baking");
+  const res = await handleBridgeLookup(new Request(url.href), env, url, ADMIN, "GET");
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  const it = data.items[0];
+  assert.equal(it.status, "matched");
+  assert.equal(it.match_method, "plu_suffix");
+  assert.equal(it.upc, "000000050128");
+  assert.equal(it.copos.item_code, "50128");
+  assert.equal(it.candidates.title.copos, "POTATO SALAD");
+  assert.equal(it.candidates.qty_on_hand.copos, 3);
+
+  const url2 = new URL("https://example.test/api/copos/bridge/lookup");
+  const body = {
+    db: "baking",
+    items: [{ upc: "000000050111" }, { upc: "000000000192" }, { upc: "012000161001", db: "dairy" }],
+  };
+  const res2 = await handleBridgeLookup(new Request(url2.href, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), env, url2, ADMIN, "POST");
+  assert.equal(res2.status, 200);
+  const data2 = await res2.json();
+  const byInput = new Map(data2.items.map((x) => [x.input_upc, x]));
+  const five = byInput.get("000000050111");
+  assert.equal(five.match_method, "plu_suffix");
+  assert.equal(five.copos.item_code, "50111");
+  assert.equal(five.status, "matched");
+  const three = byInput.get("000000000192");
+  assert.equal(three.match_method, "plu_suffix");
+  assert.equal(three.copos.item_code, "192");
+  assert.equal(three.status, "matched");
+  assert.equal(byInput.get("012000161001").match_method, "code");
 });
 
 test("Bridge lookup endpoint returns CoPOS candidates + current inventory values, alt/UPC matching, warnings, permission checks", async () => {

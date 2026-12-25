@@ -267,6 +267,8 @@ def _code_candidates(raw: str) -> list[str]:
             add(code[1:])
         if stripped and 1 <= len(stripped) <= 7:
             add("." + stripped)
+    for cross in nz.plu_crosscheck_candidates(raw):
+        add(cross)
     return out
 
 

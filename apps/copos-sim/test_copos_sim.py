@@ -453,6 +453,15 @@ class SeedAndLookupTests(TempDBTestCase):
         # 13-digit variant resolves exactly to itself (exact-first rule)
         self.assertEqual(self.sim.find_item("0" + base)["code"], "0" + base)
 
+    def test_zero_padded_plu_find_item_crosscheck(self):
+        for code, desc in (("50128", "POTATO SALAD"), ("50111", "TURKEY & BRIE SANDWICH"),
+                           ("192", "LAST THREE PLU")):
+            self.sim.save_item({"code": code, "description": desc, "active": "Y"})
+        self.assertEqual(self.sim.find_item("000000050128")["code"], "50128")
+        self.assertEqual(self.sim.find_item("000000050111")["code"], "50111")
+        self.assertEqual(self.sim.find_item("000000000192")["code"], "192")
+        self.assertIsNone(self.sim.find_item("000050128"), "fewer than 5 leading zeros is not PLU-padded")
+
     def test_seed_sales_totals(self):
         self.sim.seed_dirty_demo(today="2026-12-19")
         s = self.sim.sales_summary()
