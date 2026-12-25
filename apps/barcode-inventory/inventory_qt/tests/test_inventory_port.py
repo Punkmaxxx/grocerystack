@@ -1726,10 +1726,13 @@ class TestUndoExportDataQualityStubs(QtInventoryCase):
         self.assertIsNone(args.db)
         self.assertIsNone(args.databases_dir)
         self.assertIsNone(args.spoilage_db)
-        self.assertTrue(args.offline)
+        self.assertFalse(args.offline)
         self.assertFalse(args.online)
         self.assertIsNone(args.workflow_session)
         self.assertIsNone(args.cloud_config)
+        offline_args = parser.parse_args(["--offline"])
+        self.assertTrue(offline_args.offline)
+        self.assertFalse(offline_args.online)
         args = parser.parse_args(["--db", "x.db", "--spoilage-db", "s.db", "--online",
                                   "--workflow-session", "wf.json",
                                   "--cloud-config", "cloud.json"])

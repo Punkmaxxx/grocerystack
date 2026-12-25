@@ -714,6 +714,7 @@ class TestLookupQueue(WaveCase):
         w._update_queue_status()
         self.assertEqual(w.queue_status_label.text(),
                          "Lookup queue: Default — 1 pending")
+        self.assertIn("background:", w.queue_status_label.styleSheet())
         # switch to Dairy so current-first sorting puts Dairy first
         w._switch_db("Dairy")
         w._enqueue_lookup_job("default", UPC_B)
@@ -735,6 +736,7 @@ class TestLookupQueue(WaveCase):
         w._all_databases_mode = True
         w._update_queue_status()
         self.assertEqual(w.queue_status_label.text(), "All databases — view only")
+        self.assertEqual(w.queue_status_label.styleSheet(), "")
         w._all_databases_mode = False
         u = self.make_window(databases_dir=self.tmp / "empty-q")
         self.assertEqual(u.queue_status_label.text(), "")

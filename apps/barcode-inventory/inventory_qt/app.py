@@ -3,9 +3,10 @@
 
 Reuses the upstream data layer from ``barcode-inventory`` (``inventory_db``,
 ``data_quality``, ``spoilage_bridge``) through :mod:`suiteqt.upstream` and the
-shared :mod:`suiteqt` UI kit.  No Tk UI modules are imported and the default
-lookup provider is an offline stub, so normal use and tests never touch the
-network.
+shared :mod:`suiteqt` UI kit.  No Tk UI modules are imported.  The CLI uses
+the online lookup chain by default (matching the legacy Tk app); pass
+``--offline`` to disable network lookups.  The window constructor and tests
+default to an injected/offline provider so unit tests never touch the network.
 
 Implemented: labeled database registry dropdown + New/Edit databases, live
 stats, scan row (keyboard-wedge via suiteqt.scan.ScannerBurstFilter) with a
@@ -2097,39 +2098,52 @@ class InventoryMainWindow(QMainWindow):
         """Show the lookup queue state per database in the header."""
         if not hasattr(self, "queue_status_label"):
             return
+        active = False
         if self._is_all_databases():
-            self.queue_status_label.setText("All databases — view only")
-            return
-        if self.live_mode:
+            text = "All databases — view only"
+            self.queue_status_label.setToolTip("")
+        elif self.live_mode:
             if self._live_pending:
-                self.queue_status_label.setText(
-                    f"Live Mode: {self._live_pending} live scan(s) queued — "
-                    "saving to cloud…")
+                text = (f"Live Mode: {self._live_pending} live scan(s) queued — "
+                        "saving to cloud…")
+                active = True
             else:
-                self.queue_status_label.setText(
-                    "Live Mode: cloud database · refresh every 30s")
-            return
-        entries = []
-        current = self._current_slug()
-        for db_slug, jobs in list(self._pending_jobs.items()):
-            if not jobs:
-                continue
-            label = (self.label if db_slug == current
-                     else idb.display_label(db_slug))
-            entries.append((db_slug, label, len(jobs)))
-        if not entries:
-            self.queue_status_label.setText("")
-            return
-        entries.sort(key=lambda item: (item[0] != current, item[1].lower()))
-        total = sum(item[2] for item in entries)
-        if len(entries) == 1:
-            self.queue_status_label.setText(
-                f"Lookup queue: {entries[0][1]} — {total} pending")
+                text = "Live Mode: cloud database · refresh every 30s"
+            self.queue_status_label.setToolTip("")
         else:
-            detail = " · ".join(f"{label} {count}"
-                                for _slug, label, count in entries)
-            self.queue_status_label.setText(
-                f"Lookup queue: {total} pending ({detail})")
+            entries = []
+            current = self._current_slug()
+            for db_slug, jobs in list(self._pending_jobs.items()):
+                if not jobs:
+                    continue
+                label = (self.label if db_slug == current
+                         else idb.display_label(db_slug))
+                entries.append((db_slug, label, len(jobs)))
+            if not entries:
+                text = ""
+                self.queue_status_label.setToolTip("")
+            else:
+                entries.sort(key=lambda item: (item[0] != current, item[1].lower()))
+                total = sum(item[2] for item in entries)
+                if len(entries) == 1:
+                    text = f"Lookup queue: {entries[0][1]} — {total} pending"
+                else:
+                    detail = " · ".join(f"{label} {count}"
+                                        for _slug, label, count in entries)
+                    text = f"Lookup queue: {total} pending ({detail})"
+                active = True
+                self.queue_status_label.setToolTip(
+                    "\n".join(f"{label}: {count} pending lookup"
+                              f"{'s' if count != 1 else ''}"
+                              for _slug, label, count in entries))
+        self.queue_status_label.setText(text)
+        style = (
+            f"background: {PAL['accent']}; color: {PAL['checked_fg']}; "
+            "font-weight: 500; padding: 1px 7px; border-radius: 9px;"
+            if active else ""
+        )
+        if self.queue_status_label.styleSheet() != style:
+            self.queue_status_label.setStyleSheet(style)
 
     # ------------------------------------------------------------------
     # Live Mode (desktop as a client of the shared cloud database)
@@ -4545,12 +4559,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--copos-db", default=None,
                         help="optional CoPOS sim SQLite store for Populate from CoPOS")
     parser.add_argument("--offline", dest="offline", action="store_true",
-                        default=True,
-                        help="offline mode (default; no network lookups)")
+                        default=False,
+                        help="force offline mode (no network lookups); "
+                             "online lookup is the default")
     parser.add_argument("--online", dest="online", action="store_true",
                         default=False,
-                        help="opt-in: use the upstream online lookup chain "
-                             "(network calls)")
+                        help="use the upstream online lookup chain "
+                             "(default; kept for compatibility)")
     parser.add_argument("--workflow-session", default=None,
                         help="workflow session cache file path "
                              "(default: workflow-session.json next to the scripts)")

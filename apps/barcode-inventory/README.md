@@ -33,8 +33,13 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   existing flag/default is preserved (`--db`, `--label`; default `databases/`,
   `cloud-sync.json` and `workflow-session.json` next to the scripts). The Qt
   CLI also accepts `--databases-dir`, `--spoilage-db`, `--copos-db`,
-  `--offline/--online`, `--workflow-session`, `--cloud-config`. If PySide6
-  cannot be imported the launcher warns and falls back to Tk.
+  `--offline` (opt-out; online lookup is the default, matching Tk), the
+  compatibility `--online` flag, `--workflow-session`, `--cloud-config`. If
+  PySide6 cannot be imported the launcher warns and falls back to Tk.
+  While lookups or re-lookups are pending, the top status strip shows a
+  prominent teal pill — **Lookup queue: <Database> — N pending** (or
+  **Lookup queue: N pending (Dairy 1 · Default 2)** across aisles), with the
+  per-aisle breakdown in its tooltip.
 - **Layout**: `inventory_qt/` (UI package + `tests/`), `suiteqt/` shared
   framework (+ `suiteqt/tests/`: framework, workflow UI, cross-app integration
   that skips CoPOS scenarios when those sibling repos are absent),
