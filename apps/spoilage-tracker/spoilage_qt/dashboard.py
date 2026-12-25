@@ -15,7 +15,7 @@ All data is computed locally from the spoilage store and passed in via
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
@@ -279,9 +279,16 @@ def build_dashboard_data(rows: list[dict], store=None,
                 continue
             stamp = str(raw.get("updated_at") or raw.get("recorded_at") or "")
             try:
-                when = date.fromisoformat(stamp[:10])
+                when_dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                # Timestamps are stored in UTC; compare against the local
+                # calendar day so evening throw-aways count as today.
+                when = (when_dt.astimezone().date()
+                        if when_dt.tzinfo is not None else when_dt.date())
             except ValueError:
-                continue
+                try:
+                    when = date.fromisoformat(stamp[:10])
+                except ValueError:
+                    continue
             days_ago = (today - when).days
             if 0 <= days_ago <= 6:
                 waste_recent += thrown

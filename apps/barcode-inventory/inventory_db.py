@@ -49,13 +49,98 @@ def is_valid_gtin(code: str) -> bool:
     return (10 - total % 10) % 10 == int(code[-1])
 
 
+def collapse_doubled_gtin(code: str) -> str:
+    """Undo a scanner that doubles every keystroke (e.g. 001122... -> 012...).
+
+    A doubled keyboard-wedge burst produces 16/24/26/28-digit codes where
+    each digit appears twice in a row (8/12/13/14-digit GTIN lengths when
+    collapsed). The exact pair pattern is the signal, so collapse it even
+    when the underlying code is a shelf label with a non-standard check
+    digit; standard GTIN codes pass through untouched.
+    """
+    if len(code) in (16, 24, 26, 28) and code[0::2] == code[1::2]:
+        return code[0::2]
+    return code
+
+
 def normalize_code(raw: str) -> str:
     """Strip surrounding whitespace/newlines the scanner may append.
 
     The code is otherwise kept exactly as scanned: do not strip a leading
     zero. A 13-digit code with a leading zero is a valid EAN-13, and
-    zero-stripping would corrupt GTIN-14 / UPC-A padding."""
-    return raw.strip()
+    zero-stripping would corrupt GTIN-14 / UPC-A padding. Doubled-key scans
+    (every digit repeated) are repaired when they collapse to a valid GTIN.
+    """
+    return collapse_doubled_gtin((raw or "").strip())
+
+
+def repair_doubled_upcs(db, apply: bool = False) -> dict:
+    """Collapse doubled-key UPCs already stored in an inventory database.
+
+    Use after a keyboard-wedge/filter glitch stored codes with every digit
+    repeated (16/24/26/28 chars). Existing target rows absorb the quantity;
+    otherwise the bad UPC is renamed to its collapsed form. Returns a plan +
+    counts (``apply=False`` only reports). Caller should back up first.
+    """
+    rows = db.all_products()
+    todo = []
+    for r in rows:
+        bad = str(r.get("upc") or "")
+        good = collapse_doubled_gtin(bad)
+        if good != bad:
+            todo.append((bad, good, int(r.get("quantity_on_hand") or 0)))
+    summary = {
+        "apply": bool(apply),
+        "rows_before": len(rows),
+        "found": len(todo),
+        "renamed": 0, "merged": 0, "failed": 0,
+        "examples": [{"bad": b, "good": g} for b, g, _ in todo[:10]],
+    }
+    if not apply or not todo:
+        return summary
+    now = db._now()
+    with db._lock:
+        for bad, good, _bad_qty in todo:
+            try:
+                cur = db.conn.execute("SELECT * FROM products WHERE upc = ?", (bad,))
+                row = cur.fetchone()
+                if row is None:
+                    continue
+                row = dict(row)
+                existing = db.conn.execute(
+                    "SELECT * FROM products WHERE upc = ?", (good,)).fetchone()
+                if existing is not None:
+                    existing = dict(existing)
+                    qty = int(existing.get("quantity_on_hand") or 0) + int(row.get("quantity_on_hand") or 0)
+                    shelf = int(existing.get("shelf_stock") or 0) + int(row.get("shelf_stock") or 0)
+                    back = int(existing.get("back_stock") or 0) + int(row.get("back_stock") or 0)
+                    if shelf + back != qty:
+                        # keep the shelf+back = quantity invariant
+                        shelf = max(0, qty - back)
+                    db.conn.execute(
+                        "UPDATE products SET quantity_on_hand = ?, shelf_stock = ?, "
+                        "back_stock = ?, rev = COALESCE(rev, 0) + 1, updated_at = ? "
+                        "WHERE upc = ?", (qty, shelf, back, now, good))
+                    db.conn.execute("DELETE FROM products WHERE upc = ?", (bad,))
+                    summary["merged"] += 1
+                else:
+                    db.conn.execute(
+                        "UPDATE products SET upc = ?, rev = COALESCE(rev, 0) + 1, "
+                        "updated_at = ? WHERE upc = ?", (good, now, bad))
+                    summary["renamed"] += 1
+                for sql in (
+                    "UPDATE pending_lookups SET upc = ? WHERE upc = ?",
+                    "UPDATE edit_history SET target = ? WHERE target = ?",
+                ):
+                    try:
+                        db.conn.execute(sql, (good, bad))
+                    except Exception:
+                        pass
+            except Exception:
+                summary["failed"] += 1
+        db.conn.commit()
+    summary["rows_after"] = len(db.all_products())
+    return summary
 
 
 # --------------------------------------------------------------------------

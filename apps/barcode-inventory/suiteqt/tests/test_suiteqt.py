@@ -284,6 +284,51 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(seen, ["036000291452"])
         self.assertEqual(flt.buffer, [])
 
+    def test_scanner_burst_filter_ignores_window_and_nonfocus_duplicates(self):
+        """Real Qt input delivers each key twice (QWindow then QWidget).
+
+        The app-wide filter must count it once so scans stay 12-digit; an
+        editable target is skipped even when focusWidget() is momentarily
+        None (inactive window / no window manager).
+        """
+        fake_window = QObject()
+        table = QTableView()
+        seen = []
+        flt = ScannerBurstFilter(seen.append)
+        clock = iter([i * 0.005 for i in range(40)])
+
+        def key_event(ch):
+            return QKeyEvent(QEvent.Type.KeyPress,
+                             getattr(Qt.Key, f"Key_{ch}"),
+                             Qt.KeyboardModifier.NoModifier, ch)
+
+        with patch.object(QApplication, "focusWidget", return_value=table), \
+                patch("suiteqt.scan.time.monotonic", side_effect=lambda: next(clock)):
+            for ch in "012000161155":
+                ev = key_event(ch)
+                flt.eventFilter(fake_window, ev)   # native QWindow copy: ignored
+                flt.eventFilter(table, ev)         # focused widget copy: counted
+            ret = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                            Qt.KeyboardModifier.NoModifier, "\r")
+            flt.eventFilter(fake_window, ret)
+            flt.eventFilter(table, ret)
+        self.assertEqual(seen, ["012000161155"])
+
+        # Editable widget target is ignored even if focusWidget() returns None.
+        line = QLineEdit()
+        seen2 = []
+        flt2 = ScannerBurstFilter(seen2.append)
+        clock2 = iter([i * 0.005 for i in range(40)])
+        with patch.object(QApplication, "focusWidget", return_value=None), \
+                patch("suiteqt.scan.time.monotonic", side_effect=lambda: next(clock2)):
+            for ch in "012000161155":
+                flt2.eventFilter(line, key_event(ch))
+            ret = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                            Qt.KeyboardModifier.NoModifier, "\r")
+            flt2.eventFilter(fake_window, ret)
+            flt2.eventFilter(line, ret)
+        self.assertEqual(seen2, [])
+
     def test_scanner_burst_filter_rejects_slow_typing_short_and_blocked(self):
         seen = []
         flt = ScannerBurstFilter(seen.append)

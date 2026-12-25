@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSpinBox,
     QTextEdit,
+    QWidget,
 )
 
 def is_rapid_sequence(times: list[float], max_gap: float = 0.08) -> bool:
@@ -63,8 +64,23 @@ class ScannerBurstFilter(QObject):
         from PySide6.QtWidgets import QApplication
 
         focus = QApplication.focusWidget()
-        if isinstance(focus, self.skip_types):
+        # Editable inputs handle their own typing. Check both the focused
+        # widget and the event target so a momentarily-None focusWidget()
+        # (inactive window / no window manager) can never make the burst
+        # filter also record text typed into a line edit.
+        if isinstance(focus, self.skip_types) or isinstance(obj, self.skip_types):
             return False
+        # Real Qt keyboard input delivers the same key press twice to an
+        # app-wide filter: first targeted at the QWindow (native) and then at
+        # the focused QWidget (and possibly parent widgets on propagation).
+        # Only handle the focused widget's copy, otherwise every scanner
+        # digit is appended twice and scans become 24-digit doubled codes.
+        # ``obj is None`` is a direct synthetic call used by tests.
+        if obj is not None:
+            if not isinstance(obj, QWidget):
+                return False
+            if isinstance(focus, QWidget) and obj is not focus:
+                return False
         key = event.key()
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if len(self._buf) >= 8 and is_rapid_sequence(self._times):

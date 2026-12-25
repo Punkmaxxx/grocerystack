@@ -273,8 +273,15 @@ def save_catalog_json(catalog: ReferenceCatalog, path) -> None:
 
 
 def normalize_code(raw: str) -> str:
-    """Trim whitespace/newlines the scanner may append; never strip zeros."""
-    return (raw or "").strip()
+    """Trim whitespace/newlines the scanner may append; never strip zeros.
+
+    Also repairs a doubled-key scanner/filter glitch (each digit repeated,
+    16/24/26/28 chars -> 8/12/13/14-digit code).
+    """
+    code = (raw or "").strip()
+    if len(code) in (16, 24, 26, 28) and code[0::2] == code[1::2]:
+        return code[0::2]
+    return code
 
 
 def is_valid_gtin(code: str) -> bool:

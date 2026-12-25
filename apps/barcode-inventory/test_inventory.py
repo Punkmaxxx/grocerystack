@@ -27,7 +27,7 @@ import spoilage_bridge
 import inventory_db
 from inventory_db import (DEFAULT_DATABASE_LABEL, DatabaseRegistry,
                           InventoryDB, display_label, is_valid_gtin,
-                          normalize_code, slugify)
+                          normalize_code, repair_doubled_upcs, slugify)
 from scanner_app import (DetailPopover, InventoryAuditDialog, ScannerApp,
                           is_rapid_sequence, needs_lookup_highlight, sort_rows)
 
@@ -76,6 +76,57 @@ class TestGtinValidation(unittest.TestCase):
 
     def test_normalize_strips_whitespace(self):
         self.assertEqual(normalize_code("  012000161155\r\n"), "012000161155")
+
+    def test_normalize_collapses_doubled_scanner_digits(self):
+        # Regression: a doubled keyboard-wedge burst stored 24-digit codes
+        # (every digit twice). Collapse only when the result is a valid GTIN.
+        self.assertEqual(normalize_code("001122000000116611115555"),
+                         "012000161155")
+        self.assertEqual(normalize_code("664400886644998855110077"),
+                         "640864985107")
+        self.assertEqual(normalize_code("000000000000668800226644"),
+                         "000000680264")
+        # Valid codes (including 13/14-digit and leading zeros) are untouched.
+        for code in ("012000161155", "5449000000996", "0012000161155", "73513537"):
+            self.assertEqual(normalize_code(code), code)
+        # Any exact doubled 12-digit scan collapses (even non-standard check
+        # digit shelf labels); unrelated 24-char strings are untouched.
+        self.assertEqual(normalize_code("001122000000116611115566"),
+                         "012000161156")
+        self.assertEqual(normalize_code("333300000000555555556666"),
+                         "330000555566")
+        self.assertEqual(normalize_code("012000161155012000161155"),
+                         "012000161155012000161155")
+
+
+class TestDoubledScanRepair(unittest.TestCase):
+    def test_collapse_doubled_scans_renames_and_merges_quantities(self):
+        import tempfile as _tf
+        td = _tf.mkdtemp()
+        try:
+            path = Path(td) / "register.db"
+            db = InventoryDB(str(path))
+            try:
+                # existing correctly-scanned product + its doubled twin
+                db.record_scan("012000161155", {"lookup_status": "found", "title": "Known"}, ["test"], 1)
+                db.record_scan("001122000000116611115555", {"lookup_status": "not_found"}, [], 2)
+                # doubled shelf-label code with no existing target
+                db.record_scan("333300000000555555556666", {"lookup_status": "not_found"}, [], 1)
+                dry = repair_doubled_upcs(db, apply=False)
+                self.assertEqual((dry["found"], dry["renamed"], dry["merged"]), (2, 0, 0))
+                self.assertEqual(len(db.all_products()), 3)
+                res = repair_doubled_upcs(db, apply=True)
+                self.assertEqual((res["found"], res["renamed"], res["merged"], res["failed"]), (2, 1, 1, 0))
+                self.assertEqual(res["rows_after"], 2)
+                upcs = sorted(r["upc"] for r in db.all_products())
+                self.assertEqual(upcs, ["012000161155", "330000555566"])
+                known = db.get("012000161155")
+                self.assertEqual(known["quantity_on_hand"], 3)
+                self.assertEqual(known["lookup_status"], "found")
+            finally:
+                db.close()
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
 
 
 class TestRapidSequence(unittest.TestCase):

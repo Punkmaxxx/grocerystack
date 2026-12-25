@@ -32,6 +32,7 @@
     "inventory_qt/tests/test_workflow_tools.py",
     "inventory_qt/workflow_tools.py",
     "price_batches_ui.py",
+    "repair_doubled_scans.py",
     "scanner_app.py",
     "spoilage_bridge.py",
     "suiteqt/__init__.py",
