@@ -246,7 +246,7 @@ class ProductDetailsDialog(BaseDialog):
 
         btns = []
         self.save_close_btn = button(
-            "Save & close", lambda: self._save(close_after=True), "primary")
+            "Save && close", lambda: self._save(close_after=True), "primary")
         btns.append(self.save_close_btn)
         self.save_btn = button("Save changes", lambda: self._save())
         btns.append(self.save_btn)

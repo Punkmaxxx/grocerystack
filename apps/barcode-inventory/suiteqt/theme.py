@@ -426,11 +426,11 @@ QFrame#card, QFrame#tableCard, QFrame#panel {{
 QFrame#hline {{ background: {p['separator']}; max-height: 1px; min-height: 1px; border: 0; }}
 QPushButton, QToolButton {{
     background: {p['card']}; color: {p['text']}; border: 1px solid {p['border']};
-    border-radius: 6px; padding: 5px 10px; font-weight: 500;
+    border-radius: 6px; padding: 4px 9px; font-size: {px(0.84)}; font-weight: 400;
 }}
 QPushButton:hover, QToolButton:hover {{ background: {p['sidebar']}; }}
 QPushButton:pressed, QToolButton:pressed {{ background: {p['border']}; }}
-QPushButton#primary {{ background: {p['accent']}; border-color: {p['accent']}; color: {p['checked_fg']}; font-weight: 600; }}
+QPushButton#primary {{ background: {p['accent']}; border-color: {p['accent']}; color: {p['checked_fg']}; font-weight: 500; }}
 QPushButton#primary:hover {{ background: {p['accent_hover']}; border-color: {p['accent_hover']}; }}
 QPushButton#primary:disabled {{ background: {p['primary_disabled_bg']}; border-color: {p['primary_disabled_bg']}; color: {p['primary_disabled_fg']}; }}
 QPushButton#link {{ background: transparent; border: 0; color: {p['accent']}; padding: 2px 6px; }}
