@@ -28,6 +28,7 @@ for _p in (str(APP_DIR), str(REPO)):
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit  # noqa: E402
 
 from suiteqt.theme import apply_theme  # noqa: E402
@@ -682,6 +683,68 @@ class TestScanningAndLookup(QtInventoryCase):
         w._manual_add()
         self.assertEqual(w.db.get(UPC_D)["quantity_on_hand"], 1)
         self.assertEqual(w.db.get(UPC_C)["quantity_on_hand"], 1)
+
+    def test_real_keyboard_bursts_queue_across_databases_fifo(self):
+        import time as _time
+        calls = []
+
+        def provider(code):
+            calls.append(code)
+            _time.sleep(0.05)
+            return ({"lookup_status": "found", "title": f"Found {code}",
+                     "lookup_sources": "burst-probe"}, ["burst-probe"])
+
+        self.create_aisles("Default", "Dairy")
+        w = self.make_window(label="Default", lookup_provider=provider,
+                             lookup_retry_delay=0)
+        w.show()
+        APP.processEvents()
+        w.table.setFocus()
+        APP.processEvents()
+        self.assertTrue(w.table.hasFocus())
+        # HID-style rapid keystrokes delivered while the table (not a line
+        # edit) has focus must queue against the current database.
+        QTest.keyClicks(w.table, UPC_A)
+        QTest.keyClick(w.table, Qt.Key.Key_Return)
+        QTest.keyClicks(w.table, UPC_B)
+        QTest.keyClick(w.table, Qt.Key.Key_Return)
+        APP.processEvents()
+        self.assertEqual(w.db.pending_lookups(), [UPC_A, UPC_B])
+        self.assertEqual(sorted(w._pending_jobs.get("default", {})), [UPC_A, UPC_B])
+        # Switching aisle mid-queue keeps the first database's jobs and
+        # queues the next burst against the newly selected database.
+        w._switch_db("Dairy")
+        APP.processEvents()
+        self.assertEqual(w.label, "Dairy")
+        QTest.keyClicks(w.table, UPC_C)
+        QTest.keyClick(w.table, Qt.Key.Key_Return)
+        APP.processEvents()
+        self.assertEqual(w.db.pending_lookups(), [UPC_C])
+        self.assertEqual(sorted(w._pending_jobs.keys()), ["dairy", "default"])
+        self.assertTrue(w._process_lookup_queue_until_idle(timeout=8.0))
+        self.assertEqual(calls, [UPC_A, UPC_B, UPC_C])
+        reg = idb.DatabaseRegistry(base_dir=self.dbdir)
+        default_db = reg.open("Default")
+        try:
+            self.assertEqual(default_db.get(UPC_A)["title"], f"Found {UPC_A}")
+            self.assertEqual(default_db.get(UPC_B)["title"], f"Found {UPC_B}")
+            self.assertEqual(default_db.pending_lookups(), [])
+            self.assertIsNone(default_db.get(UPC_C))
+        finally:
+            default_db.close()
+        self.assertEqual(w.db.get(UPC_C)["title"], f"Found {UPC_C}")
+        self.assertEqual(w.db.pending_lookups(), [])
+        # Typing into the scan entry and pressing Enter still routes through
+        # the manual-add path (not double-recorded by the burst filter).
+        w.scan_entry.setFocus()
+        APP.processEvents()
+        QTest.keyClicks(w.scan_entry, UPC_D)
+        QTest.keyClick(w.scan_entry, Qt.Key.Key_Return)
+        APP.processEvents()
+        self.assertEqual(w.scan_entry.text(), "")
+        self.assertTrue(w._process_lookup_queue_until_idle(timeout=8.0))
+        self.assertEqual(w.db.get(UPC_D)["title"], f"Found {UPC_D}")
+        self.assertEqual(w.db.get(UPC_D)["quantity_on_hand"], 1)
 
     def test_scan_provider_error_marks_not_found_and_logs_note(self):
         def provider(code):

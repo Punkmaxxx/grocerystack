@@ -530,6 +530,32 @@ class InventoryNewWaveTests(unittest.TestCase):
         self.assertFalse(w.db.get(UPC_OK)["discontinued"])
         self.assertFalse(w.db.get(UPC_LOW)["discontinued"])
 
+        # bulk manually-populated context/menu actions (mark + clear)
+        self.assertIsInstance(w.mark_manually_populated_action, QAction)
+        self.assertIsInstance(w.clear_manually_populated_action, QAction)
+        w._select_codes([UPC_OK, UPC_LOW])
+        self.assertTrue(w.mark_manually_populated_action.isEnabled())
+        self.assertTrue(w.clear_manually_populated_action.isEnabled())
+        self.assertEqual(w._mark_manually_populated_selected(), 2)
+        self.assertEqual(w.db.get(UPC_OK)["manually_populated"], 1)
+        self.assertEqual(w.db.get(UPC_LOW)["manually_populated"], 1)
+        w._select_codes([UPC_OK, UPC_LOW])
+        self.assertEqual(w._clear_manually_populated_selected(), 2)
+        self.assertEqual(w.db.get(UPC_OK)["manually_populated"], 0)
+        self.assertEqual(w.db.get(UPC_LOW)["manually_populated"], 0)
+        # right-click context actions advertise manual populate mark/clear
+        w._select_codes([UPC_OK])
+        ctx = {label: (fn, enabled) for label, fn, enabled in w._context_menu_actions()}
+        self.assertIn("Mark manually populated", ctx)
+        self.assertIn("Clear manually populated", ctx)
+        self.assertTrue(ctx["Mark manually populated"][1])
+        ctx["Mark manually populated"][0]()
+        self.assertEqual(w.db.get(UPC_OK)["manually_populated"], 1)
+        w._select_codes([UPC_OK])
+        ctx = {label: (fn, enabled) for label, fn, enabled in w._context_menu_actions()}
+        ctx["Clear manually populated"][0]()
+        self.assertEqual(w.db.get(UPC_OK)["manually_populated"], 0)
+
         # bulk set category via dynamic submenu
         if not w.category_reg.list_categories():
             w.add_category("Snacks")

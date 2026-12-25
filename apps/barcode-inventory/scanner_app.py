@@ -2465,6 +2465,7 @@ class ScannerApp:
         scroll.pack(side="right", fill="y")
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<Button-3>", self._show_tree_context_menu)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_selection)
 
         # Alternating row colors + Not found highlight + audit catalog highlights
@@ -2715,6 +2716,41 @@ class ScannerApp:
         return codes[0] if codes else None
 
     # ------------------------------------------------------------------
+    # Right-click context actions on the product table (bulk-friendly)
+    # ------------------------------------------------------------------
+    def _tree_context_menu_entries(self) -> list[tuple[str, object, bool]]:
+        codes = self._selected_codes()
+        writable = (bool(codes) and not self._is_all_databases()
+                    and self._workflow_write_ok("edit products"))
+        return [
+            ("Mark manually populated",
+             lambda: self._set_selected_manually_populated(1), writable),
+            ("Clear manually populated",
+             lambda: self._set_selected_manually_populated(0), writable),
+        ]
+
+    def _show_tree_context_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            if iid not in self.tree.selection():
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+                self._on_tree_selection()
+        if not self._selected_codes():
+            return "break"
+        menu = tk.Menu(self.root, tearoff=0, bg=MAC["card"], fg=MAC["text"],
+                       font=MAC["font"] + (11,),
+                       activebackground=MAC["accent"], activeforeground="white")
+        for label, callback, enabled in self._tree_context_menu_entries():
+            menu.add_command(label=label, command=callback,
+                             state=("normal" if enabled else "disabled"))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    # ------------------------------------------------------------------
     # Inline category picker in the main screen (selected row)
     # ------------------------------------------------------------------
     def _refresh_table_category_choices(self) -> list[str]:
@@ -2798,6 +2834,50 @@ class ScannerApp:
                 self.tree.selection_set(still)
                 self.tree.focus(codes[0])
                 self._on_tree_selection()
+
+    def _set_manually_populated(self, codes: list[str], value) -> int:
+        """Bulk mark/clear manually-populated products (rows kept, history kept)."""
+        if self._guard_all_databases("edit products"):
+            return 0
+        if not self._workflow_write_ok("edit products"):
+            return 0
+        flag = 1 if value else 0
+        changed = 0
+        for code in codes:
+            row = self.db.get(code)
+            if not row:
+                continue
+            if coerce_flag_safe(row.get("manually_populated")) == flag:
+                continue
+            try:
+                self.db.update_fields(code, {"manually_populated": flag})
+                changed += 1
+            except Exception as exc:
+                self._log(f"{code}: manually populated update failed: {exc}")
+        if changed:
+            noun = "product" if changed == 1 else "products"
+            if flag:
+                self._log(f"Marked {changed} {noun} manually populated.")
+            else:
+                self._log(f"Cleared manually populated on {changed} {noun}.")
+        elif len(codes) == 1:
+            state = "manually populated" if flag else "not manually populated"
+            self._log(f"{codes[0]}: already {state}.")
+        self.refresh_list(prefer_code=codes[0])
+        if len(codes) > 1:
+            still = [code for code in codes if self.tree.exists(code)]
+            if still:
+                self.tree.selection_set(still)
+                self.tree.focus(codes[0])
+                self._on_tree_selection()
+        return changed
+
+    def _set_selected_manually_populated(self, value) -> int:
+        codes = self._selected_codes()
+        if not codes:
+            self._log("Select at least one product row first.")
+            return 0
+        return self._set_manually_populated(codes, value)
 
     def _on_tree_selection(self, event=None) -> None:
         if self._is_all_databases():

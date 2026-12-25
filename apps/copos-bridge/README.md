@@ -90,7 +90,7 @@ Suite desktop apps.
   text; overrides `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_bridge_qt/tests` (**40/40**) and `… -s suiteqt/tests` (**53/53**).
+  copos_bridge_qt/tests` (**40/40**) and `… -s suiteqt/tests` (**54/54**).
   Needs PySide6. `test_copos_bridge.py` (**55/55**) + integration (**1**) stays
   green with `xvfb-run -a python3 -m unittest test_copos_bridge
   test_integration_copos_sim -q`.

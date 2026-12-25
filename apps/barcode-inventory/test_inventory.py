@@ -4515,6 +4515,33 @@ class TestManualPopulatedGui(unittest.TestCase):
         self.root.update()
         self.assertNotIn("not-found", self.app.tree.item("012000161001")["tags"])
 
+    def test_tree_context_menu_marks_and_clears_manually_populated_in_bulk(self):
+        self.app.refresh_list()
+        self.app.tree.selection_set(("012000161001", "012000161002"))
+        self.app._on_tree_selection()
+        self.root.update()
+        self.assertNotEqual(self.app.tree.bind("<Button-3>"), "")
+        entries = {label: (cb, enabled)
+                   for label, cb, enabled in self.app._tree_context_menu_entries()}
+        self.assertIn("Mark manually populated", entries)
+        self.assertIn("Clear manually populated", entries)
+        self.assertTrue(entries["Mark manually populated"][1])
+        # Clear first (item 1001 starts manually populated), then mark both.
+        entries["Clear manually populated"][0]()
+        self.assertEqual(self.app.db.get("012000161001")["manually_populated"], 0)
+        self.assertIn("not-found", self.app.tree.item("012000161001")["tags"])
+        self.app.tree.selection_set(("012000161001", "012000161002"))
+        self.app._on_tree_selection()
+        entries = {label: (cb, enabled)
+                   for label, cb, enabled in self.app._tree_context_menu_entries()}
+        entries["Mark manually populated"][0]()
+        self.assertEqual(self.app.db.get("012000161001")["manually_populated"], 1)
+        self.assertEqual(self.app.db.get("012000161002")["manually_populated"], 1)
+        self.assertNotIn("not-found", self.app.tree.item("012000161001")["tags"])
+        row = self.app.db.get("012000161002")
+        self.assertEqual(row["lookup_status"], "found")
+        self.assertEqual(row["title"], "Identified Item")
+
 
 class TestTreeHeaderInteractions(unittest.TestCase):
     def setUp(self):

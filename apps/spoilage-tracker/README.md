@@ -155,7 +155,7 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   spoilage_qt/tests` (**53/53**) and `QT_QPA_PLATFORM=offscreen python3 -m
-  unittest discover -s suiteqt/tests` (**53/53**). Needs PySide6. The
+  unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6. The
   existing `test_spoilage.py` (**58/58**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`

@@ -51,7 +51,7 @@ only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
   workflow UI, cross-app integration; CoPOS scenarios skip when sibling repos
   are absent).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_sim_qt/tests` (**39/39**) and `… -s suiteqt/tests` (**53/53**). Needs
+  copos_sim_qt/tests` (**39/39**) and `… -s suiteqt/tests` (**54/54**). Needs
   PySide6. `test_copos_sim.py` (**42/42**, `xvfb-run -a python3 -m unittest
   test_copos_sim -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime
