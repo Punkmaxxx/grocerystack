@@ -106,7 +106,11 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   returns to the normal view. Sorting always groups unknown/no-info rows after
   identified/manual rows in both ascending and descending order, so blank
   titles no longer sort to the top. Works in single-database and All databases
-  views; the chip count reflects the current search result.
+  views; the chip count reflects the current search result. **Identified counts
+  treat manually populated rows as identified** (`lookup_status` found OR
+  `manually_populated` set) in the header stats, All databases stats, Missing
+  info filter, and web `/inventory/` state/server stats — matching the
+  Not found classification everywhere.
 - **Parity fixes**: Audit inventory defaults to the sibling Spoilage Tracker
   store and **Open Spoilage check ↗** launches it; scanner bursts work while
   the product table has focus; the audit count dialog detects a scanner burst

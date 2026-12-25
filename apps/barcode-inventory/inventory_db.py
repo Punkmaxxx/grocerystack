@@ -2309,8 +2309,14 @@ class InventoryDB:
         with self._lock:
             total, found, qty = self.conn.execute(
                 """SELECT COUNT(*),
-                          COALESCE(SUM(lookup_status='found'),0),
-                          COALESCE(SUM(quantity_on_hand),0)
+                          COALESCE(SUM(CASE
+                              WHEN LOWER(TRIM(COALESCE(lookup_status, ''))) = 'found'
+                                OR LOWER(TRIM(CAST(manually_populated AS TEXT)))
+                                   IN ('1', 'true', 'yes', 'on')
+                                OR (TYPEOF(manually_populated) IN ('integer', 'real')
+                                    AND manually_populated <> 0)
+                              THEN 1 ELSE 0 END), 0),
+                          COALESCE(SUM(quantity_on_hand), 0)
                    FROM products""").fetchone()
         return {"products": total, "identified": found, "units": qty}
 

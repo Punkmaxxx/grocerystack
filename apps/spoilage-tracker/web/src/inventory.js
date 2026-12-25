@@ -133,7 +133,8 @@ export async function handleInventoryState(env, url, auth = null) {
     products = (res.results || []).map(mapProduct);
   }
   const categories = await loadCategories(env);
-  const identified = products.filter((p) => p.lookup_status === "found").length;
+  const identified = products.filter((p) =>
+    p.lookup_status === "found" || Boolean(Number(p.manually_populated || 0))).length;
   return json({
     databases,
     categories,

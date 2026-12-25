@@ -152,6 +152,8 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.match(invJs, /\["notfound", "missing", "low", "discontinued"\]/);
   assert.match(invJs, /const ua = productIsNotFound\(a\) \? 1 : 0/);
   assert.match(invJs, /function toggleQuickFilter\(key\)/);
+  assert.ok(invJs.includes("identified: state.products.filter((p) => !productIsNotFound(p)).length"));
+  assert.ok(invJs.includes("if (!productIsNotFound(p)) identified += 1;"));
   assert.match(invJs, /function exportSelectedData\(fmt\)/);
   assert.match(invJs, /inventory-selected-\$\{stamp\}/);
   assert.match(invJs, /el\.matchCount\.textContent/);
@@ -231,6 +233,6 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v56|groceryslim-shell-v6)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v57|groceryslim-shell-v7)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

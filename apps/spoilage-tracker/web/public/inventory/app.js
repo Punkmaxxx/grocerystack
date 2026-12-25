@@ -533,7 +533,7 @@ function effectivePermissions() {
   function recomputeStats() {
     state.stats = {
       products: state.products.length,
-      identified: state.products.filter((p) => p.lookup_status === "found").length,
+      identified: state.products.filter((p) => !productIsNotFound(p)).length,
       units: state.products.reduce((a, p) => a + Number(p.quantity_on_hand || 0), 0),
     };
   }
@@ -4372,7 +4372,7 @@ function effectivePermissions() {
     let identified = 0;
     let units = 0;
     for (const p of products || []) {
-      if (p.lookup_status === "found" || p.title || p.brand) identified += 1;
+      if (!productIsNotFound(p)) identified += 1;
       units += Number(p.quantity_on_hand || 0);
     }
     return { products: (products || []).length, identified, units };

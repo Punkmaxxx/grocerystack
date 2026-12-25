@@ -781,7 +781,7 @@ class InventoryMainWindow(QMainWindow):
             s = {
                 "products": len(rows),
                 "identified": sum(1 for r in rows
-                                  if r.get("lookup_status") == "found"),
+                                  if not needs_lookup_highlight(r)),
                 "units": sum(int(r.get("quantity_on_hand") or 0) for r in rows),
             }
         else:
@@ -890,7 +890,7 @@ class InventoryMainWindow(QMainWindow):
             return True
         if "missing" in active:
             complete = (
-                row.get("lookup_status") == "found"
+                not needs_lookup_highlight(row)
                 and bool(row.get("brand")) and bool(row.get("vendor"))
                 and bool(row.get("category"))
                 and row.get("cost") not in (None, "")

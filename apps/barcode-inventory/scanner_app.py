@@ -2540,7 +2540,8 @@ class ScannerApp:
             rows = self._all_rows or []
             s = {
                 "products": len(rows),
-                "identified": sum(1 for r in rows if r.get("lookup_status") == "found"),
+                "identified": sum(1 for r in rows
+                                  if not needs_lookup_highlight(r)),
                 "units": sum(int(r.get("quantity_on_hand") or 0) for r in rows),
             }
         else:

@@ -1275,6 +1275,21 @@ class TestNotFoundVisibility(WaveCase):
         self.assertEqual([r["upc"] for r in sort_rows(rows, "title", True)],
                          ["a", "b"])
 
+    def test_manually_populated_counts_as_identified_in_stats(self):
+        w = self.make_window()
+        self.seed(w, "Default", UPC_A, title="Online", lookup_status="found", qty=2)
+        self.seed(w, "Default", UPC_B, title="Manual", lookup_status="not_found", qty=1)
+        w.db.update_fields(UPC_B, {"manually_populated": 1}, history=False)
+        self.seed(w, "Dairy", UPC_C, title="Unknown", lookup_status="not_found",
+                  manually_populated=0, qty=1)
+        w._refresh_db_choices()
+        w.db_combo.setCurrentText("Default")
+        w.refresh_list()
+        self.assertEqual(w.db.stats()["identified"], 2)
+        self.assertIn("2 products  ·  2 identified", w.stats_label.text())
+        w.db_combo.setCurrentText(ALL_DATABASES_LABEL)
+        self.assertIn("3 products  ·  2 identified", w.stats_label.text())
+
 
 if __name__ == "__main__":
     unittest.main()

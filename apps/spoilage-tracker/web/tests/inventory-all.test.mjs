@@ -70,6 +70,24 @@ test("inventory state exposes combined read-only All databases view", async () =
   assert.ok(calls.some((c) => c.sql.includes("JOIN inventory_databases d ON d.slug = p.db_slug")));
 });
 
+test("inventory state counts manually populated rows as identified", async () => {
+  const manual = {
+    ...PRODUCT_B, upc: "012000161002", lookup_status: "not_found",
+    manually_populated: 1, quantity_on_hand: 1, shelf_stock: 1, back_stock: 0,
+  };
+  const unknown = {
+    ...PRODUCT_B, upc: "012000161003", lookup_status: "not_found",
+    manually_populated: 0, quantity_on_hand: 2, shelf_stock: 2, back_stock: 0,
+  };
+  const { env } = fakeEnv([PRODUCT_A, manual, unknown]);
+  const resp = await handleInventoryState(env, new URL(`https://x.test/api/inventory/state?db=${ALL_DATABASES_SLUG}`));
+  assert.equal(resp.status, 200);
+  const data = await resp.json();
+  assert.equal(data.stats.products, 3);
+  assert.equal(data.stats.identified, 2, "found + manually populated count as identified; unknown does not");
+  assert.equal(data.stats.units, 8);
+});
+
 test("inventory state still returns a single selected database normally", async () => {
   const { env } = fakeEnv([PRODUCT_A, PRODUCT_B]);
   const resp = await handleInventoryState(env, new URL("https://x.test/api/inventory/state?db=a"));
