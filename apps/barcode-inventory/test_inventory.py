@@ -1990,6 +1990,8 @@ class FakeCloud:
                 return self._sync_lookup(payload or {})
             if method == "POST" and route == "/api/inventory/scan":
                 return self._scan(payload or {})
+            if method == "POST" and route == cloud_agent.BULK_QTY_PATH:
+                return self._bulk_qty(payload or {})
             if route == "/api/inventory/categories":
                 if method == "PATCH":
                     return self._rename_category(payload or {})
@@ -2294,6 +2296,75 @@ class FakeCloud:
         row["updated_by"] = "Main Desktop"
         self.mutation_log.append((oid, "patch"))
         resp = {"product": dict(row)}
+        if oid:
+            self.ops[oid] = json.loads(json.dumps(resp))
+        self._maybe_fail()
+        return resp
+
+    def _bulk_qty(self, payload: dict) -> dict:
+        oid = str(payload.get("op_id") or "")
+        if oid and oid in self.ops:
+            return json.loads(json.dumps(self.ops[oid]))
+        labels = {"quantity_on_hand": "Quantity on hand",
+                  "shelf_stock": "Shelf stock", "back_stock": "Back stock"}
+        results = []
+        for raw in payload.get("items") or []:
+            slug = str((raw or {}).get("db_slug") or "")
+            upc = str((raw or {}).get("upc") or "")
+            row = self.products.get(f"{slug}:{upc}")
+            if not row or int(row.get("deleted") or 0):
+                results.append({"db_slug": slug, "upc": upc,
+                                "status": "not_found",
+                                "message": "Product not found."})
+                continue
+            updates = {k: raw[k] for k in
+                       ("quantity_on_hand", "shelf_stock", "back_stock")
+                       if k in raw}
+            base = raw.get("base_fields")
+            conflicts = []
+            if isinstance(base, dict) and base and not payload.get("force"):
+                for field, value in updates.items():
+                    if field not in base:
+                        continue
+                    if not cloud_agent._field_equal(field, row.get(field),
+                                                    base.get(field)):
+                        conflicts.append({
+                            "field": field, "label": labels.get(field, field),
+                            "base_value": base.get(field),
+                            "current_value": row.get(field),
+                            "updated_by": row.get("updated_by") or "",
+                            "updated_at": row.get("updated_at") or "",
+                        })
+            if conflicts:
+                results.append({
+                    "db_slug": slug, "upc": upc, "status": "conflict",
+                    "message": "conflict", "product": dict(row),
+                    "conflicts": conflicts,
+                    "conflict": {
+                        "db_slug": slug, "upc": upc,
+                        "current_rev": int(row.get("rev") or 0),
+                        "updated_by": row.get("updated_by") or "",
+                        "updated_at": row.get("updated_at") or "",
+                    },
+                })
+                continue
+            changed = False
+            for field, value in updates.items():
+                row[field] = max(0, int(value or 0))
+                changed = True
+            if not changed:
+                results.append({"db_slug": slug, "upc": upc,
+                                "status": "unchanged",
+                                "product": dict(row)})
+                continue
+            row["rev"] = self._next_rev()
+            row["updated_at"] = self._now()
+            row["updated_by"] = "Main Desktop"
+            results.append({"db_slug": slug, "upc": upc, "status": "updated",
+                            "product": dict(row)})
+            self.mutation_log.append((str(raw.get("op_id") or ""),
+                                      "bulk-qty"))
+        resp = {"ok": True, "results": results}
         if oid:
             self.ops[oid] = json.loads(json.dumps(resp))
         self._maybe_fail()
@@ -2967,6 +3038,154 @@ class TestCloudAgent(CloudAgentTestCase):
         self.assertEqual(agent.pending_ops(), [])
         self.assertEqual(
             self.cloud.products[f"{slug}:111111111111"]["quantity_on_hand"], 2)
+
+    def test_bulk_quantity_edits_flush_in_one_batch_request(self):
+        label = "Bulk Qty"
+        slug = "bulk-qty"
+        self.cloud.add_database(slug, label, 0)
+        upcs = ["111111111111", "222222222222", "333333333333",
+                "444444444444", "555555555555"]
+        for upc in upcs:
+            self.cloud.seed_from_local(
+                slug, self.seed_local(label, upc, qty=1, title=f"Item {upc}"))
+        agent = self.agent()
+        wrapped = cloud_agent.SyncedInventoryDB(
+            str(cloud_sync.local_db_path(self.registry, slug)), agent,
+            slug, label)
+        try:
+            result = wrapped.set_many_quantities(upcs, 9)
+            self.assertEqual(result["updated"], 5)
+            self.assertEqual(result["skipped"], 0)
+            self.assertEqual(result["failures"], [])
+            self.assertEqual(len(agent.pending_ops()), 5)
+        finally:
+            wrapped.close()
+        out = agent.flush_outbox()
+        self.assertFalse(out["network_error"])
+        self.assertEqual(out["flushed"], 5)
+        self.assertEqual(out["network_error"], False)
+        self.assertEqual(agent.pending_ops(), [])
+        batch_calls = [c for c in self.cloud.calls
+                       if c[0] == "POST" and c[1] == cloud_agent.BULK_QTY_PATH]
+        self.assertEqual(len(batch_calls), 1)
+        self.assertEqual(len(batch_calls[0][2].get("items") or []), 5)
+        individual_patches = [c for c in self.cloud.calls if c[0] == "PATCH"
+                              and c[1].startswith("/api/inventory/products/")]
+        self.assertEqual(individual_patches, [])
+        for upc in upcs:
+            row = self.cloud.products[f"{slug}:{upc}"]
+            self.assertEqual(row["quantity_on_hand"], 9)
+            self.assertEqual(row["shelf_stock"] + row["back_stock"], 9)
+        db = self.local_db(label)
+        try:
+            for upc in upcs:
+                self.assertEqual(db.get(upc)["quantity_on_hand"], 9)
+        finally:
+            db.close()
+        # Re-applying the same quantity queues nothing.
+        wrapped = cloud_agent.SyncedInventoryDB(
+            str(cloud_sync.local_db_path(self.registry, slug)), agent,
+            slug, label)
+        try:
+            again = wrapped.set_many_quantities(upcs, 9)
+            self.assertEqual(again["updated"], 0)
+            self.assertEqual(again["skipped"], 5)
+            self.assertEqual(agent.pending_ops(), [])
+        finally:
+            wrapped.close()
+
+    def test_pause_interrupts_bulk_outbox_flush_between_batches(self):
+        label = "Bulk Pause"
+        slug = "bulk-pause"
+        self.cloud.add_database(slug, label, 0)
+        total = cloud_agent.BULK_QTY_BATCH_SIZE + 5
+        upcs = [f"99{i:010d}" for i in range(1, total + 1)]
+        for upc in upcs:
+            self.cloud.seed_from_local(
+                slug, self.seed_local(label, upc, qty=1, title=f"Item {upc}"))
+        agent = self.agent()
+        wrapped = cloud_agent.SyncedInventoryDB(
+            str(cloud_sync.local_db_path(self.registry, slug)), agent,
+            slug, label)
+        try:
+            result = wrapped.set_many_quantities(upcs, 7)
+            self.assertEqual(result["updated"], total)
+            self.assertEqual(len(agent.pending_ops()), total)
+        finally:
+            wrapped.close()
+        original = self.cloud
+        paused = []
+
+        def request(method, path, payload=None, timeout=20):
+            res = original(method, path, payload, timeout=timeout)
+            if (method == "POST" and path == cloud_agent.BULK_QTY_PATH
+                    and not paused):
+                paused.append(path)
+                agent.pause()  # simulate Sync Data's pause(wait=True)
+            return res
+        agent._request_fn = request
+        first = agent.flush_outbox()
+        self.assertTrue(first["paused"], first)
+        self.assertEqual(first["flushed"], cloud_agent.BULK_QTY_BATCH_SIZE)
+        self.assertEqual(len(agent.pending_ops()), 5)
+        batch_calls = [c for c in self.cloud.calls
+                       if c[1] == cloud_agent.BULK_QTY_PATH]
+        self.assertEqual(len(batch_calls), 1)
+        # Resume drains the rest in a second batch instead of stalling.
+        agent.resume(reload=False)
+        second = agent.flush_outbox()
+        self.assertFalse(second["paused"])
+        self.assertEqual(second["flushed"], 5)
+        self.assertEqual(agent.pending_ops(), [])
+        batch_calls = [c for c in self.cloud.calls
+                       if c[1] == cloud_agent.BULK_QTY_PATH]
+        self.assertEqual(len(batch_calls), 2)
+        for upc in upcs:
+            self.assertEqual(
+                self.cloud.products[f"{slug}:{upc}"]["quantity_on_hand"], 7)
+
+    def test_bulk_quantity_conflict_adopts_cloud_and_keeps_other_items(self):
+        label = "Bulk Conflict"
+        slug = "bulk-conflict"
+        self.cloud.add_database(slug, label, 0)
+        upcs = ["111111111111", "222222222222"]
+        for upc in upcs:
+            self.cloud.seed_from_local(
+                slug, self.seed_local(label, upc, qty=1, title=f"Item {upc}"))
+        agent = self.agent()
+        wrapped = cloud_agent.SyncedInventoryDB(
+            str(cloud_sync.local_db_path(self.registry, slug)), agent,
+            slug, label)
+        try:
+            result = wrapped.set_many_quantities(upcs, 5)
+            self.assertEqual(result["updated"], 2)
+        finally:
+            wrapped.close()
+        # Another employee changes the first product's count on the web.
+        self.cloud.remote_scan(slug, upcs[0], 19)
+        out = agent.flush_outbox()
+        # First product conflicts on quantity, keeps the cloud count, and
+        # retries the non-conflicting shelf_stock field as its own op; the
+        # second product applies in the original batch.
+        self.assertEqual(out["flushed"], 2)
+        self.assertEqual(out["dropped"], 1)
+        self.assertTrue(any("Cloud conflict for 111111111111" in w
+                            for w in out["warnings"]), out["warnings"])
+        self.assertTrue(any("saving other fields" in w
+                            for w in out["warnings"]), out["warnings"])
+        self.assertEqual(agent.pending_ops(), [])
+        self.assertEqual(
+            self.cloud.products[f"{slug}:{upcs[0]}"]["quantity_on_hand"], 20)
+        self.assertEqual(
+            self.cloud.products[f"{slug}:{upcs[0]}"]["shelf_stock"], 5)
+        self.assertEqual(
+            self.cloud.products[f"{slug}:{upcs[1]}"]["quantity_on_hand"], 5)
+        db = self.local_db(label)
+        try:
+            self.assertEqual(db.get(upcs[0])["quantity_on_hand"], 20)
+            self.assertEqual(db.get(upcs[1])["quantity_on_hand"], 5)
+        finally:
+            db.close()
 
     def test_wipe_refresh_resets_state_and_clears_outbox(self):
         slug = "chips"

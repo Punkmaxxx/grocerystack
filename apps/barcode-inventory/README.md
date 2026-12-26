@@ -715,7 +715,16 @@ participating in the shared multi-user cloud without manual clicks:
   locally), replays any non-conflicting fields, and logs an Activity warning;
   edits to different fields merge. Repeated scans of the same UPC coalesce
   into one delta; deleting an
-  item supersedes its queued scan/edit ops. Offline or 5xx failures keep the
+  item supersedes its queued scan/edit ops. Bulk quantity changes write the
+  local rows under one agent lock and persist the outbox once
+  (`SyncedInventoryDB.set_many_quantities` → `CloudAgent.enqueue_edits`),
+  skipping rows already at the target quantity. The agent flushes up to 40
+  leading distinct `qty` ops per batched
+  `POST /api/inventory/products/quantity-batch` request (falling back to
+  individual PATCHes against older Workers), reports
+  `Cloud sync: syncing — N queued` progress, and yields between batches when
+  paused for manual **Sync Data**, so large bulk edits drain quickly and Run
+  Sync does not freeze. Offline or 5xx failures keep the
   queue and retry with backoff across app restarts; a 401/403 keeps the queue
   and shows an auth warning (fix the token in Sync Data); explicit 4xx
   rejections or rows deleted on the cloud are dropped with an Activity Log
@@ -766,8 +775,8 @@ to the SQLite databases and are git-ignored with the rest of `databases/`.
 ## Tests
 
 ```bash
-python3 -m unittest test_inventory -v   # 176 offline tests, incl. mocked-HTTP lookup mapping, burst/keyboard queue integration, bulk re-lookup/delete/qty/move selection, all-databases view, data-quality reports/enrichment core + Xvfb GUI, workflow client/UI + per-aisle permissions + Xvfb GUI, schema migration, category registry rename/remove + cloud category sync, discontinued flag, manually-populated right-click bulk actions, multi-select undo history, stock warning (also runs under pytest if installed)
-# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 189, suiteqt/tests 54
+python3 -m unittest test_inventory -v   # 179 offline tests, incl. mocked-HTTP lookup mapping, burst/keyboard queue integration, bulk re-lookup/delete/qty/move selection, all-databases view, data-quality reports/enrichment core + Xvfb GUI, workflow client/UI + per-aisle permissions + Xvfb GUI, schema migration, category registry rename/remove + cloud category sync, discontinued flag, manually-populated right-click bulk actions, multi-select undo history, bulk outbox batching/pause/conflict sync, stock warning (also runs under pytest if installed)
+# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 192, suiteqt/tests 54
 ```
 
 ## Troubleshooting

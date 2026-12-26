@@ -11,7 +11,7 @@ import {
   parseFieldMeta, fieldLabel, valuesEqual,
 } from "./fields.js";
 import { logActivity, actorLabel } from "./users.js";
-import { recordEdit, getHistoryRow, deleteHistoryRow } from "./history.js";
+import { recordEdit, getHistoryRow, deleteHistoryRow, historyUsername, HISTORY_KEEP_PER_USER } from "./history.js";
 import { notifyEditConflict } from "./workflow.js";
 
 const TEXT_FIELDS = [
@@ -370,6 +370,218 @@ export async function handleScan(request, env, auth = null) {
   });
   const resp = { product: mapProduct(finalRow), lookup };
   if (auditMode) resp.audit = { ignored: false, added: true, forced: force };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+const BULK_QTY_MAX = 60;
+
+async function runPreparedBatch(env, stmts, size = 80) {
+  for (let i = 0; i < stmts.length; i += size) {
+    await env.DB.batch(stmts.slice(i, i + size));
+  }
+}
+
+// Bulk absolute-quantity apply used by desktop outbox batching. Each item is
+// independent: conflicts / missing rows are reported per product so the
+// desktop can adopt cloud values or drop the matching queued op, while the
+// rest of the batch still applies atomically in one SQL batch.
+export async function handleBulkQuantityBatch(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const role = auth ? auth.role : "admin";
+  if (role === "readonly") {
+    return apiError("forbidden", "Read-only users cannot edit.", 403);
+  }
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (!rawItems.length) return apiError("bad_input", "No products in batch.", 400);
+  if (rawItems.length > BULK_QTY_MAX) {
+    return apiError("bad_input", `At most ${BULK_QTY_MAX} products per bulk quantity batch.`, 400);
+  }
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+
+  const actor = actorLabel(auth);
+  const now = nowIso();
+  const results = new Array(rawItems.length).fill(null);
+  const prepared = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const raw = rawItems[i] && typeof rawItems[i] === "object" ? rawItems[i] : {};
+    const dbSlug = String(raw.db_slug || raw.db || "").trim();
+    const upc = String(raw.upc || "").trim();
+    if (!dbSlug || !/^\d{4,24}$/.test(upc)) {
+      results[i] = { db_slug: dbSlug, upc, status: "rejected", error: "bad_input", message: "Invalid database or UPC." };
+      continue;
+    }
+    if (!canAccessAisle(auth, dbSlug, "write")) {
+      results[i] = { db_slug: dbSlug, upc, status: "rejected", error: "forbidden", message: "You do not have write access to this aisle database." };
+      continue;
+    }
+    const updates = {};
+    let bad = "";
+    for (const key of QTY_FIELDS) {
+      if (!(key in raw)) {
+        if (key === "quantity_on_hand") { bad = "Quantity on hand is required."; break; }
+        continue;
+      }
+      const qraw = String(raw[key] ?? "").trim();
+      if (qraw === "" && key !== "quantity_on_hand") { updates[key] = 0; continue; }
+      if (!/^\d+$/.test(qraw)) { bad = `${fieldLabel(key)} must be a whole number (0 or more).`; break; }
+      const q = Number(qraw);
+      if (!Number.isSafeInteger(q) || q > MAX_QTY) { bad = `${fieldLabel(key)} is too large.`; break; }
+      updates[key] = q;
+    }
+    if (bad) {
+      results[i] = { db_slug: dbSlug, upc, status: "rejected", error: "bad_input", message: bad };
+      continue;
+    }
+    const baseFields = raw.base_fields && typeof raw.base_fields === "object" && !Array.isArray(raw.base_fields)
+      ? raw.base_fields : null;
+    prepared.push({ idx: i, dbSlug, upc, updates, baseFields });
+  }
+
+  if (prepared.length) {
+    const selects = prepared.map((it) => env.DB.prepare(
+      "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ? AND deleted = 0"
+    ).bind(it.dbSlug, it.upc));
+    const selectOut = await env.DB.batch(selects);
+    const rows = selectOut.map((r) => (r && r.results && r.results[0]) ? r.results[0] : null);
+    const plans = [];
+    for (let j = 0; j < prepared.length; j += 1) {
+      const it = prepared[j];
+      const row = rows[j];
+      if (!row) {
+        results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "not_found", error: "not_found", message: "Product not found." };
+        continue;
+      }
+      const meta = parseFieldMeta(row.field_updates);
+      if (it.baseFields) {
+        const conflicts = detectFieldConflicts({
+          updates: it.updates, baseFields: it.baseFields, existing: row, meta,
+          fallbackActor: row.updated_by || "", fallbackAt: row.updated_at || "",
+        });
+        if (conflicts.length) {
+          const labels = conflicts.map((c) =>
+            `${c.label} (yours ${JSON.stringify(c.base_value)}, now ${JSON.stringify(c.current_value)}` +
+            `${c.updated_by ? ` by ${c.updated_by}` : ""})`).join("; ");
+          const first = conflicts[0];
+          const who = first.updated_by || row.updated_by || "";
+          const msg = `${it.upc}: ${conflicts.length} field(s) changed on another device — ${labels}.`;
+          await notifyEditConflict(env, { auth, other: who, dbSlug: it.dbSlug, upc: it.upc, message: msg });
+          results[it.idx] = {
+            db_slug: it.dbSlug, upc: it.upc, status: "conflict", message: msg,
+            product: mapProduct(row), conflicts,
+            conflict: {
+              db_slug: it.dbSlug, upc: it.upc, current_rev: Number(row.rev || 0),
+              updated_by: who, updated_at: first.updated_at || row.updated_at || "",
+            },
+          };
+          continue;
+        }
+      }
+      const changed = changedUpdateFields(row, it.updates);
+      if (!changed.length) {
+        results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "unchanged", product: mapProduct(row) };
+        continue;
+      }
+      plans.push({ it, row, changed });
+    }
+    if (plans.length) {
+      const rev = await nextRev(env);
+      const stmts = [];
+      for (const plan of plans) {
+        const { it, row, changed } = plan;
+        const fieldUpdates = mergeFieldMeta(row.field_updates, changed, actor, now, rev);
+        const write = { ...it.updates, updated_at: now, updated_by: actor, rev, field_updates: fieldUpdates };
+        const sets = Object.keys(write).map((k) => `${k} = ?`).join(", ");
+        plan.finalRow = { ...row, ...write };
+        stmts.push(env.DB.prepare(
+          `UPDATE inventory_products SET ${sets} WHERE db_slug = ? AND upc = ? AND deleted = 0 AND rev = ?`
+        ).bind(...Object.values(write), it.dbSlug, it.upc, Number(row.rev || 0)));
+      }
+      const updatedOut = await env.DB.batch(stmts);
+      const okPlans = [];
+      for (let k = 0; k < plans.length; k += 1) {
+        const plan = plans[k];
+        const { it } = plan;
+        if (Number(updatedOut[k] && updatedOut[k].meta && updatedOut[k].meta.changes || 0) > 0) {
+          okPlans.push(plan);
+          results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "updated", product: mapProduct(plan.finalRow) };
+          continue;
+        }
+        const latest = await getProductRow(env, it.dbSlug, it.upc);
+        if (!latest) {
+          results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "not_found", error: "not_found", message: "Product not found." };
+        } else {
+          const msg = `${it.upc} changed on another device while saving — reload and try again.`;
+          await notifyEditConflict(env, { auth, other: latest.updated_by || "", dbSlug: it.dbSlug, upc: it.upc, message: msg });
+          results[it.idx] = {
+            db_slug: it.dbSlug, upc: it.upc, status: "conflict", message: msg,
+            product: mapProduct(latest),
+            conflict: {
+              db_slug: it.dbSlug, upc: it.upc, current_rev: Number(latest.rev || 0),
+              updated_by: latest.updated_by || "", updated_at: latest.updated_at || "",
+            },
+          };
+        }
+      }
+      if (okPlans.length) {
+        try {
+          const username = historyUsername(auth);
+          const historyStmts = [];
+          const activityStmts = [];
+          const scopes = new Set();
+          for (const plan of okPlans) {
+            const { it, row, finalRow, changed } = plan;
+            const changes = {};
+            for (const field of changed) {
+              changes[field] = { before: row ? row[field] : null, after: finalRow ? finalRow[field] : null };
+            }
+            const summaryText = inventorySummary("quantity", row, finalRow, changes, it.upc);
+            historyStmts.push(env.DB.prepare(
+              `INSERT INTO edit_history
+                 (app, scope, username, actor, action, target, summary,
+                  before_json, after_json, changes_json, created_at)
+               VALUES ('inventory', ?, ?, ?, 'quantity', ?, ?, ?, ?, ?, ?)`
+            ).bind(
+              String(it.dbSlug || ""), username, actor.slice(0, 80),
+              String(it.upc).slice(0, 120), summaryText.slice(0, 400),
+              row ? JSON.stringify(row) : "", finalRow ? JSON.stringify(finalRow) : "",
+              JSON.stringify(changes || {}), now,
+            ));
+            scopes.add(String(it.dbSlug || ""));
+            activityStmts.push(env.DB.prepare(
+              `INSERT INTO activity_log (at, actor, actor_role, device, action, db_slug, target, detail)
+               VALUES (?, ?, ?, ?, 'amend-quantity', ?, ?, ?)`
+            ).bind(
+              now, actor.slice(0, 80), String((auth && auth.role) || "").slice(0, 20),
+              String((auth && auth.device) || "").slice(0, 48),
+              String(it.dbSlug || "").slice(0, 120), String(it.upc).slice(0, 200),
+              (`quantity → ${finalRow ? finalRow.quantity_on_hand : ""}`).slice(0, 500),
+            ));
+          }
+          await runPreparedBatch(env, historyStmts);
+          const cleanups = [...scopes].map((scope) => env.DB.prepare(
+            `DELETE FROM edit_history
+              WHERE app = 'inventory' AND scope = ? AND username = ?
+                AND id NOT IN (
+                  SELECT id FROM edit_history
+                   WHERE app = 'inventory' AND scope = ? AND username = ?
+                   ORDER BY id DESC LIMIT ?
+                )`
+          ).bind(scope, username, scope, username, HISTORY_KEEP_PER_USER));
+          await runPreparedBatch(env, cleanups);
+          await runPreparedBatch(env, activityStmts);
+        } catch (err) {
+          // History/activity must never fail the successful stock update.
+          console.error("bulk quantity history failed:", err && err.stack ? err.stack : err);
+        }
+      }
+    }
+  }
+
+  const resp = { ok: true, results };
   await rememberOp(env, opId, resp);
   return json(resp);
 }

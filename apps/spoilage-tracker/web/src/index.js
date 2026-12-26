@@ -320,6 +320,10 @@ async function handleApi(request, env, url, ctx) {
     if (!action && method === "DELETE") return inv.handleDeleteDatabase(request, env, slug, auth);
     return apiError("method_not_allowed", "Method not allowed.", 405);
   }
+  if (path === "/api/inventory/products/quantity-batch" && method === "POST") {
+    if (!auth.permissions.canWriteInventory) return forbid();
+    return invprod.handleBulkQuantityBatch(request, env, auth);
+  }
   const moveMatch = /^\/api\/inventory\/products\/([^/]+)\/move$/.exec(path);
   if (moveMatch) {
     let upc;

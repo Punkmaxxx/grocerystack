@@ -3459,19 +3459,26 @@ class InventoryMainWindow(QMainWindow):
         updated = 0
         skipped = 0
         failures: list[tuple[str, str]] = []
-        for code in codes:
-            row = self.db.get(code)
-            if not row:
-                continue
-            old_qty = int(row.get("quantity_on_hand") or 0)
-            if old_qty == qty:
-                skipped += 1
-            try:
-                self.db.set_quantity(code, qty)
-                if old_qty != qty:
+        bulk_setter = getattr(self.db, "set_many_quantities", None)
+        if callable(bulk_setter):
+            result = bulk_setter(codes, qty)
+            updated = int(result.get("updated") or 0)
+            skipped = int(result.get("skipped") or 0)
+            failures = list(result.get("failures") or [])
+        else:
+            for code in codes:
+                row = self.db.get(code)
+                if not row:
+                    continue
+                old_qty = int(row.get("quantity_on_hand") or 0)
+                if old_qty == qty:
+                    skipped += 1
+                    continue
+                try:
+                    self.db.set_quantity(code, qty)
                     updated += 1
-            except Exception as exc:
-                failures.append((code, str(exc)))
+                except Exception as exc:
+                    failures.append((code, str(exc)))
         if updated:
             noun = "product" if updated == 1 else "products"
             self._log(f"Set quantity to {qty} for {updated} selected {noun}.")

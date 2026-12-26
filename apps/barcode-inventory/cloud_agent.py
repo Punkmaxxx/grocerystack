@@ -46,6 +46,8 @@ from inventory_db import (
 DEFAULT_PULL_INTERVAL = 30.0
 ERROR_RETRY_INTERVAL = 8.0
 REQUEST_TIMEOUT = 20
+BULK_QTY_BATCH_SIZE = 40
+BULK_QTY_PATH = "/api/inventory/products/quantity-batch"
 PUSH_BATCH = 80
 
 
@@ -182,15 +184,85 @@ class SyncedInventoryDB(InventoryDB):
             super().set_quantity(code, quantity, history=history)
             rec = self.get(code)
             if rec is not None:
-                prev = before or {}
-                payload = {
-                    "quantity_on_hand": int(rec["quantity_on_hand"]),
-                    "shelf_stock": int(rec["shelf_stock"]),
-                    "back_stock": int(rec["back_stock"]),
-                }
-                base = {key: prev[key] for key in payload if key in prev}
-                self.agent.enqueue_edit(self.slug, code, payload,
-                                        kind="qty", base_fields=base or None)
+                self._enqueue_quantity_row(code, before, rec)
+            return rec
+
+    def _enqueue_quantity_row(self, code, before, rec) -> None:
+        prev = before or {}
+        payload = {
+            "quantity_on_hand": int(rec["quantity_on_hand"]),
+            "shelf_stock": int(rec["shelf_stock"]),
+            "back_stock": int(rec["back_stock"]),
+        }
+        changed = {
+            key: value for key, value in payload.items()
+            if key not in prev or not _field_equal(key, prev.get(key), value)
+        }
+        if not changed:
+            return
+        base = {key: prev[key] for key in changed if key in prev}
+        self.agent.enqueue_edit(self.slug, code, changed, kind="qty",
+                                base_fields=base or None)
+
+    def set_many_quantities(self, codes, quantity: int,
+                            history: bool = True) -> dict:
+        """Bulk-set quantity on hand, deferring outbox persistence to one save."""
+        updated = 0
+        skipped = 0
+        failures: list[tuple[str, str]] = []
+        if self.agent is None:
+            for code in codes:
+                try:
+                    self.set_quantity(code, quantity, history=history)
+                    updated += 1
+                except Exception as exc:  # noqa: BLE001
+                    failures.append((str(code), str(exc)))
+            return {"updated": updated, "skipped": skipped,
+                    "failures": failures}
+        with self.agent.lock:
+            entries = []
+            for code in codes:
+                before = super().get(code)
+                if before is None:
+                    continue
+                old_qty = int(before.get("quantity_on_hand") or 0)
+                if old_qty == int(quantity):
+                    skipped += 1
+                    continue
+                try:
+                    super().set_quantity(code, quantity, history=history)
+                    rec = self.get(code)
+                    if rec is None:
+                        continue
+                    updated += 1
+                    prev = before or {}
+                    payload = {
+                        "quantity_on_hand": int(rec["quantity_on_hand"]),
+                        "shelf_stock": int(rec["shelf_stock"]),
+                        "back_stock": int(rec["back_stock"]),
+                    }
+                    changed = {
+                        key: value for key, value in payload.items()
+                        if key not in prev
+                        or not _field_equal(key, prev.get(key), value)
+                    }
+                    if changed:
+                        base = {key: prev[key] for key in changed
+                                if key in prev}
+                        entries.append((self.slug, str(code), changed, "qty",
+                                        base or None))
+                except Exception as exc:  # noqa: BLE001
+                    failures.append((str(code), str(exc)))
+            if entries:
+                enqueue_many = getattr(self.agent, "enqueue_edits", None)
+                if callable(enqueue_many):
+                    enqueue_many(entries)
+                else:
+                    for slug, code, fields, kind, base in entries:
+                        self.agent.enqueue_edit(slug, code, fields, kind=kind,
+                                                base_fields=base)
+        return {"updated": updated, "skipped": skipped,
+                "failures": failures}
 
     def delete(self, code, history=True):
         if self.agent is None:
@@ -239,6 +311,7 @@ class CloudAgent:
         self._state = cloud_sync.load_sync_state(registry)
         self._outbox = cloud_sync.load_outbox(registry)
         self._inflight_id: str = ""
+        self._inflight_ids: set[str] = set()
 
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -344,7 +417,7 @@ class CloudAgent:
             pass
 
     def _emit_status(self, error: str = "", network_error: bool = False,
-                     auth_error: bool = False) -> None:
+                     auth_error: bool = False, progress: bool = False) -> None:
         pending = len(self._outbox)
         if error:
             label = ("auth error — check sync token" if auth_error
@@ -353,7 +426,8 @@ class CloudAgent:
             if pending:
                 text += f" · {pending} queued"
         elif pending:
-            text = f"Cloud sync: {pending} queued"
+            text = (f"Cloud sync: syncing — {pending} queued" if progress
+                    else f"Cloud sync: {pending} queued")
         elif self._last_ok:
             text = f"Cloud sync: synced {self._last_ok}"
         else:
@@ -378,6 +452,14 @@ class CloudAgent:
     def _wake_worker(self) -> None:
         self._wake.set()
 
+    def _is_inflight_op(self, op: dict | None) -> bool:
+        if not isinstance(op, dict):
+            return False
+        oid = str(op.get("op_id") or "")
+        if not oid:
+            return False
+        return oid == self._inflight_id or oid in self._inflight_ids
+
     def _find_last_op_locked(self, key: str) -> dict | None:
         for op in reversed(self._outbox):
             if (op.get("db_slug") and op.get("upc")
@@ -400,7 +482,7 @@ class CloudAgent:
             last = self._find_last_op_locked(key)
             if (last is not None and last.get("kind") == "scan"
                     and not bool((last.get("body") or {}).get("audit"))
-                    and not audit and last.get("op_id") != self._inflight_id):
+                    and not audit and not self._is_inflight_op(last)):
                 last["body"]["quantity_delta"] = (
                     int(last["body"].get("quantity_delta") or 0) + int(delta))
                 self._save_outbox_locked()
@@ -454,7 +536,7 @@ class CloudAgent:
             }
             last = self._find_last_op_locked(key)
             if (last is not None and last.get("kind") == "lookup"
-                    and last.get("op_id") != self._inflight_id):
+                    and not self._is_inflight_op(last)):
                 body = dict(last.get("body") or {})
                 body.update(payload)
                 last["body"] = body
@@ -474,37 +556,65 @@ class CloudAgent:
                      kind: str = "edit", base_fields: dict | None = None) -> dict:
         """Queue a cloud product PATCH (field edits / absolute quantity)."""
         with self.lock:
-            payload = dict(fields)
-            key = _key(db_slug, upc)
-            last = self._find_last_op_locked(key)
-            if (last is not None and last.get("kind") in ("edit", "qty")
-                    and last.get("op_id") != self._inflight_id):
-                merged = bool(any(k != "quantity_on_hand" for k in payload))
-                body = dict(last.get("body") or {})
-                body.update(payload)
-                if base_fields:
-                    merged_base = dict(body.get("base_fields") or {})
-                    for key_name, value in base_fields.items():
-                        merged_base.setdefault(key_name, value)
-                    body["base_fields"] = merged_base
-                last["body"] = body
-                last["kind"] = "edit" if (merged or last.get("kind") == "edit") \
-                    else "qty"
-                self._save_outbox_locked()
-                self._wake_worker()
-                self._emit_status()
-                return last
-            body = {"db": db_slug, **payload}
-            if base_fields:
-                body["base_fields"] = dict(base_fields)
-            op = self._new_op(kind, "PATCH",
-                              self._path_product(db_slug, upc), body,
-                              db_slug, upc)
-            self._outbox.append(op)
-            self._save_outbox_locked()
-            self._wake_worker()
-            self._emit_status()
+            op, changed = self._enqueue_edit_locked(
+                db_slug, upc, fields, kind=kind, base_fields=base_fields)
+            if changed:
+                self._commit_outbox_change_locked()
             return op
+
+    def enqueue_edits(self, entries) -> list[dict]:
+        """Queue many PATCH edits and persist the outbox only once.
+
+        Each entry is ``(db_slug, upc, fields, kind, base_fields)``. Used by
+        bulk quantity edits so a large selection does not rewrite the outbox
+        JSON file once per product.
+        """
+        ops: list[dict] = []
+        with self.lock:
+            changed = False
+            for entry in entries:
+                db_slug, upc, fields, kind, base_fields = entry
+                op, did = self._enqueue_edit_locked(
+                    db_slug, upc, fields, kind=kind, base_fields=base_fields)
+                ops.append(op)
+                changed = changed or did
+            if changed:
+                self._commit_outbox_change_locked()
+        return ops
+
+    def _commit_outbox_change_locked(self) -> None:
+        self._save_outbox_locked()
+        self._wake_worker()
+        self._emit_status()
+
+    def _enqueue_edit_locked(self, db_slug: str, upc: str, fields: dict,
+                             kind: str = "edit",
+                             base_fields: dict | None = None) -> tuple[dict, bool]:
+        payload = dict(fields)
+        key = _key(db_slug, upc)
+        last = self._find_last_op_locked(key)
+        if (last is not None and last.get("kind") in ("edit", "qty")
+                and not self._is_inflight_op(last)):
+            merged = bool(any(k != "quantity_on_hand" for k in payload))
+            body = dict(last.get("body") or {})
+            body.update(payload)
+            if base_fields:
+                merged_base = dict(body.get("base_fields") or {})
+                for key_name, value in base_fields.items():
+                    merged_base.setdefault(key_name, value)
+                body["base_fields"] = merged_base
+            last["body"] = body
+            last["kind"] = "edit" if (merged or last.get("kind") == "edit") \
+                else "qty"
+            return last, True
+        body = {"db": db_slug, **payload}
+        if base_fields:
+            body["base_fields"] = dict(base_fields)
+        op = self._new_op(kind, "PATCH",
+                          self._path_product(db_slug, upc), body,
+                          db_slug, upc)
+        self._outbox.append(op)
+        return op, True
 
     def enqueue_quantity(self, db_slug: str, upc: str, quantity: int,
                          base_quantity: int | None = None) -> dict:
@@ -946,7 +1056,8 @@ class CloudAgent:
         return out
 
     # -- outbox flush ------------------------------------------------------
-    def _after_flush_success(self, op: dict, resp: dict) -> str:
+    def _after_flush_success(self, op: dict, resp: dict,
+                             save_state: bool = True) -> str:
         """Update local state from a successful mutation response."""
         note = ""
         kind = op.get("kind") or ""
@@ -1000,7 +1111,8 @@ class CloudAgent:
             st["cloud_keys"] = sorted(ck)
             st["updated_at"] = _now_iso()
             self._state = st
-            cloud_sync.save_sync_state(self.registry, st)
+            if save_state:
+                cloud_sync.save_sync_state(self.registry, st)
 
             product = (resp or {}).get("product")
             audit = (resp or {}).get("audit") or {}
@@ -1101,11 +1213,213 @@ class CloudAgent:
                 pass
         return note
 
+    def _qty_batch_ops_locked(self) -> list[dict]:
+        """Copy the leading run of distinct qty PATCH ops for one bulk call."""
+        if len(self._outbox) < 2:
+            return []
+        batch: list[dict] = []
+        seen: set[str] = set()
+        for op in self._outbox:
+            if len(batch) >= BULK_QTY_BATCH_SIZE:
+                break
+            if op.get("kind") != "qty" or op.get("method") != "PATCH":
+                break
+            body = op.get("body") if isinstance(op.get("body"), dict) else {}
+            slug = str(op.get("db_slug") or "")
+            upc = str(op.get("upc") or "")
+            if (not slug or not upc or "quantity_on_hand" not in body
+                    or not str(op.get("path") or "").startswith(
+                        "/api/inventory/products/")):
+                break
+            key = _key(slug, upc)
+            if key in seen:
+                break
+            seen.add(key)
+            batch.append(json.loads(json.dumps(op)))
+        return batch if len(batch) >= 2 else []
+
+    def _flush_qty_batch(self, batch: list[dict], summary: dict) -> str:
+        """Send a batch of qty ops. Returns ok / stop / fallback."""
+        items = []
+        for op in batch:
+            body = op.get("body") if isinstance(op.get("body"), dict) else {}
+            item = {
+                "db_slug": str(op.get("db_slug") or ""),
+                "upc": str(op.get("upc") or ""),
+                "op_id": str(op.get("op_id") or ""),
+            }
+            for key in ("quantity_on_hand", "shelf_stock", "back_stock"):
+                if key in body:
+                    item[key] = body.get(key)
+            base = body.get("base_fields")
+            if isinstance(base, dict) and base:
+                keep = {k: base.get(k) for k in
+                        ("quantity_on_hand", "shelf_stock", "back_stock")
+                        if k in base}
+                if keep:
+                    item["base_fields"] = keep
+            items.append(item)
+        op_ids = [str(op.get("op_id") or "") for op in batch if op.get("op_id")]
+        with self.lock:
+            self._inflight_id = ""
+            self._inflight_ids = set(op_ids)
+        try:
+            resp = self._request(
+                "POST", BULK_QTY_PATH,
+                {"op_id": "bulkqty:" + (op_ids[0] if op_ids else ""),
+                 "items": items},
+                timeout=REQUEST_TIMEOUT)
+        except cloud_sync.CloudSyncError as exc:
+            status = int(getattr(exc, "status", 0) or 0)
+            with self.lock:
+                self._inflight_ids = set()
+            if status in (401, 403):
+                summary["auth_error"] = True
+                summary["errors"].append(str(exc))
+                return "stop"
+            if status in (400, 404, 405, 409, 422):
+                return "fallback"
+            summary["network_error"] = True
+            summary["errors"].append(str(exc))
+            return "stop"
+        except Exception as exc:
+            with self.lock:
+                self._inflight_ids = set()
+            summary["network_error"] = True
+            summary["errors"].append(str(exc))
+            return "stop"
+        with self.lock:
+            self._inflight_ids = set()
+        results = resp.get("results") if isinstance(resp, dict) else None
+        if not isinstance(results, list) or len(results) != len(batch):
+            summary["network_error"] = True
+            summary["errors"].append(
+                "Cloud bulk quantity response did not match the queued batch")
+            return "stop"
+        by_key: dict[str, dict] = {}
+        for res in results:
+            if isinstance(res, dict):
+                by_key[_key(str(res.get("db_slug") or ""),
+                            str(res.get("upc") or ""))] = res
+        if any(_key(str(op.get("db_slug") or ""), str(op.get("upc") or ""))
+               not in by_key for op in batch):
+            summary["network_error"] = True
+            summary["errors"].append(
+                "Cloud bulk quantity response missed a product")
+            return "stop"
+        # Drop every in-flight op first: conflict safe-field retries must be
+        # appended after the flushed batch is gone.
+        self._drop_ops(op_ids)
+        state_dirty = False
+        for op in batch:
+            key = _key(str(op.get("db_slug") or ""), str(op.get("upc") or ""))
+            res = by_key[key]
+            status = str(res.get("status") or "")
+            slug = str(op.get("db_slug") or "")
+            upc = str(op.get("upc") or "")
+            if status in ("updated", "unchanged"):
+                summary["flushed"] += 1
+                note = self._after_flush_success(
+                    op, {"product": res.get("product") or {}},
+                    save_state=False)
+                state_dirty = True
+                if note:
+                    summary["warnings"].append(note)
+            elif status == "conflict":
+                summary["dropped"] += 1
+                conflicts = res.get("conflicts") if isinstance(
+                    res.get("conflicts"), list) else []
+                conflict_fields = {
+                    str(c.get("field")) for c in conflicts
+                    if isinstance(c, dict) and c.get("field")
+                }
+                labels = ", ".join(
+                    str(c.get("label") or str(c.get("field")).replace("_", " "))
+                    for c in conflicts if isinstance(c, dict)
+                ) or ", ".join(sorted(conflict_fields))
+                first = conflicts[0] if conflicts and isinstance(
+                    conflicts[0], dict) else {}
+                who = (first.get("updated_by")
+                       or ((res.get("conflict") or {}).get("updated_by"))
+                       or "another device")
+                cloud_prod = res.get("product") if isinstance(
+                    res.get("product"), dict) else {}
+                body = op.get("body") if isinstance(op.get("body"), dict) else {}
+                body_fields = editable_payload({
+                    k: v for k, v in body.items() if k in EDITABLE_FIELDS
+                })
+                adopt = {
+                    k: cloud_prod.get(k) for k in conflict_fields
+                    if k in EDITABLE_FIELDS and k in cloud_prod
+                }
+                if adopt:
+                    try:
+                        path = cloud_sync.local_db_path(self.registry, slug)
+                        if path.is_file():
+                            db = InventoryDB(str(path))
+                            try:
+                                db.update_fields(upc, adopt, history=False)
+                            finally:
+                                db.close()
+                    except (sqlite3.Error, OSError, ValueError):
+                        pass
+                safe = {
+                    k: v for k, v in body_fields.items()
+                    if k not in conflict_fields
+                }
+                if safe:
+                    self.enqueue_edit(slug, upc, safe)
+                    summary["warnings"].append(
+                        f"Cloud conflict for {upc}: kept existing {labels} "
+                        f"(changed by {who}); saving other fields")
+                else:
+                    summary["warnings"].append(
+                        f"Cloud conflict for {upc}: kept existing {labels} "
+                        f"(changed by {who}); qty skipped")
+            elif status == "not_found":
+                summary["dropped"] += 1
+                summary["warnings"].append(
+                    f"Cloud product {slug}/{upc} is missing or deleted — "
+                    f"qty not synced")
+            else:
+                summary["dropped"] += 1
+                reason = str(res.get("message") or res.get("error")
+                             or status or "rejected")
+                summary["warnings"].append(
+                    f"Cloud rejected qty for {upc}: {reason}")
+        if state_dirty:
+            with self.lock:
+                cloud_sync.save_sync_state(self.registry, self._state)
+        with self.lock:
+            still_pending = bool(self._outbox)
+        if still_pending:
+            self._emit_status(progress=True)
+        return "ok"
+
     def flush_outbox(self) -> dict:
         summary = {"flushed": 0, "dropped": 0, "warnings": [],
-                   "network_error": False, "auth_error": False, "errors": []}
+                   "network_error": False, "auth_error": False,
+                   "errors": [], "paused": False}
         warned_dbs: set[str] = set()
+        bulk_enabled = True
         while True:
+            if not self._resume_ev.is_set():
+                summary["paused"] = True
+                break
+            batch: list[dict] = []
+            if bulk_enabled:
+                with self.lock:
+                    if not self._outbox:
+                        break
+                    batch = self._qty_batch_ops_locked()
+            if batch:
+                outcome = self._flush_qty_batch(batch, summary)
+                if outcome == "ok":
+                    continue
+                if outcome == "fallback":
+                    bulk_enabled = False
+                    continue
+                break
             with self.lock:
                 if not self._outbox:
                     break
@@ -1285,6 +1599,10 @@ class CloudAgent:
             summary["flush"] = flush
             for warn in flush.get("warnings") or []:
                 self._log(warn)
+            if flush.get("paused"):
+                summary["paused"] = True
+                self._emit_status()
+                return summary
             if flush.get("network_error"):
                 summary["ok"] = False
                 summary["network_error"] = True
