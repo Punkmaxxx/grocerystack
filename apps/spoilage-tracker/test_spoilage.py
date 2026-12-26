@@ -2297,5 +2297,73 @@ class TestDesktopWorkflow(TempDirCase):
                 pass
 
 
+class InventoryOverrideStockSyncTests(unittest.TestCase):
+    def test_apply_inventory_override_preserves_dates_and_undoes(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = sd.SpoilageStore(str(Path(td) / "spoilage.db"))
+            try:
+                upc = "000000000017"
+                row = store.add_entry(
+                    upc=upc, expiration_date="2027-01-10",
+                    quantity=8, location="shelf", source_db="Dairy")
+                store.conn.execute(
+                    "UPDATE expirations SET thrown_away = 2 WHERE id = ?",
+                    (int(row["id"]),))
+                store.conn.commit()
+                store.add_entry(upc=upc, expiration_date="2027-01-20",
+                                quantity=1, location="shelf", source_db="Dairy")
+                store.add_entry(upc=upc, expiration_date="2027-02-10",
+                                quantity=5, location="backstock", source_db="Dairy")
+                rows_before = [r for r in store.list_entries() if r["upc"] == upc]
+                self.assertEqual(len(rows_before), 3)
+                res = store.apply_inventory_override(upc, 5, 2, source_db="Dairy")
+                self.assertTrue(res["changed"])
+                self.assertEqual((res["shelf"], res["backstock"], res["total"]),
+                                 (5, 2, 7))
+                rows = [r for r in store.list_entries() if r["upc"] == upc]
+                shelf = sum(r["quantity"] - r["thrown_away"] for r in rows
+                            if r["location"] == "shelf")
+                back = sum(r["quantity"] - r["thrown_away"] for r in rows
+                           if r["location"] == "backstock")
+                self.assertEqual((shelf, back, shelf + back), (5, 2, 7))
+                self.assertEqual({r["expiration_date"] for r in rows},
+                                 {"2027-01-10", "2027-01-20", "2027-02-10"})
+                edits = store.recent_edits(limit=5)
+                entry = next(e for e in edits if e["action"] == "inventory-override")
+                ok, _msg = store.undo_history_entries([entry["id"]])
+                self.assertTrue(ok)
+                rows_restored = [r for r in store.list_entries() if r["upc"] == upc]
+                self.assertEqual(
+                    sum(r["quantity"] - r["thrown_away"] for r in rows_restored
+                        if r["location"] == "shelf"), 7)
+                self.assertEqual(
+                    sum(r["quantity"] - r["thrown_away"] for r in rows_restored
+                        if r["location"] == "backstock"), 5)
+            finally:
+                store.close()
+
+    def test_apply_inventory_override_creates_placeholder_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = sd.SpoilageStore(str(Path(td) / "spoilage.db"))
+            try:
+                upc = "000000000024"
+                skipped = store.apply_inventory_override(upc, 2, 1, create=False)
+                self.assertTrue(skipped["skipped"])
+                self.assertFalse(skipped["changed"])
+                self.assertEqual([r for r in store.list_entries() if r["upc"] == upc], [])
+                created = store.apply_inventory_override(
+                    upc, 2, 1, source_db="Baking", create=True)
+                self.assertTrue(created["changed"])
+                rows = [r for r in store.list_entries() if r["upc"] == upc]
+                self.assertEqual(len(rows), 2)
+                self.assertEqual({r["expiration_date"] for r in rows},
+                                 {sd.UNKNOWN_EXPIRY_DATE})
+                self.assertEqual({r["note"] for r in rows},
+                                 {sd.INVENTORY_OVERRIDE_NOTE})
+                self.assertEqual(sum(r["quantity"] for r in rows), 3)
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

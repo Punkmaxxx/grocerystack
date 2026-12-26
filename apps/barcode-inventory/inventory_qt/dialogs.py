@@ -1024,18 +1024,18 @@ class InventoryAuditDialog(BaseDialog):
         if not sp.get("ok"):
             return ("Spoilage Tracker dated stock could not be checked"
                     + (f" ({sp.get('error')})" if sp.get("error") else "")
-                    + ". After confirming, you'll be asked to run a Spoilage "
-                      "check on this item to verify expiration dates for the "
-                      "new total.")
+                    + ". Confirming still saves the Barcode Inventory override; "
+                      "if Spoilage Tracker cannot be updated automatically, a "
+                      "Spoilage check is offered to verify expiration dates.")
         dated = int(sp.get("total") or 0)
         if dated != value:
             diff = value - dated
             return (f"Count conflict: the new total ({value} units) differs "
                     f"from Spoilage Tracker dated stock by "
                     f"{'+' if diff > 0 else ''}{diff} units (Spoilage total "
-                    f"{dated}). After confirming, you'll be asked to run a "
-                    "Spoilage check on this item to verify expiration dates "
-                    "for the new total.")
+                    f"{dated}). Confirming will update Spoilage Tracker stock "
+                    "to the new total and preserve existing expiration dates "
+                    "(earliest lots are reduced first when decreasing).")
         return ""
 
     def _spoilage_prompt_text(self) -> str:
@@ -1053,8 +1053,9 @@ class InventoryAuditDialog(BaseDialog):
         return (
             f"Barcode Inventory stock for {self.row.get('title') or self.code} "
             f"was overridden to {value} units (Shelf {split['shelf']} · "
-            f"Backstock {split['back']}).{dated} Run a Spoilage check for this "
-            "item to verify expiration dates for the new total."
+            f"Backstock {split['back']}).{dated} Spoilage Tracker could not "
+            "be synced automatically. Run a Spoilage check for this item to "
+            "verify expiration dates for the new total."
         )
 
     def _show_stage(self, stage: str) -> None:
@@ -1205,6 +1206,26 @@ class InventoryAuditDialog(BaseDialog):
             self.app.refresh_list(prefer_code=self.code)
         except Exception:
             pass
+        # Mirror the override into Spoilage Tracker lots automatically.  Only
+        # fall back to the manual Spoilage check prompt when the local store is
+        # unavailable or could not be updated.
+        split = self._planned_split(value)
+        mirror_res = None
+        mirror_fn = getattr(self.app, "_reconcile_spoilage_stock", None)
+        if callable(mirror_fn):
+            try:
+                mirror_res = mirror_fn(
+                    self.code, split["shelf"], split["back"], value, create=True)
+            except Exception as exc:
+                mirror_res = {"ok": False, "error": str(exc)}
+        if isinstance(mirror_res, dict) and mirror_res.get("ok"):
+            self.spoilage = {
+                **(self.spoilage if isinstance(self.spoilage, dict) else {}),
+                "ok": True, "available": True,
+                "shelf": int(mirror_res.get("shelf", split["shelf"]) or 0),
+                "backstock": int(mirror_res.get("backstock", split["back"]) or 0),
+                "total": int(mirror_res.get("total", value) or 0),
+            }
         if self._conflict(value):
             self._show_stage("spoilage")
             return

@@ -1314,18 +1314,18 @@ class InventoryAuditDialog(tk.Toplevel):
         if not sp.get("ok"):
             return ("Spoilage Tracker dated stock could not be checked"
                     + (f" ({sp.get('error')})" if sp.get("error") else "")
-                    + ". After confirming, you'll be asked to run a Spoilage "
-                      "check on this item to verify expiration dates for the "
-                      "new total.")
+                    + ". Confirming still saves the Barcode Inventory override; "
+                      "if Spoilage Tracker cannot be updated automatically, a "
+                      "Spoilage check is offered to verify expiration dates.")
         dated = int(sp.get("total") or 0)
         if dated != value:
             diff = value - dated
             return (f"Count conflict: the new total ({value} units) differs "
                     f"from Spoilage Tracker dated stock by "
                     f"{'+' if diff > 0 else ''}{diff} units (Spoilage total "
-                    f"{dated}). After confirming, you'll be asked to run a "
-                    "Spoilage check on this item to verify expiration dates "
-                    "for the new total.")
+                    f"{dated}). Confirming will update Spoilage Tracker stock "
+                    "to the new total and preserve existing expiration dates "
+                    "(earliest lots are reduced first when decreasing).")
         return ""
 
     def _spoilage_prompt_text(self) -> str:
@@ -1343,8 +1343,9 @@ class InventoryAuditDialog(tk.Toplevel):
         return (
             f"Barcode Inventory stock for {self.row.get('title') or self.code} "
             f"was overridden to {value} units (Shelf {split['shelf']} · "
-            f"Backstock {split['back']}).{dated} Run a Spoilage check for this "
-            "item to verify expiration dates for the new total."
+            f"Backstock {split['back']}).{dated} Spoilage Tracker could not "
+            "be synced automatically. Run a Spoilage check for this item to "
+            "verify expiration dates for the new total."
         )
 
     def _show_stage(self, stage: str) -> None:
@@ -1501,6 +1502,23 @@ class InventoryAuditDialog(tk.Toplevel):
             self.app.refresh_list(prefer_code=self.code)
         except Exception:
             pass
+        split = self._planned_split(value)
+        mirror_res = None
+        mirror_fn = getattr(self.app, "_reconcile_spoilage_stock", None)
+        if callable(mirror_fn):
+            try:
+                mirror_res = mirror_fn(
+                    self.code, split["shelf"], split["back"], value, create=True)
+            except Exception as exc:
+                mirror_res = {"ok": False, "error": str(exc)}
+        if isinstance(mirror_res, dict) and mirror_res.get("ok"):
+            self.spoilage = {
+                **(self.spoilage if isinstance(self.spoilage, dict) else {}),
+                "ok": True, "available": True,
+                "shelf": int(mirror_res.get("shelf", split["shelf"]) or 0),
+                "backstock": int(mirror_res.get("backstock", split["back"]) or 0),
+                "total": int(mirror_res.get("total", value) or 0),
+            }
         if self._conflict(value):
             self._show_stage("spoilage")
             return "break"
@@ -2082,8 +2100,10 @@ class UndoHistoryDialog(tk.Toplevel):
 
 class ScannerApp:
     def __init__(self, root: tk.Tk, db_path=None, registry=None,
-                 label=None, sync_background=None, sync_interval=None):
+                 label=None, sync_background=None, sync_interval=None,
+                 spoilage_db_path=None):
         self.root = root
+        self.spoilage_db_path = spoilage_db_path
         self.registry = registry or DatabaseRegistry()
         self._local_registry = self.registry
         self.category_reg = CategoryRegistry(base_dir=self.registry.base_dir)
@@ -4115,11 +4135,80 @@ class ScannerApp:
     def _spoilage_stock_for(self, code: str) -> dict:
         """Read the local Spoilage Tracker dated stock for audit comparison."""
         try:
+            path = self.spoilage_db_path
+            if path:
+                return spoilage_bridge.spoilage_stock_for(code, path)
             return spoilage_bridge.spoilage_stock_for(code)
         except Exception as exc:
             return {"ok": False, "available": False, "error": str(exc),
                     "upc": str(code or ""), "shelf": 0, "backstock": 0,
                     "total": 0, "lots": 0}
+
+    def _reconcile_spoilage_stock(self, code: str, shelf=None, backstock=None,
+                                  total=None, create: bool = False) -> dict:
+        """Mirror a Barcode Inventory stock change into local Spoilage lots."""
+        path = getattr(self, "spoilage_db_path", None)
+        out = {"ok": False, "changed": False, "skipped": True,
+               "error": "spoilage database not configured"}
+        if not path:
+            return out
+        row = {}
+        try:
+            row = self.db.get(code) or {}
+        except Exception:
+            row = {}
+        if shelf is None:
+            shelf = int(row.get("shelf_stock") or 0)
+        if backstock is None:
+            backstock = int(row.get("back_stock") or 0)
+        if total is None:
+            total = int(row.get("quantity_on_hand") or 0)
+        try:
+            res = spoilage_bridge.apply_inventory_override(
+                code, int(shelf or 0), int(backstock or 0),
+                source_db=self.label, store_path=path, create=bool(create))
+        except Exception as exc:
+            return {"ok": False, "changed": False, "skipped": False,
+                    "error": str(exc)}
+        if res.get("ok") and res.get("changed"):
+            self._log(
+                f"{code}: Spoilage Tracker stock synced — Shelf "
+                f"{res.get('shelf', 0)} · Backstock {res.get('backstock', 0)} "
+                f"· Total {res.get('total', total)} units")
+        return res
+
+    def _mirror_spoilage_after_stock_change(self, code: str) -> dict:
+        return self._reconcile_spoilage_stock(code, create=False)
+
+    def _reconcile_spoilage_after_stock_changes(self, codes: list[str]) -> dict:
+        path = getattr(self, "spoilage_db_path", None)
+        out = {"ok": False, "changed": False, "skipped": True,
+               "error": "spoilage database not configured"}
+        if not path or not codes:
+            return out
+        rows = []
+        for code in codes:
+            try:
+                row = self.db.get(code)
+            except Exception:
+                row = None
+            if row:
+                rows.append((code, int(row.get("shelf_stock") or 0),
+                             int(row.get("back_stock") or 0), self.label))
+        if not rows:
+            return out
+        try:
+            res = spoilage_bridge.apply_inventory_overrides_many(
+                rows, source_db=self.label, store_path=path, create=False)
+        except Exception as exc:
+            return {"ok": False, "changed": False, "skipped": False,
+                    "error": str(exc)}
+        if res.get("ok") and res.get("changed"):
+            self._log(
+                f"Spoilage Tracker stock synced for tracked products — "
+                f"{int(res.get('updated') or 0) + int(res.get('created') or 0)} "
+                f"lot change(s)")
+        return res
 
     def _open_spoilage_check(self, code: str, shelf: int, backstock: int,
                              total: int) -> tuple[bool, str]:
@@ -5276,6 +5365,7 @@ class ScannerApp:
             rec = self.db.record_scan(code, None, [], 1)
             self._log(f"{code}  {rec['title'] or '(no title)'}  "
                       f"[+1 → qty {rec['quantity_on_hand']}] already in database")
+            self._mirror_spoilage_after_stock_change(code)
             self.refresh_list(prefer_code=code)
             return
 
@@ -5283,6 +5373,7 @@ class ScannerApp:
         # (so nothing can ever disappear from the system), then queue the
         # online lookup for this database.
         rec = self.db.record_scan(code, {"lookup_status": "not_found"}, [], 1)
+        self._mirror_spoilage_after_stock_change(code)
         if audit_new:
             self._mark_audit_scan(code, True)
         db_slug = self._current_slug()
@@ -5487,6 +5578,7 @@ class ScannerApp:
             row = self.db.get(code)
             new_qty = max(0, (row["quantity_on_hand"] if row else 0) + delta)
             self.db.set_quantity(code, new_qty)
+            self._mirror_spoilage_after_stock_change(code)
             self._log(f"{code}: quantity set to {new_qty}")
             self.refresh_list(prefer_code=code)
             return
@@ -5512,6 +5604,7 @@ class ScannerApp:
             noun = "product" if updated == 1 else "products"
             extra = f" ({skipped} already at 0)" if skipped else ""
             self._log(f"Adjusted quantity ({label}) for {updated} selected {noun}{extra}.")
+            self._reconcile_spoilage_after_stock_changes(codes)
         elif skipped:
             self._log(f"No quantity changes — {skipped} selected product(s) already at 0.")
         if failures:
@@ -5718,6 +5811,8 @@ class ScannerApp:
         changed = [key for key in fields if before.get(key) != row.get(key)]
         if changed:
             self._log(f"Updated product {upc}: {', '.join(changed)}")
+            if any(k in changed for k in ("quantity_on_hand", "shelf_stock", "back_stock")):
+                self._mirror_spoilage_after_stock_change(upc)
         else:
             self._log(f"Saved product {upc} (no changes)")
         self.refresh_list(prefer_code=upc)
@@ -5909,11 +6004,16 @@ def main_tk(argv=None) -> int:
     setup_mac_style(style)
 
     if args.db:
-        app = ScannerApp(root, db_path=args.db)
+        app = ScannerApp(
+            root, db_path=args.db,
+            spoilage_db_path=str(spoilage_bridge.default_spoilage_store_path()))
     elif args.label:
-        app = ScannerApp(root, label=args.label)
+        app = ScannerApp(
+            root, label=args.label,
+            spoilage_db_path=str(spoilage_bridge.default_spoilage_store_path()))
     else:
-        app = ScannerApp(root)
+        app = ScannerApp(
+            root, spoilage_db_path=str(spoilage_bridge.default_spoilage_store_path()))
     root.title(f"Barcode Inventory — {app.label}")
 
     def on_close():

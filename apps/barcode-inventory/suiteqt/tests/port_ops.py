@@ -268,12 +268,17 @@ def inventory_verify_and_override(tmp: Path) -> dict:
                  "back_stock": row2.get("back_stock"),
                  "quantity_on_hand": row2.get("quantity_on_hand")}
         prompt = dlg.spoilage_prompt_label.text()
-        dlg._open_spoilage_check()
+        stage_after = dlg.stage
+        closed_after = bool(dlg._closed)
+        sp_after = w._spoilage_stock_for(UPC)
+        if not dlg._closed:
+            dlg._open_spoilage_check()
         link, info = captured[0] if captured else ("", {})
         return {
             "before": before, "spoilage_stock": _jsonable(sp),
             "reviewed": bool(reviewed), "confirm_text": confirm_text,
-            "after": after, "prompt": prompt,
+            "after": after, "prompt": prompt, "spoilage_after": _jsonable(sp_after),
+            "stage_after": stage_after, "closed_after": closed_after,
             "link": link, "args": _jsonable(info.get("args")),
             "link_info": _jsonable(info),
         }

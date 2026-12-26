@@ -39,7 +39,7 @@ from app import (  # noqa: E402
     build_parser,
     ensure_demo_databases,
 )
-from bridge import dq, idb  # noqa: E402
+from bridge import dq, idb, spoilage_bridge  # noqa: E402
 from bridge import workflow_client as wf_client  # noqa: E402
 from cloud_ui import LiveConflictDialog, LiveInventoryDB, SyncDataDialog  # noqa: E402
 from dialogs import (  # noqa: E402
@@ -367,15 +367,21 @@ class QtInventoryCase(unittest.TestCase):
         con.execute(
             """CREATE TABLE expirations (
                    id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT,
+                   expiration_date TEXT NOT NULL DEFAULT '2027-01-01',
                    quantity INTEGER, thrown_away INTEGER DEFAULT 0,
-                   location TEXT, deleted INTEGER DEFAULT 0)""")
+                   location TEXT, entry_mode TEXT DEFAULT 'delivery',
+                   source_db TEXT DEFAULT '', note TEXT DEFAULT '',
+                   client_key TEXT, recorded_at TEXT, updated_at TEXT,
+                   rev INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0,
+                   created_by TEXT DEFAULT '', updated_by TEXT DEFAULT '',
+                   field_updates TEXT DEFAULT '{}')""")
         con.executemany(
-            "INSERT INTO expirations (upc, quantity, thrown_away, location, deleted)"
-            " VALUES (?, ?, ?, ?, ?)",
-            [(UPC_A, 8, 2, "shelf", 0),
-             (UPC_A, 5, 0, "backstock", 0),
-             (UPC_A, 9, 0, "shelf", 1),
-             (UPC_B, 3, 0, "", 0)])
+            "INSERT INTO expirations (upc, expiration_date, quantity, thrown_away,"
+            " location, deleted) VALUES (?, ?, ?, ?, ?, ?)",
+            [(UPC_A, "2027-01-10", 8, 2, "shelf", 0),
+             (UPC_A, "2027-02-10", 5, 0, "backstock", 0),
+             (UPC_A, "2027-03-10", 9, 0, "shelf", 1),
+             (UPC_B, "2027-04-10", 3, 0, "", 0)])
         con.commit()
         con.close()
 
@@ -694,7 +700,7 @@ class TestScanningAndLookup(QtInventoryCase):
 
         def provider(code):
             calls.append(code)
-            _time.sleep(0.05)
+            _time.sleep(0.4)
             return ({"lookup_status": "found", "title": f"Found {code}",
                      "lookup_sources": "burst-probe"}, ["burst-probe"])
 
@@ -1228,7 +1234,7 @@ class TestAuditInventory(QtInventoryCase):
         warning = dlg.confirm_warning_label.text()
         self.assertIn("Count conflict", warning)
         self.assertIn("+1 units", warning)
-        self.assertIn("Spoilage check", warning)
+        self.assertIn("Spoilage Tracker stock", warning)
         self.assertFalse(dlg.confirm_warning_label.isHidden())
         # back returns to entry without saving, then review again
         dlg._back_to_entry()
@@ -1320,6 +1326,35 @@ class TestAuditInventory(QtInventoryCase):
         self.assertTrue(dlg4._closed)
         self.assertEqual(next_seen, [UPC_C])
         self.assertIn("no valid units entered", w.log_text())
+
+    def test_audit_inventory_override_updates_spoilage_store(self):
+        store = self.tmp / "spoilage.db"
+        self.make_spoilage_db(store)
+        w = self.make_window(spoilage_db_path=str(store))
+        row = self._seed_milk(w)
+        dlg = InventoryAuditDialog(w, UPC_A, row,
+                                   spoilage=w._spoilage_stock_for(UPC_A))
+        dlg.qty_edit.setText("7")
+        self.assertTrue(dlg._review("enter"))
+        before = spoilage_bridge.spoilage_stock_for(UPC_A, store)
+        self.assertEqual((before["shelf"], before["backstock"], before["total"]),
+                         (6, 5, 11))
+        dlg._confirm_override()
+        self.assertTrue(dlg._closed)
+        self.assertEqual(dlg.stage, "confirm")
+        row_db = w.db.get(UPC_A)
+        self.assertEqual((row_db["shelf_stock"], row_db["back_stock"],
+                          row_db["quantity_on_hand"]), (5, 2, 7))
+        after = spoilage_bridge.spoilage_stock_for(UPC_A, store)
+        self.assertEqual((after["shelf"], after["backstock"], after["total"]),
+                         (5, 2, 7))
+        self.assertIn("Spoilage Tracker stock synced", w.log_text())
+        con = sqlite3.connect(str(store))
+        dates = [r[0] for r in con.execute(
+            "SELECT DISTINCT expiration_date FROM expirations "
+            "WHERE upc = ? AND deleted = 0 ORDER BY expiration_date", (UPC_A,))]
+        con.close()
+        self.assertEqual(dates, ["2027-01-10", "2027-02-10"])
 
     def test_audit_inventory_mode_process_scan_popup(self):
         w = self.make_window()

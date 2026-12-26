@@ -1099,10 +1099,12 @@ export async function handleSyncSpoilage(request, env, auth = null) {
   }
 
   const inventory = [];
-  for (const touchedUpc of touchedUpcs) {
-    if (!touchedUpc) continue;
-    const parity = await syncInventoryStock(env, touchedUpc, "", auth);
-    inventory.push({ upc: touchedUpc, ...parity });
+  if (body.skip_inventory_mirror !== true) {
+    for (const touchedUpc of touchedUpcs) {
+      if (!touchedUpc) continue;
+      const parity = await syncInventoryStock(env, touchedUpc, "", auth);
+      inventory.push({ upc: touchedUpc, ...parity });
+    }
   }
   if (created || updated || deletedCount || conflicts.length) {
     await logActivity(env, auth, "sync-spoilage", {

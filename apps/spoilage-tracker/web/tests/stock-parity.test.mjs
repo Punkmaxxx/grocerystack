@@ -4,8 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 
 import {
   stockTotalsFromRows, spoilageStockTotals, syncInventoryStockFromSpoilage,
-  handleSpoilageStock,
+  handleSpoilageStock, reconcileSpoilageStockFromInventory,
 } from "../src/stock_parity.js";
+import { handleUpdateProduct } from "../src/inventory_products.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
   handleSyncSpoilage, handleSetEntryNote, handleAuditStock,
@@ -48,6 +49,10 @@ function makeD1() {
       slug TEXT PRIMARY KEY, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
       rev INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE inventory_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE inventory_products (
       db_slug TEXT NOT NULL, upc TEXT NOT NULL,
@@ -518,4 +523,159 @@ test("desktop sync carries shared notes both ways with per-field conflicts", asy
   assert.ok(body.conflicts.some((c) => c.field === "note" && c.label === "Note"));
   const row = db.prepare("SELECT note FROM expirations WHERE id = ?").get(cloudId);
   assert.equal(row.note, "Web note");
+});
+
+test("inventory stock override reconciles tracked spoilage lots and preserves dates", async () => {
+  const { env, db } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, deleted, rev)
+    VALUES ('036000291452', '2027-01-10', 8, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'inventory', 2, 0, 1),
+           ('036000291452', '2027-02-10', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'backstock', 'inventory', 0, 0, 1),
+           ('036000291452', '2027-03-10', 9, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'inventory', 0, 1, 1);
+  `);
+  const res = await reconcileSpoilageStockFromInventory(env, {
+    upc: "036000291452", shelf: 5, backstock: 2, sourceDb: "Dairy",
+    auth: { ...ADMIN, via: "session" }, create: false,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.changed, true);
+  assert.equal(res.shelf_stock, 5);
+  assert.equal(res.back_stock, 2);
+  assert.equal(res.quantity_on_hand, 7);
+  assert.equal(res.total, 7);
+  assert.equal(res.updated, 2);
+  assert.equal(res.deleted, 0);
+  const active = db.prepare(
+    "SELECT * FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY expiration_date"
+  ).all();
+  assert.equal(active.length, 2);
+  assert.equal(active[0].expiration_date, "2027-01-10");
+  assert.equal(active[0].quantity, 7); // 8 - 1, thrown_away=2 preserved → 5 remaining
+  assert.equal(active[0].thrown_away, 2);
+  assert.equal(active[1].expiration_date, "2027-02-10");
+  assert.equal(active[1].quantity, 2);
+  const deleted = db.prepare(
+    "SELECT * FROM expirations WHERE upc='036000291452' AND deleted=1 ORDER BY expiration_date"
+  ).all();
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0].expiration_date, "2027-03-10"); // pre-existing deleted lot untouched
+  const audit = db.prepare(
+    "SELECT * FROM activity_log WHERE action='inventory-override' AND target='036000291452'"
+  ).all();
+  assert.equal(audit.length, 1);
+});
+
+test("inventory stock override creates placeholder lots only with create=true and skips untracked bulk changes", async () => {
+  const { env, db } = makeD1();
+  const skipped = await reconcileSpoilageStockFromInventory(env, {
+    upc: "036000291452", shelf: 3, backstock: 0, sourceDb: "Dairy", create: false,
+  });
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.changed, false);
+  assert.equal(skipped.skipped, true);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM expirations").get().n, 0);
+  const created = await reconcileSpoilageStockFromInventory(env, {
+    upc: "036000291452", shelf: 3, backstock: 1, sourceDb: "Dairy",
+    auth: { ...ADMIN, via: "session" }, create: true,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.changed, true);
+  assert.equal(created.shelf_stock, 3);
+  assert.equal(created.back_stock, 1);
+  assert.equal(created.quantity_on_hand, 4);
+  assert.equal(created.created, 2);
+  const rows = db.prepare(
+    "SELECT * FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY location"
+  ).all();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.location), ["backstock", "shelf"]);
+  assert.equal(rows[0].expiration_date, "9999-12-31");
+  assert.equal(rows[0].note, "Inventory override — verify expiration date");
+});
+
+test("web session audit override mirrors spoilage even when inventory values are unchanged; token requests skip server mirror", async () => {
+  const { env, db, product } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, deleted, rev)
+    VALUES ('036000291452', '2027-01-10', 6, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'shelf', 'inventory', 0, 0, 1),
+           ('036000291452', '2027-02-10', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 'backstock', 'inventory', 0, 0, 1);
+  `);
+  const cookieAuth = {
+    ...ADMIN, via: "session", device: "web",
+    permissions: { ...ADMIN.permissions, canWriteInventory: true },
+  };
+  const req = new Request("https://x.test/api/inventory/products/036000291452?db=dairy", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      quantity_on_hand: 18, shelf_stock: 9, back_stock: 9,
+      reconcile_spoilage: true,
+    }),
+  });
+  const res = await handleUpdateProduct(req, env, "036000291452",
+    new URL("https://x.test/api/inventory/products/036000291452?db=dairy"), cookieAuth);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.spoilage.ok, true);
+  assert.equal(data.spoilage.quantity_on_hand, 18);
+  assert.equal(data.spoilage.shelf_stock, 9);
+  assert.equal(data.spoilage.back_stock, 9);
+  const active = db.prepare(
+    "SELECT * FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY expiration_date"
+  ).all();
+  assert.equal(active.length, 2);
+  assert.equal(active[0].expiration_date, "2027-01-10");
+  assert.equal(active[0].quantity, 9);
+  assert.equal(active[1].quantity, 9);
+  assert.equal(product().quantity_on_hand, 18);
+
+  // Token clients (desktop) handle their own local spoilage store + sync, so
+  // the server-side mirror is skipped and the response does not include it.
+  db.exec("UPDATE expirations SET quantity = 9");
+  const tokenAuth = { ...ADMIN, via: "token", permissions: cookieAuth.permissions };
+  const tokenReq = new Request("https://x.test/api/inventory/products/036000291452?db=dairy", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      quantity_on_hand: 18, shelf_stock: 9, back_stock: 9,
+      reconcile_spoilage: true,
+    }),
+  });
+  const tokenRes = await handleUpdateProduct(tokenReq, env, "036000291452",
+    new URL("https://x.test/api/inventory/products/036000291452?db=dairy"), tokenAuth);
+  assert.equal(tokenRes.status, 200);
+  const tokenData = await tokenRes.json();
+  assert.equal(tokenData.spoilage, undefined);
+});
+
+test("spoilage cloud sync with skip_inventory_mirror updates lots without overwriting inventory", async () => {
+  const { env, db, product } = makeD1();
+  const res = await handleSyncSpoilage(post({
+    skip_inventory_mirror: true,
+    entries: [{
+      client_key: "desk-skip-mirror-1", cloud_id: 0, legacy_id: 0, base_rev: 0,
+      upc: "036000291452", expiration_date: "2027-07-01", quantity: 7,
+      location: "shelf", entry_mode: "inventory", thrown_away: 0,
+      source_db: "Dairy", note: "",
+      recorded_at: "2026-12-26T00:00:00Z", updated_at: "2026-12-26T00:00:00Z",
+    }],
+    deleted: [],
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.applied.created, 1);
+  assert.deepEqual(body.inventory, []);
+  const row = product();
+  assert.equal(row.shelf_stock, 9);
+  assert.equal(row.back_stock, 9);
+  assert.equal(row.quantity_on_hand, 18);
+  await spoilageStockTotals(env, "036000291452");
+  const lots = db.prepare(
+    "SELECT * FROM expirations WHERE upc='036000291452' AND deleted=0"
+  ).all();
+  assert.equal(lots.length, 1);
+  assert.equal(lots[0].quantity, 7);
 });

@@ -44,6 +44,8 @@ RED_FLAG_UNITS = 12     # minimum units expiring in RED_FLAG_DAYS to flag
 LOCATIONS = ("shelf", "backstock")
 DEFAULT_LOCATION = "backstock"
 ENTRY_MODES = ("delivery", "inventory")
+UNKNOWN_EXPIRY_DATE = "9999-12-31"
+INVENTORY_OVERRIDE_NOTE = "Inventory override — verify expiration date"
 
 
 def normalize_location(value, default=DEFAULT_LOCATION) -> str:
@@ -615,7 +617,8 @@ class SpoilageStore:
             return (f"Deleted entry #{entry_id}: UPC {upc} · expires "
                     f"{before.get('expiration_date', '')} · {before.get('quantity', 0)} unit(s)")
         label = {"throw-away": "Thrown away", "edit": "Edit entry",
-                 "note-edit": "Note edited", "audit-stock": "Stock audit"}.get(kind, "Edit entry")
+                 "note-edit": "Note edited", "audit-stock": "Stock audit",
+                 "inventory-override": "Inventory override"}.get(kind, "Edit entry")
         return (f"{label} #{entry_id}: UPC {upc}" +
                 (" — " + ", ".join(bits) if bits else ""))
 
@@ -777,7 +780,7 @@ class SpoilageStore:
             action = str(entry.get("action") or "")
             target = str(entry.get("target") or "")
 
-            if action in ("inventory-check", "audit-stock"):
+            if action in ("inventory-check", "audit-stock", "inventory-override"):
                 before_map = before if isinstance(before, dict) else {}
                 after_map = after if isinstance(after, dict) else {}
                 upc = str(before_map.get("upc") or after_map.get("upc") or target)
@@ -787,13 +790,20 @@ class SpoilageStore:
                                               or after_map.get("location"))
                 before_rows = before_map.get("rows") if isinstance(before_map.get("rows"), list) else []
                 after_rows = after_map.get("rows") if isinstance(after_map.get("rows"), list) else []
-                if exp_date:
+                if action == "inventory-override":
+                    current_rows = self.conn.execute(
+                        "SELECT * FROM expirations WHERE upc = ? "
+                        "ORDER BY expiration_date ASC, id ASC", (upc,)).fetchall()
+                    rows_label = "all locations"
+                elif exp_date:
                     current_rows = self._date_rows_locked(upc, exp_date)
                     rows_label = f"expires {exp_date}"
                 else:
                     current_rows = self._location_rows_locked(upc, location)
                     rows_label = location
-                kind_label = "inventory check" if action == "inventory-check" else "stock audit"
+                kind_label = ("inventory check" if action == "inventory-check"
+                              else "stock audit" if action == "audit-stock"
+                              else "inventory override")
                 if self._row_signature(current_rows) != self._row_signature(after_rows):
                     return False, (f"Cannot undo this {kind_label}: stock for UPC {upc} "
                                    f"({rows_label}) changed afterwards. Undo the newer edit(s) first.")
@@ -1296,6 +1306,179 @@ class SpoilageStore:
                     },
                 )
         return [r for r in self.list_entries() if r["upc"] == upc]
+
+    def apply_inventory_override(self, upc: str, shelf, backstock,
+                                 source_db: str = "",
+                                 actor: str = "Inventory override",
+                                 create: bool = False,
+                                 history: bool = True) -> dict:
+        """Align Spoilage Tracker lot stock with a Barcode Inventory override.
+
+        Existing lots keep their expiration dates and notes: reductions consume
+        the soonest-expiring lots first (FIFO), increases extend the latest-
+        expiring lot in that location (or create a lot dated from the newest
+        existing lot).  When the UPC has no lots yet, ``create=True`` makes a
+        placeholder lot dated ``9999-12-31`` (note asks to verify the expiry)
+        so the spoilage stock matches the overridden inventory total.  Deleted
+        lots get tombstones for desktop<->D1 sync; new lots get stable client
+        keys; the local store is marked dirty for the next cloud sync.
+        """
+        code = self._check_upc(upc)
+        shelf_target = max(0, int(shelf or 0))
+        back_target = max(0, int(backstock or 0))
+        now = now_iso()
+        with self._lock:
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(expirations)")}
+            active_clause = " AND COALESCE(deleted, 0) = 0" if "deleted" in cols else ""
+            rows = self.conn.execute(
+                "SELECT * FROM expirations WHERE upc = ?" + active_clause +
+                " ORDER BY expiration_date ASC, id ASC", (code,)).fetchall()
+            had_rows = bool(rows)
+            before_rows = [self._entry_snapshot(r) for r in rows]
+            before_totals = self._stock_totals_from_rows(before_rows)
+            if not had_rows and not create:
+                return {
+                    "ok": True, "changed": False, "skipped": True, "upc": code,
+                    "before": before_totals,
+                    "after": {"shelf": 0, "backstock": 0, "total": 0},
+                    "shelf": 0, "backstock": 0, "total": 0,
+                    "created": 0, "updated": 0, "deleted": 0,
+                    "reason": "not tracked in Spoilage Tracker",
+                }
+            changed = False
+            created = updated = deleted = 0
+            targets = {"shelf": shelf_target, "backstock": back_target}
+            if not had_rows:
+                for loc in ("shelf", "backstock"):
+                    tgt = targets[loc]
+                    if tgt <= 0:
+                        continue
+                    self.conn.execute(
+                        """INSERT INTO expirations
+                           (upc, expiration_date, quantity, source_db, location,
+                            entry_mode, thrown_away, note, client_key,
+                            recorded_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, ?, ?)""",
+                        (code, UNKNOWN_EXPIRY_DATE, tgt,
+                         (source_db or "").strip(), loc,
+                         INVENTORY_OVERRIDE_NOTE,
+                         f"desk-{uuid.uuid4().hex}", now, now))
+                    created += 1
+                    changed = True
+            else:
+                for loc in ("shelf", "backstock"):
+                    loc_rows = [r for r in rows
+                                if normalize_location(
+                                    r["location"] if "location" in r.keys()
+                                    else "") == loc]
+                    loc_rows.sort(key=lambda r: (
+                        str(r["expiration_date"] or ""), int(r["id"])))
+                    current = sum(
+                        max(0, int(r["quantity"] or 0)
+                            - int(r["thrown_away"] or 0))
+                        for r in loc_rows)
+                    target = targets[loc]
+                    if current > target:
+                        delta = current - target
+                        for row in loc_rows:
+                            if delta <= 0:
+                                break
+                            qty = int(row["quantity"] or 0)
+                            thrown = int(row["thrown_away"] or 0)
+                            rem = max(0, qty - thrown)
+                            take = min(rem, delta)
+                            if take <= 0:
+                                continue
+                            new_rem = rem - take
+                            delta -= take
+                            if new_rem <= 0:
+                                self._add_tombstone_locked(row)
+                                self.conn.execute(
+                                    "DELETE FROM expirations WHERE id = ?",
+                                    (int(row["id"]),))
+                                deleted += 1
+                            else:
+                                self.conn.execute(
+                                    "UPDATE expirations SET quantity = ?, "
+                                    "updated_at = ? WHERE id = ?",
+                                    (thrown + new_rem, now, int(row["id"])))
+                                updated += 1
+                            changed = True
+                    elif current < target:
+                        delta = target - current
+                        if loc_rows:
+                            pivot = loc_rows[-1]
+                            qty = int(pivot["quantity"] or 0)
+                            self.conn.execute(
+                                "UPDATE expirations SET quantity = ?, "
+                                "updated_at = ? WHERE id = ?",
+                                (qty + delta, now, int(pivot["id"])))
+                            updated += 1
+                            changed = True
+                        else:
+                            donor_rows = sorted(
+                                rows,
+                                key=lambda r: (str(r["expiration_date"] or ""),
+                                               int(r["id"])),
+                                reverse=True)
+                            donor = donor_rows[0] if donor_rows else None
+                            exp = (str(donor["expiration_date"])
+                                   if donor else UNKNOWN_EXPIRY_DATE)
+                            note = (str(donor["note"] or "")
+                                    if donor else INVENTORY_OVERRIDE_NOTE)
+                            src = (str(donor["source_db"] or "")
+                                   if donor and donor["source_db"]
+                                   else (source_db or "").strip())
+                            self.conn.execute(
+                                """INSERT INTO expirations
+                                   (upc, expiration_date, quantity, source_db,
+                                    location, entry_mode, thrown_away, note,
+                                    client_key, recorded_at, updated_at)
+                                   VALUES (?, ?, ?, ?, ?, 'inventory', 0, ?, ?, ?, ?)""",
+                                (code, exp, delta, src, loc, note,
+                                 f"desk-{uuid.uuid4().hex}", now, now))
+                            created += 1
+                            changed = True
+            if changed:
+                self._mark_dirty_locked()
+                self.conn.commit()
+            after_rows = [self._entry_snapshot(r) for r in self.conn.execute(
+                "SELECT * FROM expirations WHERE upc = ?" + active_clause +
+                " ORDER BY expiration_date ASC, id ASC", (code,)).fetchall()]
+            after_totals = self._stock_totals_from_rows(after_rows)
+            if changed and history:
+                summary = (
+                    f"Inventory override · UPC {code} — "
+                    f"Shelf {before_totals['shelf']} → {after_totals['shelf']} · "
+                    f"Backstock {before_totals['backstock']} → "
+                    f"{after_totals['backstock']} (total "
+                    f"{before_totals['total']} → {after_totals['total']} units)"
+                )
+                self._record_history_locked(
+                    "inventory-override", code, summary,
+                    {"upc": code, "rows": before_rows,
+                     "shelf": before_totals["shelf"],
+                     "backstock": before_totals["backstock"]},
+                    {"upc": code, "rows": after_rows,
+                     "shelf": after_totals["shelf"],
+                     "backstock": after_totals["backstock"]},
+                    {
+                        "shelf": {"before": before_totals["shelf"],
+                                  "after": after_totals["shelf"]},
+                        "backstock": {"before": before_totals["backstock"],
+                                      "after": after_totals["backstock"]},
+                        "total": {"before": before_totals["total"],
+                                  "after": after_totals["total"]},
+                    })
+            return {
+                "ok": True, "changed": changed, "skipped": False, "upc": code,
+                "before": before_totals, "after": after_totals,
+                "shelf": after_totals["shelf"],
+                "backstock": after_totals["backstock"],
+                "total": after_totals["total"],
+                "created": created, "updated": updated, "deleted": deleted,
+                "actor": str(actor or "Inventory override"),
+            }
 
     def set_entry_note(self, upc: str, expiration_date: str, note,
                        today: date | None = None,

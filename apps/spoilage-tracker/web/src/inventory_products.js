@@ -13,6 +13,31 @@ import {
 import { logActivity, actorLabel } from "./users.js";
 import { recordEdit, getHistoryRow, deleteHistoryRow, historyUsername, HISTORY_KEEP_PER_USER } from "./history.js";
 import { notifyEditConflict } from "./workflow.js";
+import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
+
+async function mirrorSpoilageStockFromInventory(env, auth, dbSlug, upc, finalRow,
+                                                create = false) {
+  // Local desktop writes its own spoilage SQLite store and syncs the changed
+  // lots (token API calls), so this server-side mirror only handles browser
+  // sessions.
+  if (!auth || auth.via === "token" || !finalRow) return null;
+  try {
+    let source = String(dbSlug || "").trim();
+    try {
+      const dbRow = await env.DB.prepare(
+        "SELECT label FROM inventory_databases WHERE slug = ?"
+      ).bind(source).first();
+      if (dbRow && dbRow.label) source = String(dbRow.label);
+    } catch (_) { /* database label unavailable */ }
+    return await reconcileSpoilageStockFromInventory(env, {
+      upc, shelf: finalRow.shelf_stock, backstock: finalRow.back_stock,
+      sourceDb: source, auth, create: create === true,
+    });
+  } catch (err) {
+    console.error("spoilage stock mirror failed:", err && err.stack ? err.stack : err);
+    return { ok: false, changed: false, error: String(err && err.message ? err.message : err) };
+  }
+}
 
 const TEXT_FIELDS = [
   "title", "brand", "vendor", "description", "category", "gpc_category",
@@ -368,7 +393,10 @@ export async function handleScan(request, env, auth = null) {
     db_slug: dbSlug, target: upc,
     detail: `scanned ${upc} (qty ${finalRow ? finalRow.quantity_on_hand : delta})`,
   });
+  const spoilageSync = await mirrorSpoilageStockFromInventory(
+    env, auth, dbSlug, upc, finalRow, false);
   const resp = { product: mapProduct(finalRow), lookup };
+  if (spoilageSync) resp.spoilage = spoilageSync;
   if (auditMode) resp.audit = { ignored: false, added: true, forced: force };
   await rememberOp(env, opId, resp);
   return json(resp);
@@ -441,6 +469,7 @@ export async function handleBulkQuantityBatch(request, env, auth = null) {
     prepared.push({ idx: i, dbSlug, upc, updates, baseFields });
   }
 
+  let spoilageResults = null;
   if (prepared.length) {
     const selects = prepared.map((it) => env.DB.prepare(
       "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ? AND deleted = 0"
@@ -577,11 +606,21 @@ export async function handleBulkQuantityBatch(request, env, auth = null) {
           // History/activity must never fail the successful stock update.
           console.error("bulk quantity history failed:", err && err.stack ? err.stack : err);
         }
+        const spill = [];
+        for (const plan of okPlans) {
+          const sync = await mirrorSpoilageStockFromInventory(
+            env, auth, plan.it.dbSlug, plan.it.upc, plan.finalRow, false);
+          if (sync && (sync.changed || sync.ok === false)) {
+            spill.push({ upc: plan.it.upc, db_slug: plan.it.dbSlug, ...sync });
+          }
+        }
+        if (spill.length) spoilageResults = spill;
       }
     }
   }
 
   const resp = { ok: true, results };
+  if (spoilageResults) resp.spoilage = spoilageResults;
   await rememberOp(env, opId, resp);
   return json(resp);
 }
@@ -801,8 +840,15 @@ export async function handleUpdateProduct(request, env, upc, url, auth = null) {
     db_slug: dbSlug, target: upc,
     detail: `${action === "amend-quantity" ? "quantity → " + updates.quantity_on_hand : "edited fields: " + suppliedEditable.join(", ")}${force ? " (forced)" : ""}${noticeText}`,
   });
+  const forceSpoilageMirror = body.reconcile_spoilage === true;
+  let spoilageSync = null;
+  if (forceSpoilageMirror || appliedChanged.some((field) => QTY_FIELDS.includes(field))) {
+    spoilageSync = await mirrorSpoilageStockFromInventory(
+      env, auth, dbSlug, upc, finalRow, forceSpoilageMirror);
+  }
   const resp = { product: mapProduct(finalRow) };
   if (notices.length) resp.notices = notices;
+  if (spoilageSync) resp.spoilage = spoilageSync;
   await rememberOp(env, opId, resp);
   return json(resp);
 }

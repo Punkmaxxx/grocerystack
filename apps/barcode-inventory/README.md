@@ -130,7 +130,7 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   inventory_qt/tests` (**189/189**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
-  existing `test_inventory.py` (**176/176**, `xvfb-run -a python3 -m unittest
+  existing `test_inventory.py` (**179/179**, `xvfb-run -a python3 -m unittest
   test_inventory -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
@@ -144,7 +144,7 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
 - **Labeled SQLite databases** — one per aisle/section, with a persistent per-database FIFO lookup queue.
 - **Resizable web inventory columns** — `/inventory/` header edges are draggable (`.col-resizer`), resizing each column live; widths persist per browser in `localStorage` (`inventory_column_widths_v1`), exact pixel table width while custom sizing is active, Product keeps the flexible remainder, and double-click resets a column. Sorting handles are preserved through `.th-label` and resize clicks never trigger sorting. Tests `tests/inventory-columns.test.mjs` (web **89/89**).
 - **Current product fields** — Vendor, SRP, Cost, Shelf stock, Back stock and a **Discontinued / no longer available** flag on the edit form and main table (kept in the database for reference; legacy fields auto-migrate with a backup). The web `/inventory/` table shows sortable **SRP, Cost, Vendor** columns with fixed compact widths (Size 92px, SRP/Cost 52px, Vendor 76px; Product takes remaining width; 1600px max page; no horizontal scroll at 1280/1440); mobile cards keep SRP/Cost/Qty and mobile Table mode shows every column.
-- **Absolute stock parity with Spoilage Tracker** — Spoilage Tracker is an extension of this inventory. Its final **Confirm this is all the stock** inventory-check step (plus delivery check-in, edits, thrown-away marks, deletes, undo and desktop cloud sync) writes the exact same shelf stock, back stock and total quantity on hand onto the matching product row — directly in the local `databases/<aisle>.db` file on desktop and in D1 `inventory_products` via the Worker — so both inventories agree. No schema change in this repo.
+- **Absolute stock parity with Spoilage Tracker** — Spoilage Tracker is an extension of this inventory. Its final **Confirm this is all the stock** inventory-check step (plus delivery check-in, edits, thrown-away marks, deletes, undo and desktop cloud sync) writes the exact same shelf stock, back stock and total quantity on hand onto the matching product row — directly in the local `databases/<aisle>.db` file on desktop and in D1 `inventory_products` via the Worker — so both inventories agree. In the other direction, every Barcode Inventory stock change (Audit inventory override, scan +1, qty +/−, inline/product edit, bulk quantity) mirrors into the local Spoilage Tracker SQLite lots (and D1 `expirations` for web sessions) so tracked UPCs keep matching shelf/backstock and items-on-hand totals; audit overrides on untracked UPCs create placeholder lots dated `9999-12-31` with a verify-expiry note, while bulk/scan changes leave untracked UPCs out of Spoilage Tracker. No schema change in this repo.
 - **Multi-select bulk actions** — select several rows with Ctrl/Shift or checkbox clicks; **⌫ Delete**, **↻ Re-lookup**, **+1 Qty** and **−1 Qty** apply to every selected product, and **Move to:** on the audit (second) row moves the selection to another aisle database (not a category) with optional discontinued status. The quick category dropdown and the Discontinued checkbox also apply to all selected rows. Each row change is recorded individually in Undo history. Confirmation previews the count for destructive deletes; recent deletions remain restorable.
 - **All databases view** — the Database dropdown includes **All databases**, a read-only combined table of every aisle database (Database column, combined stats, search and sorting, combined CSV/JSON export). Duplicate UPCs stay distinct by database; scanning/editing/deleting/moving/undo/sync stay disabled until a specific database is selected.
 - **Category parity & approval (web + desktop)** — web header **Categories** modal and desktop **Workflow… → Categories…** window audit cloud category labels vs the shared registry, preview merges/renames across all aisles (product count by aisle, registry effects, warnings/samples), submit manager/admin approval requests, and let admins approve & apply (updates all active cloud products + repairs registry) or reject (products unchanged). For example, a merge request such as `Bakery & Bread → Bread` can be approved by an admin and applied to the affected cloud products (the old registry label is soft-deleted); run desktop Sync Data pull/merge to align any remaining local old labels. Category audit uses a dedicated responsive modal layout (up to 1080px, stacked sections, grid form fields, wrapping aisle chips, fixed-layout table, preserved form state; similar-name review normalized-equal/1-letter variants).
@@ -254,15 +254,19 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   **Review override (Enter)** to see **Confirm override stock count** — the
   current → new stock split and Spoilage Tracker dated total. Nothing saves
   until **Confirm override**; Cancel/Escape/click-outside/window close discard
-  the count (there is no 5-second auto-save). If the new total conflicts with
-  Spoilage Tracker's dated stock (or that lookup is unavailable), confirming
-  shows **Spoilage check needed** and asks you to verify dates: web opens a
-  direct **Open Spoilage check ↗** link to
+  the count (there is no 5-second auto-save). Confirming writes the override and
+  **automatically mirrors the new shelf/backstock/total into Spoilage Tracker
+  lots** (existing dates/notes kept; decreases consume earliest-expiring lots
+  first, increases extend the latest lot or create one from the newest date,
+  untracked UPCs get placeholder lots dated `9999-12-31` with a verify-expiry
+  note), then queues a background D1 spoilage sync. Only if the local spoilage
+  store is unavailable/unwritable does it show **Spoilage check needed**: web
+  opens a direct **Open Spoilage check ↗** link to
   `/spoilage/?inventory_check=UPC&shelf=S&backstock=B&total=N` (new tab on
   desktop, same tab on mobile) that opens the Spoilage inventory check with
   those totals prefilled; desktop opens the sibling Spoilage Tracker GUI via
   `spoilage_app.py --inventory-check UPC --shelf S --backstock B --total N`.
-  If totals match, the override saves and closes with no spoilage prompt.
+  If totals already match, the override saves and closes with no spoilage prompt.
   Scanning the next UPC while the entry field is focused queues it to open
   after the current override is confirmed/saved (it is not silently saved).
   Unseen UPCs are skipped (use Audit catalog to add them). Mutually exclusive
@@ -591,17 +595,20 @@ count**, which shows the current → new total and shelf/backstock split plus
 Spoilage Tracker dated stock. Nothing is written until **Confirm override**
 (replacement absolute count; Enter alone only reviews). **Cancel**, Escape,
 window close and turning the mode off discard unconfirmed changes; there is no
-5-second auto-save. If the new total differs from Spoilage Tracker dated stock
-(or the spoilage store is unavailable), confirming saves the override and shows
-**Spoilage check needed** with **Open Spoilage Tracker check ↗**, which launches
-the sibling desktop `spoilage-tracker/spoilage_app.py --inventory-check UPC
---shelf S --backstock B --total N` directly into its Inventory check dialog
-with those location totals prefilled. If totals match, the dialog closes with
-no spoilage prompt. Scanning the next UPC while the entry field is focused
-queues it to open after the current override is confirmed/saved. Unknown UPCs
-are skipped with a log message (add them in Audit catalog mode). Audit
-inventory and Audit catalog are mutually exclusive and the mode persists across
-database switches/new databases.
+5-second auto-save. Confirming writes the override and reconciles the local
+Spoilage Tracker lots automatically (dates/notes kept; FIFO decrease,
+latest-lot increase, placeholder `9999-12-31` lots for untracked UPCs) and
+schedules a background cloud spoilage sync. Only if the local spoilage store is
+unavailable or cannot be written does it show **Spoilage check needed** with
+**Open Spoilage Tracker check ↗**, which launches the sibling desktop
+`spoilage-tracker/spoilage_app.py --inventory-check UPC --shelf S --backstock
+B --total N` directly into its Inventory check dialog with those location
+totals prefilled. If totals match, the dialog closes with no spoilage prompt.
+Scanning the next UPC while the entry field is focused queues it to open after
+the current override is confirmed/saved. Unknown UPCs are skipped with a log
+message (add them in Audit catalog mode). Audit inventory and Audit catalog are
+mutually exclusive and the mode persists across database switches/new
+databases.
 
 ## Sync Data (computer ↔ shared cloud catalog)
 
@@ -776,7 +783,7 @@ to the SQLite databases and are git-ignored with the rest of `databases/`.
 
 ```bash
 python3 -m unittest test_inventory -v   # 179 offline tests, incl. mocked-HTTP lookup mapping, burst/keyboard queue integration, bulk re-lookup/delete/qty/move selection, all-databases view, data-quality reports/enrichment core + Xvfb GUI, workflow client/UI + per-aisle permissions + Xvfb GUI, schema migration, category registry rename/remove + cloud category sync, discontinued flag, manually-populated right-click bulk actions, multi-select undo history, bulk outbox batching/pause/conflict sync, stock warning (also runs under pytest if installed)
-# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 192, suiteqt/tests 54
+# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 193, suiteqt/tests 54
 ```
 
 ## Troubleshooting

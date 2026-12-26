@@ -2954,6 +2954,7 @@ class InventoryMainWindow(QMainWindow):
             if key == "qty":
                 new_qty = max(0, int(value))
                 self.db.set_quantity(code, new_qty)
+                self._mirror_spoilage_after_stock_change(code)
                 self._log(f"{code}: quantity set to {new_qty}")
                 self._toast(f"Saved quantity: {new_qty}", "success")
             elif key in ("srp", "cost"):
@@ -3303,11 +3304,13 @@ class InventoryMainWindow(QMainWindow):
             self._log(f"{code}  {rec['title'] or '(no title)'}  "
                       f"[+1 → qty {rec['quantity_on_hand']}] already in database")
             self._toast(f"Saved 1 unit · qty {rec['quantity_on_hand']}", "success")
+            self._mirror_spoilage_after_stock_change(code)
             self.refresh_list(prefer_code=code)
             return
         # Unknown/new: write the UPC + quantity into THIS database immediately
         # (so nothing can disappear from the system), then queue the lookup.
         rec = self.db.record_scan(code, {"lookup_status": "not_found"}, [], 1)
+        self._mirror_spoilage_after_stock_change(code)
         if audit_new:
             self._mark_audit_scan(code, True)
         db_slug = self._current_slug()
@@ -3376,6 +3379,7 @@ class InventoryMainWindow(QMainWindow):
             row = self.db.get(code)
             new_qty = max(0, int((row or {}).get("quantity_on_hand") or 0) + delta)
             self.db.set_quantity(code, new_qty)
+            self._mirror_spoilage_after_stock_change(code)
             self._log(f"{code}: quantity set to {new_qty}")
             self._toast(f"Saved quantity: {new_qty}", "success")
             self.refresh_list(prefer_code=code)
@@ -3403,6 +3407,7 @@ class InventoryMainWindow(QMainWindow):
             extra = f" ({skipped} already at 0)" if skipped else ""
             self._log(f"Adjusted quantity ({label_txt}) for {updated} selected {noun}{extra}.")
             self._toast(f"Saved {updated} {noun}", "success")
+            self._reconcile_spoilage_after_stock_changes(codes)
         elif skipped:
             self._log(f"No quantity changes — {skipped} selected product(s) already at 0.")
         if failures:
@@ -3483,6 +3488,7 @@ class InventoryMainWindow(QMainWindow):
             noun = "product" if updated == 1 else "products"
             self._log(f"Set quantity to {qty} for {updated} selected {noun}.")
             self._toast(f"Saved quantity {qty} for {updated} {noun}", "success")
+            self._reconcile_spoilage_after_stock_changes(codes)
         elif skipped and not failures:
             self._log(f"No quantity changes — {skipped} selected product(s) "
                       f"already at {qty}.")
@@ -4153,6 +4159,77 @@ class InventoryMainWindow(QMainWindow):
             out["error"] = str(exc)
             return out
 
+    def _reconcile_spoilage_stock(self, code: str, shelf=None, backstock=None,
+                                  total=None, create: bool = False) -> dict:
+        """Mirror a Barcode Inventory stock change into local Spoilage lots."""
+        out = {"ok": False, "changed": False, "skipped": True,
+               "error": "spoilage database not configured"}
+        if not self.spoilage_db_path:
+            return out
+        row = {}
+        try:
+            row = self.db.get(code) or {}
+        except Exception:
+            row = {}
+        if shelf is None:
+            shelf = int(row.get("shelf_stock") or 0)
+        if backstock is None:
+            backstock = int(row.get("back_stock") or 0)
+        if total is None:
+            total = int(row.get("quantity_on_hand") or 0)
+        try:
+            res = spoilage_bridge.apply_inventory_override(
+                code, int(shelf or 0), int(backstock or 0),
+                source_db=self.label, store_path=self.spoilage_db_path,
+                create=bool(create))
+        except Exception as exc:
+            return {"ok": False, "changed": False, "skipped": False,
+                    "error": str(exc)}
+        if res.get("ok") and res.get("changed"):
+            self._log(
+                f"{code}: Spoilage Tracker stock synced — Shelf "
+                f"{res.get('shelf', 0)} · Backstock {res.get('backstock', 0)} "
+                f"· Total {res.get('total', total)} units")
+        elif res.get("ok") is False and res.get("error"):
+            self._log(f"{code}: could not sync Spoilage Tracker stock: {res['error']}")
+        return res
+
+    def _mirror_spoilage_after_stock_change(self, code: str) -> dict:
+        """Keep tracked Spoilage lots aligned after an inventory stock edit."""
+        return self._reconcile_spoilage_stock(code, create=False)
+
+    def _reconcile_spoilage_after_stock_changes(self, codes: list[str]) -> dict:
+        """Mirror a bulk inventory quantity change; skips untracked UPCs."""
+        out = {"ok": False, "changed": False, "skipped": True,
+               "error": "spoilage database not configured"}
+        if not self.spoilage_db_path or not codes:
+            return out
+        rows = []
+        for code in codes:
+            try:
+                row = self.db.get(code)
+            except Exception:
+                row = None
+            if row:
+                rows.append((code, int(row.get("shelf_stock") or 0),
+                             int(row.get("back_stock") or 0), self.label))
+        if not rows:
+            return out
+        try:
+            res = spoilage_bridge.apply_inventory_overrides_many(
+                rows, source_db=self.label, store_path=self.spoilage_db_path,
+                create=False)
+        except Exception as exc:
+            return {"ok": False, "changed": False, "skipped": False,
+                    "error": str(exc)}
+        if res.get("ok") and res.get("changed"):
+            tracked = int(res.get("tracked") or 0)
+            self._log(
+                f"Spoilage Tracker stock synced for tracked products — "
+                f"{int(res.get('updated') or 0) + int(res.get('created') or 0)} "
+                f"lot change(s) across {tracked} tracked UPC(s)")
+        return res
+
     def open_spoilage_check(self, code: str, shelf: int, backstock: int,
                             total: int):
         """Build the deep link/args and hand them to the pluggable callback."""
@@ -4229,6 +4306,8 @@ class InventoryMainWindow(QMainWindow):
         if changed:
             self._log(f"Updated product {upc}: {', '.join(changed)}")
             self._toast(f"Saved product {upc}", "success")
+            if any(k in changed for k in ("quantity_on_hand", "shelf_stock", "back_stock")):
+                self._mirror_spoilage_after_stock_change(upc)
         else:
             self._log(f"Saved product {upc} (no changes)")
         self.refresh_list(prefer_code=upc)

@@ -379,7 +379,7 @@ def cloud_sync_now(config: SyncConfig | None = None,
                    catalog: ReferenceCatalog | None = None,
                    token: str | None = None, url: str | None = None,
                    actor: str | None = None, device: str | None = None,
-                   poster=None, env=None) -> dict:
+                   poster=None, env=None, extra_payload: dict | None = None) -> dict:
     """Push local changes to D1 and pull cloud changes back into SQLite.
 
     Each desktop row carries a stable ``client_key``; unchanged rows send
@@ -444,6 +444,8 @@ def cloud_sync_now(config: SyncConfig | None = None,
             "cloud_id": int(d.get("cloud_id") or 0),
         } for d in store_obj.list_sync_deleted()]
         payload = {"entries": entries, "deleted": deleted, "device": device}
+        if isinstance(extra_payload, dict) and extra_payload:
+            payload.update(extra_payload)
 
         post = poster or _post_cloud_sync
         data = post(url, token, payload, actor, device)

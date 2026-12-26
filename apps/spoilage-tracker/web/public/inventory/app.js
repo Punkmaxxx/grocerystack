@@ -3936,6 +3936,7 @@ function effectivePermissions() {
         method: "PATCH",
         body: {
           quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
+          reconcile_spoilage: true,
           op_id: opId(), base_rev: Number(item.base_rev || 0),
           base_fields: {
             quantity_on_hand: item.base_quantity,
@@ -3945,11 +3946,18 @@ function effectivePermissions() {
         },
       }).then((data) => {
         applyProduct(data && data.product);
+        if (data && data.spoilage) {
+          item.spoilage = {
+            ...(item.spoilage || {}), ...data.spoilage,
+            ok: data.spoilage.ok === true,
+            available: data.spoilage.ok === true,
+          };
+        }
         notice(`Audit inventory: ${label} — stock overridden to ${value} units${suffixFor()}.` + noticesSuffix(data));
         finish(true);
       }).catch((err) => {
         if (err && err.offline) {
-          queueOp("PATCH", path, { quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack, op_id: opId() });
+          queueOp("PATCH", path, { quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack, reconcile_spoilage: true, op_id: opId() });
           notice(`Offline — audit inventory: ${label} stock ${value} saved locally; will sync.`, true);
           finish(true);
         } else if (err && err.status === 409 && err.conflict) {
@@ -3959,9 +3967,17 @@ function effectivePermissions() {
               try {
                 const retry = await api(path, { method: "PATCH", body: {
                   quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
+                  reconcile_spoilage: true,
                   op_id: opId(), base_rev: Number(cd.conflict.current_rev || 0), force: true,
                 }});
                 applyProduct(retry && retry.product);
+                if (retry && retry.spoilage) {
+                  item.spoilage = {
+                    ...(item.spoilage || {}), ...retry.spoilage,
+                    ok: retry.spoilage.ok === true,
+                    available: retry.spoilage.ok === true,
+                  };
+                }
                 notice(`Audit inventory (forced): ${label} — stock overridden to ${value} units${suffixFor()}.`);
                 finish(true);
               } catch (retryErr) {

@@ -5232,7 +5232,7 @@ class TestInventoryAuditOverrideGui(unittest.TestCase):
             warning = dlg.confirm_warning_var.get()
             self.assertIn("Count conflict", warning)
             self.assertIn("+1 units", warning)
-            self.assertIn("Spoilage check", warning)
+            self.assertIn("Spoilage Tracker stock", warning)
             # Back returns to entry without saving; targeting works after reload.
             dlg._back_to_entry()
             self.assertEqual(dlg.stage, "entry")
