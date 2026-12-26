@@ -638,6 +638,9 @@ body.is-mobile tbody {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 body.is-mobile tbody tr {
   display: grid;
@@ -651,6 +654,10 @@ body.is-mobile tbody tr {
   padding: 10px 12px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.035);
   cursor: pointer;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 body.is-mobile tbody td {
   display: block;
@@ -826,8 +833,17 @@ body.is-mobile.inventory-app #entriesTable tbody tr {
   border-radius: 10px;
   align-items: center;
 }
+body.is-mobile.inventory-app #entriesTable {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
 body.is-mobile.inventory-app #entriesTable tbody td {
   line-height: 1.2;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 body.is-mobile.inventory-app #entriesTable tbody td:nth-child(1) {
   grid-column: 1; grid-row: 1; justify-self: start;

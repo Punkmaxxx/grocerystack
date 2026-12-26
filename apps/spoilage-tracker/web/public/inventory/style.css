@@ -709,6 +709,8 @@ body.is-mobile .dq-card { width: 100%; max-height: 92vh; border-radius: 14px 14p
 body.is-mobile .dq-table { font-size: 12px; }
 body.is-mobile .dq-group-head button { margin-left: 0; }
 body.is-mobile .dq-body, body.is-mobile .dq-table-wrap { max-height: 40vh; }
+body.is-mobile .dq-controls label { display: flex; flex-direction: column; gap: 4px; }
+body.is-mobile .dq-controls select { width: 100%; max-width: 100%; min-width: 0; }
 
 /* ---------- UI parity with desktop: compact header, dropdown menus, chips, Activity Log ---------- */
 .header { align-items: flex-start; gap: 8px 14px; margin-bottom: 8px; }

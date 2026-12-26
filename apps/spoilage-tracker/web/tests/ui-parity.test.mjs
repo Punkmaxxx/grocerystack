@@ -10,6 +10,7 @@ const uiJs = readFileSync(path.join(ROOT, "public/ui.js"), "utf8");
 const invHtml = readFileSync(path.join(ROOT, "public/inventory/index.html"), "utf8");
 const spoHtml = readFileSync(path.join(ROOT, "public/spoilage/index.html"), "utf8");
 const invCss = readFileSync(path.join(ROOT, "public/inventory/style.css"), "utf8");
+const mobileCss = readFileSync(path.join(ROOT, "public/camera-scan.css"), "utf8");
 const spoCss = readFileSync(path.join(ROOT, "public/spoilage/style.css"), "utf8");
 const invJs = readFileSync(path.join(ROOT, "public/inventory/app.js"), "utf8");
 const spoJs = readFileSync(path.join(ROOT, "public/spoilage/app.js"), "utf8");
@@ -239,7 +240,17 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
   assert.match(spoCss, /\.dash-card \{/);
 });
 
+test("mobile card layout constrains long product titles and dialogs within the viewport", () => {
+  assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable {\n  width: 100%;\n  max-width: 100%;"));
+  assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable tbody td {\n  line-height: 1.2;\n  min-width: 0;\n  max-width: 100%;\n  overflow: hidden !important;"));
+  assert.ok(mobileCss.includes("body.is-mobile tbody tr {"));
+  assert.ok(mobileCss.includes("overflow: hidden;\n}"));
+  assert.ok(mobileCss.includes("body.is-mobile .modal-card {\n  width: 100%;\n  max-width: 100%;"));
+  assert.ok(invCss.includes("body.is-mobile .dq-controls label { display: flex; flex-direction: column; gap: 4px; }"));
+  assert.ok(invCss.includes("body.is-mobile .dq-controls select { width: 100%; max-width: 100%; min-width: 0; }"));
+});
+
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v58|groceryslim-shell-v8)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v60|groceryslim-shell-v10)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });
