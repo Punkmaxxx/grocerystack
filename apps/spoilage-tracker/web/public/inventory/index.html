@@ -97,6 +97,7 @@
             <button id="editBtn" class="btn menu-item" type="button" disabled>Details…</button>
             <button id="qtyPlusBtn" class="btn menu-item" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
             <button id="qtyMinusBtn" class="btn menu-item" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
+            <button id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>
             <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
             <button id="relookupBtn" class="btn menu-item" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
             <button id="showNotFoundBtn" class="btn menu-item" type="button" aria-pressed="false" title="Unknown (not found) products are hidden from the normal view; toggle on to show only those unknown products">Show not found products (0)</button>
@@ -387,6 +388,22 @@
       <div class="modal-buttons">
         <button id="syncDataCancel" type="button" class="btn">Close</button>
         <button id="syncDataRun" type="button" class="btn primary">Run Sync</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit quantity in bulk modal -->
+  <div id="bulkQtyModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bulkQtyTitle">
+    <div class="modal-card card">
+      <h2 id="bulkQtyTitle">Edit quantity in bulk</h2>
+      <p id="bulkQtyInfo" class="hint"></p>
+      <label for="bulkQtyInput">Quantity on hand for selected products</label>
+      <input id="bulkQtyInput" type="number" min="0" max="100000000" step="1" value="0" inputmode="numeric">
+      <p class="hint">This replaces quantity on hand for every selected product. Back stock is preserved up to the new quantity; any remaining units go to shelf stock so Shelf + Back = Qty.</p>
+      <div id="bulkQtyError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="bulkQtyCancel" type="button" class="btn">Cancel</button>
+        <button id="bulkQtyApply" type="button" class="btn primary">Apply</button>
       </div>
     </div>
   </div>

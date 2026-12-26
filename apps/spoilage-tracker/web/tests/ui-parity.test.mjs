@@ -131,12 +131,19 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   // Every old button id remains reachable inside the menus.
   for (const id of [
     "newDbBtn", "manageDbBtn", "bulkCatBtn", "syncDataBtn", "refreshBtn", "editBtn",
-    "qtyPlusBtn", "qtyMinusBtn", "deleteBtn", "relookupBtn",
+    "qtyPlusBtn", "qtyMinusBtn", "bulkQtyBtn", "deleteBtn", "relookupBtn",
     "dataQualityBtn", "undoBtn", "addCatBtn", "manageCatBtn", "auditBtn",
     "inventoryAuditBtn", "anomaliesBtn", "exportCsvBtn", "exportJsonBtn",
   ]) {
     assert.match(invHtml, new RegExp(`id="${id}"`));
   }
+  assert.ok(invHtml.includes('id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>'));
+  assert.ok(invHtml.includes('id="bulkQtyModal" class="modal hidden" role="dialog"'));
+  assert.ok(invHtml.includes('id="bulkQtyInput" type="number" min="0" max="100000000" step="1"'));
+  assert.ok(invJs.includes("function openBulkQtyModal()"));
+  assert.ok(invJs.includes("function applyBulkQuantity()"));
+  assert.ok(invJs.includes("Are you sure you want to change the quantity on hand to ${qty} for ${products.length} selected ${noun}?"));
+  assert.ok(invJs.includes("el.bulkQtyBtn.disabled"));
   // CoPOS populate stays a full-stack-only extra (stripped in Groceryslim).
   assert.ok(!invHtml.includes('id="coposPopulateBtn"') ||
     /id="coposPopulateBtn"[^>]*menu-item/.test(invHtml));
@@ -233,6 +240,6 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v57|groceryslim-shell-v7)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v58|groceryslim-shell-v8)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

@@ -62,7 +62,15 @@
     "copos-sim/suiteqt/assets/arrow-down-light.png",
     "copos-sim/suiteqt/assets/arrow-down-dark.png",
     "copos-bridge/suiteqt/assets/arrow-down-light.png",
-    "copos-bridge/suiteqt/assets/arrow-down-dark.png"
+    "copos-bridge/suiteqt/assets/arrow-down-dark.png",
+    "barcode-inventory/suiteqt/assets/arrow-up-light.png",
+    "barcode-inventory/suiteqt/assets/arrow-up-dark.png",
+    "spoilage-tracker/suiteqt/assets/arrow-up-light.png",
+    "spoilage-tracker/suiteqt/assets/arrow-up-dark.png",
+    "copos-sim/suiteqt/assets/arrow-up-light.png",
+    "copos-sim/suiteqt/assets/arrow-up-dark.png",
+    "copos-bridge/suiteqt/assets/arrow-up-light.png",
+    "copos-bridge/suiteqt/assets/arrow-up-dark.png"
   ],
   "redactions": [
     [

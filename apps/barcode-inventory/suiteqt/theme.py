@@ -398,7 +398,10 @@ def build_qss(base_pt: float = BASE_FONT_PT,
     )
     arrow_name = ("arrow-down-dark.png"
                   if p.get("bg") == PAL_DARK["bg"] else "arrow-down-light.png")
+    arrow_up_name = ("arrow-up-dark.png"
+                     if p.get("bg") == PAL_DARK["bg"] else "arrow-up-light.png")
     arrow_url = (Path(__file__).resolve().parent / "assets" / arrow_name).as_posix()
+    arrow_up_url = (Path(__file__).resolve().parent / "assets" / arrow_up_name).as_posix()
     return f"""
 QMainWindow, QDialog {{ background: {p['bg']}; }}
 QWidget#root {{ background: {p['bg']}; }}
@@ -475,6 +478,33 @@ QComboBox {{ padding-right: 24px; }}
 QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right;
     width: 22px; border: 0; background: transparent; }}
 QComboBox::down-arrow {{ image: url({arrow_url}); width: 10px; height: 6px; }}
+QSpinBox, QDoubleSpinBox {{ padding-right: 28px; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border; subcontrol-position: top right;
+    width: 22px; border-left: 1px solid {p['border']};
+    border-bottom: 1px solid {p['border']};
+    border-top-right-radius: 6px; background: {p['card']};
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border; subcontrol-position: bottom right;
+    width: 22px; border-left: 1px solid {p['border']};
+    border-top-right-radius: 0px; border-bottom-right-radius: 6px;
+    background: {p['card']};
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+    background: {p['sidebar']};
+}}
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed {{
+    background: {p['border']};
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url({arrow_up_url}); width: 10px; height: 6px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url({arrow_url}); width: 10px; height: 6px;
+}}
 QPushButton[hasMenu="true"], QToolButton[hasMenu="true"] {{ padding-right: 24px; }}
 QPushButton::menu-indicator, QToolButton::menu-indicator {{
     image: url({arrow_url}); width: 10px; height: 6px;

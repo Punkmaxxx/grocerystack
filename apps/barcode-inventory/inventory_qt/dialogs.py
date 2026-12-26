@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPlainTextEdit,
+    QSpinBox,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
@@ -1632,6 +1633,46 @@ class DataQualityDialog(BaseDialog):
         return product
 
 
+class BulkQuantityDialog(BaseDialog):
+    """Set quantity on hand for all selected products to one number."""
+
+    def __init__(self, parent, count: int, initial: int = 0,
+                 maximum: int = idb.MAX_QUANTITY):
+        super().__init__(parent, "Edit quantity in bulk")
+        self.count = max(1, int(count))
+        self.maximum = max(0, int(maximum))
+        self.setMinimumWidth(460)
+        noun = "product" if self.count == 1 else "products"
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(8)
+        outer.addWidget(label(
+            f"Set quantity on hand for {self.count} selected {noun}:",
+            "bigPrompt", wrap=True))
+        self.spin = QSpinBox()
+        self.spin.setRange(0, self.maximum)
+        self.spin.setSingleStep(1)
+        self.spin.setValue(max(0, min(int(initial), self.maximum)))
+        self.spin.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.spin.setToolTip(
+            "Quantity on hand to assign to every selected product (use the "
+            "up/down counter or type a whole number)")
+        outer.addWidget(self.spin)
+        outer.addWidget(label(
+            "This replaces quantity on hand for every selected product. Back "
+            "stock is preserved up to the new quantity; any remaining units go "
+            "to shelf stock so Shelf + Back = Qty.", "muted", wrap=True))
+        outer.addWidget(label(
+            "You will be asked to confirm the bulk quantity change before it "
+            "is applied.", "muted", wrap=True))
+        self.apply_btn = button("Apply", self.accept, "primary")
+        cancel = button("Cancel", self.reject)
+        outer.addLayout(button_row(cancel, self.apply_btn, stretch=True))
+
+    def quantity(self) -> int:
+        return int(self.spin.value())
+
+
 class MoveToDatabaseDialog(BaseDialog):
     """Move the selected products from the current aisle database to another."""
 
@@ -1673,7 +1714,7 @@ class MoveToDatabaseDialog(BaseDialog):
 
 
 __all__ = [
-    "ProductDetailsDialog", "EditDatabasesDialog", "MoveToDatabaseDialog",
-    "InventoryAuditDialog", "UndoHistoryDialog", "AuditAnomaliesDialog",
-    "ManualAddDialog", "DataQualityDialog",
+    "ProductDetailsDialog", "EditDatabasesDialog", "BulkQuantityDialog",
+    "MoveToDatabaseDialog", "InventoryAuditDialog", "UndoHistoryDialog",
+    "AuditAnomaliesDialog", "ManualAddDialog", "DataQualityDialog",
 ]

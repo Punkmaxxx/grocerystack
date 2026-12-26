@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView,
     QApplication,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -111,6 +112,7 @@ from cloud_ui import (  # noqa: E402
 from copos_populate_qt import open_copos_populate_dialog  # noqa: E402
 from dialogs import (  # noqa: E402
     AuditAnomaliesDialog,
+    BulkQuantityDialog,
     DiagnosticsDialog,
     EditDatabasesDialog,
     InventoryAuditDialog,
@@ -526,6 +528,10 @@ class InventoryMainWindow(QMainWindow):
             product_menu, "Export selected as JSON…",
             lambda: self._export_selected_ui("json"))
         product_menu.addSeparator()
+        self.bulk_qty_action = add_menu_action(
+            product_menu, "Edit quantity in bulk…",
+            self.edit_selected_quantity_bulk,
+            tooltip="Set quantity on hand to one number for all selected products")
         self.archive_discontinued_action = add_menu_action(
             product_menu, "Mark discontinued (selected)",
             self._archive_discontinued_selected)
@@ -3016,6 +3022,10 @@ class InventoryMainWindow(QMainWindow):
             act = getattr(self, attr, None)
             if act is not None:
                 act.setEnabled(edit_ok)
+        if hasattr(self, "bulk_qty_action"):
+            self.bulk_qty_action.setEnabled(
+                bool(codes) and write_ok
+                and self._workflow_perm("canWriteInventory", True))
         export_ok = bool(codes) and self._workflow_perm("canExport", True)
         for attr in ("export_selected_csv_action",
                      "export_selected_json_action"):
@@ -3411,6 +3421,94 @@ class InventoryMainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         return res == QMessageBox.StandardButton.Yes
+
+    def ask_bulk_quantity_confirm(self, quantity: int, count: int) -> bool:
+        """Extra confirmation before overwriting quantities on many rows."""
+        noun = "product" if int(count) == 1 else "products"
+        res = QMessageBox.question(
+            self, "Edit quantity in bulk",
+            f"Are you sure you want to change the quantity on hand to "
+            f"{int(quantity)} for {int(count)} selected {noun}?\n\n"
+            "This overwrites each selected product's current quantity on hand; "
+            "back stock is kept up to the new quantity and the rest goes to "
+            "shelf stock.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return res == QMessageBox.StandardButton.Yes
+
+    def set_quantity_bulk(self, codes: list[str], quantity: int) -> int:
+        """Set every selected product's quantity on hand to one value."""
+        if self._guard_all_databases("amend quantities"):
+            return 0
+        if not self._workflow_guard("amend quantities", "canWriteInventory"):
+            return 0
+        try:
+            qty = int(quantity)
+        except (TypeError, ValueError, OverflowError):
+            self._log("Quantity must be a whole number (0 or more).")
+            self._toast("Quantity must be a whole number", "error")
+            return 0
+        qty = max(0, qty)
+        if qty > idb.MAX_QUANTITY:
+            self._log(f"Quantity is too large (max {idb.MAX_QUANTITY:,}).")
+            self._toast("Quantity is too large", "error")
+            return 0
+        return self._apply_bulk_quantity(codes, qty)
+
+    def _apply_bulk_quantity(self, codes: list[str], qty: int) -> int:
+        updated = 0
+        skipped = 0
+        failures: list[tuple[str, str]] = []
+        for code in codes:
+            row = self.db.get(code)
+            if not row:
+                continue
+            old_qty = int(row.get("quantity_on_hand") or 0)
+            if old_qty == qty:
+                skipped += 1
+            try:
+                self.db.set_quantity(code, qty)
+                if old_qty != qty:
+                    updated += 1
+            except Exception as exc:
+                failures.append((code, str(exc)))
+        if updated:
+            noun = "product" if updated == 1 else "products"
+            self._log(f"Set quantity to {qty} for {updated} selected {noun}.")
+            self._toast(f"Saved quantity {qty} for {updated} {noun}", "success")
+        elif skipped and not failures:
+            self._log(f"No quantity changes — {skipped} selected product(s) "
+                      f"already at {qty}.")
+        if failures:
+            detail = ", ".join(f"{c} ({r})" for c, r in failures[:6])
+            self._log(f"Quantity update failed for {len(failures)} product(s): {detail}")
+            self._toast(f"Could not save {len(failures)} product(s)", "error")
+        if codes:
+            self.refresh_list(prefer_code=codes[0], keep_codes=codes)
+        return updated
+
+    def edit_selected_quantity_bulk(self) -> int:
+        """Product ▾ → Edit quantity in bulk… (number counter + confirm)."""
+        if self._guard_all_databases("amend quantities"):
+            return 0
+        if not self._workflow_guard("amend quantities", "canWriteInventory"):
+            return 0
+        codes = self.selected_codes()
+        if not codes:
+            self._log("Select a product row first.")
+            return 0
+        rows = [self.db.get(code) for code in codes]
+        rows = [r for r in rows if r]
+        values = {int(r.get("quantity_on_hand") or 0) for r in rows}
+        initial = next(iter(values)) if len(values) == 1 else 0
+        dlg = BulkQuantityDialog(self, len(codes), initial, idb.MAX_QUANTITY)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return 0
+        qty = dlg.quantity()
+        if not self.ask_bulk_quantity_confirm(qty, len(codes)):
+            self._log("Bulk quantity change cancelled.")
+            return 0
+        return self._apply_bulk_quantity(codes, qty)
 
     def delete_codes(self, codes: list[str]) -> int:
         if self._guard_all_databases("delete products"):

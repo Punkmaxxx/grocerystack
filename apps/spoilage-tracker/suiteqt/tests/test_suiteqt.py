@@ -912,12 +912,15 @@ class ThemePreferencesNewKitTests(unittest.TestCase):
         self.assertEqual(btn.toolTip(), "open tools")
         qss = theme.build_qss()
         self.assertIn("QComboBox::down-arrow", qss)
+        self.assertIn("QSpinBox::up-arrow", qss)
+        self.assertIn("QSpinBox::down-arrow", qss)
         self.assertIn("QPushButton::menu-indicator", qss)
         self.assertIn("QToolButton::menu-indicator", qss)
         self.assertIn('QPushButton[hasMenu="true"]', qss)
         self.assertIn("image: url(", qss)
         assets = Path(theme.__file__).resolve().parent / "assets"
-        for name in ("arrow-down-light.png", "arrow-down-dark.png"):
+        for name in ("arrow-down-light.png", "arrow-down-dark.png",
+                     "arrow-up-light.png", "arrow-up-dark.png"):
             self.assertTrue((assets / name).is_file(), name)
         act = add_menu_action(menu, "Run", slot_with_optional,
                               tooltip="run it")

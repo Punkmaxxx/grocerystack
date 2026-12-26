@@ -925,6 +925,10 @@ function effectivePermissions() {
         el.qtyMinusBtn.disabled = true;
         el.qtyMinusBtn.title = "All databases view is read-only — choose one database to amend quantities";
       }
+      if (el.bulkQtyBtn) {
+        el.bulkQtyBtn.disabled = true;
+        el.bulkQtyBtn.title = "All databases view is read-only — choose one database to amend quantities";
+      }
       if (el.bulkCatBtn) {
         el.bulkCatBtn.disabled = true;
         el.bulkCatBtn.textContent = "Move to:";
@@ -962,6 +966,12 @@ function effectivePermissions() {
       el.qtyMinusBtn.title = !canQty ? "Your permission level cannot amend inventory quantities"
         : (count > 1 ? `Subtract 1 from quantity on hand for all ${count} selected products`
           : "Subtract 1 from quantity on hand for the selected product");
+    }
+    if (el.bulkQtyBtn) {
+      el.bulkQtyBtn.disabled = count === 0 || !canQty || state.bulkBusy;
+      el.bulkQtyBtn.title = !canQty ? "Your permission level cannot amend inventory quantities"
+        : (count > 1 ? `Set the same quantity on hand for all ${count} selected products`
+          : "Set quantity on hand for the selected product");
     }
     if (el.bulkCatBtn) {
       const canMeta = !!p.canEditProductMetadata;
@@ -1579,7 +1589,7 @@ function effectivePermissions() {
       inventoryAudit = null;
     }
     resetAuditKeyRun();
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.classList.add("hidden");
     }
     undoBusy = false;
@@ -3027,33 +3037,17 @@ function effectivePermissions() {
   // -----------------------------------------------------------------------
   // Bulk quantity / category / discontinued operations
   // -----------------------------------------------------------------------
-  async function adjustSelectedQty(delta) {
-    if (isAllDatabasesView()) {
-      notice("All databases view is read-only — choose one database to amend quantities.", true);
-      return;
-    }
-    const perms = effectivePermissions();
-    if (!perms.canAmendInventory) {
-      notice("Your permission level cannot amend inventory quantities.", true);
-      return;
-    }
-    if (state.bulkBusy) return;
-    const products = selectedProducts();
-    if (!products.length) {
-      notice("Select at least one product first.", true);
-      return;
-    }
+  async function runBulkQuantityChange(products, targetQtyFor, label) {
     state.bulkBusy = true;
     updateActionButtons();
     let updated = 0, skipped = 0, failed = 0, offlineQueued = 0;
-    const label = delta > 0 ? "+1" : "−1";
     try {
       for (let i = 0; i < products.length; i += 1) {
         const p = products[i];
         const oldQty = Math.max(0, Number(p.quantity_on_hand || 0));
         const oldShelf = Math.max(0, Number(p.shelf_stock || 0));
         const oldBack = Math.max(0, Number(p.back_stock || 0));
-        const newQty = Math.max(0, oldQty + delta);
+        const newQty = Math.max(0, Number(targetQtyFor(p, oldQty) || 0));
         const newBack = Math.min(oldBack, newQty);
         const newShelf = newQty - newBack;
         if (newQty === oldQty && newShelf === oldShelf && newBack === oldBack) {
@@ -3111,11 +3105,104 @@ function effectivePermissions() {
       msg += ".";
       notice(msg);
     } else if (!failed && skipped) {
-      notice(`No quantity changes (${skipped} already at 0).`);
+      notice(`No quantity changes (${skipped} already at ${label}).`);
     }
     if (offlineQueued) {
       notice(`Updated ${offlineQueued} product(s) offline — queued for sync.`);
     }
+  }
+
+  async function adjustSelectedQty(delta) {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to amend quantities.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canAmendInventory) {
+      notice("Your permission level cannot amend inventory quantities.", true);
+      return;
+    }
+    if (state.bulkBusy) return;
+    const products = selectedProducts();
+    if (!products.length) {
+      notice("Select at least one product first.", true);
+      return;
+    }
+    await runBulkQuantityChange(products, (_p, oldQty) => oldQty + delta,
+      delta > 0 ? "+1" : "−1");
+  }
+
+  function openBulkQtyModal() {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to amend quantities.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canAmendInventory) {
+      notice("Your permission level cannot amend inventory quantities.", true);
+      return;
+    }
+    if (state.bulkBusy) return;
+    const products = selectedProducts();
+    if (!products.length) {
+      notice("Select at least one product first.", true);
+      return;
+    }
+    const current = products.map((p) => Math.max(0, Number(p.quantity_on_hand || 0)));
+    const unique = [...new Set(current)];
+    const initial = unique.length === 1 ? unique[0] : 0;
+    const preview = products.slice(0, 6)
+      .map((p) => `${p.upc} ${p.title || "(no title)"} (qty ${p.quantity_on_hand ?? 0})`)
+      .join("\n") + (products.length > 6 ? `\n…and ${products.length - 6} more` : "");
+    el.bulkQtyInfo.textContent = `Set quantity on hand for ${products.length} selected product(s):`;
+    el.bulkQtyInput.value = String(initial);
+    el.bulkQtyInput.max = String(100000000);
+    el.bulkQtyInput.title = preview;
+    el.bulkQtyError.textContent = "";
+    showModal(el.bulkQtyModal);
+    el.bulkQtyInput.focus();
+    if (el.bulkQtyInput.select) el.bulkQtyInput.select();
+  }
+
+  async function applyBulkQuantity() {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to amend quantities.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canAmendInventory) {
+      el.bulkQtyError.textContent = "Your permission level cannot amend inventory quantities.";
+      return;
+    }
+    if (state.bulkBusy) return;
+    const products = selectedProducts();
+    if (!products.length) {
+      el.bulkQtyError.textContent = "Select at least one product first.";
+      return;
+    }
+    const raw = String(el.bulkQtyInput.value || "").trim();
+    if (!/^\d+$/.test(raw)) {
+      el.bulkQtyError.textContent = "Quantity on hand must be a whole number (0 or more).";
+      return;
+    }
+    const qty = Number(raw);
+    if (!Number.isSafeInteger(qty) || qty < 0 || qty > 100000000) {
+      el.bulkQtyError.textContent = "Quantity on hand must be a whole number from 0 to 100,000,000.";
+      return;
+    }
+    const noun = products.length === 1 ? "product" : "products";
+    const preview = products.slice(0, 6)
+      .map((p) => `${p.upc} ${p.title || "(no title)"} — ${p.quantity_on_hand ?? 0} → ${qty}`)
+      .join("\n") + (products.length > 6 ? `\n…and ${products.length - 6} more` : "");
+    if (!window.confirm(
+      `Are you sure you want to change the quantity on hand to ${qty} for ${products.length} selected ${noun}?\n\n` +
+      "This overwrites each selected product's current quantity on hand; back stock is kept up to the new quantity and the rest goes to shelf stock." +
+      (preview ? `\n\n${preview}` : ""))) {
+      return;
+    }
+    el.bulkQtyError.textContent = "";
+    closeModal();
+    await runBulkQuantityChange(products, () => qty, String(qty));
   }
 
   function moveDestinationOptions() {
@@ -4916,6 +5003,12 @@ function effectivePermissions() {
 
     if (el.qtyPlusBtn) el.qtyPlusBtn.addEventListener("click", () => adjustSelectedQty(1));
     if (el.qtyMinusBtn) el.qtyMinusBtn.addEventListener("click", () => adjustSelectedQty(-1));
+    if (el.bulkQtyBtn) el.bulkQtyBtn.addEventListener("click", openBulkQtyModal);
+    if (el.bulkQtyCancel) el.bulkQtyCancel.addEventListener("click", closeModal);
+    if (el.bulkQtyApply) el.bulkQtyApply.addEventListener("click", applyBulkQuantity);
+    if (el.bulkQtyInput) el.bulkQtyInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); applyBulkQuantity(); }
+    });
     if (el.bulkCatBtn) el.bulkCatBtn.addEventListener("click", openBulkCatModal);
     if (el.manageCatBtn) el.manageCatBtn.addEventListener("click", openManageCatModal);
     if (el.bulkCatCancel) el.bulkCatCancel.addEventListener("click", closeModal);
@@ -5015,7 +5108,7 @@ function effectivePermissions() {
     el.pfRelookupBtn.addEventListener("click", relookupCurrent);
     el.manageDbClose.addEventListener("click", closeModal);
 
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -5156,8 +5249,9 @@ function effectivePermissions() {
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
       "auditBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
-      "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
+      "bulkQtyBtn", "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
       "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
+      "bulkQtyModal", "bulkQtyInfo", "bulkQtyInput", "bulkQtyError", "bulkQtyCancel", "bulkQtyApply",
       "bulkCatModal", "bulkCatInfo", "bulkCatSelect", "bulkCatDiscSelect", "bulkCatError", "bulkCatCancel", "bulkCatApply",
       "manageCatModal", "manageCatList", "manageCatError", "manageCatClose",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",

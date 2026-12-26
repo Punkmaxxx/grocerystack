@@ -1275,6 +1275,60 @@ class TestNotFoundVisibility(WaveCase):
         self.assertEqual([r["upc"] for r in sort_rows(rows, "title", True)],
                          ["a", "b"])
 
+    def test_bulk_quantity_spinbox_confirmation_and_apply(self):
+        from PySide6.QtWidgets import QDialog
+        from dialogs import BulkQuantityDialog
+        w = self.make_window()
+        dlg = BulkQuantityDialog(w, 2, initial=4, maximum=99)
+        self.assertEqual(dlg.windowTitle(), "Edit quantity in bulk")
+        self.assertEqual(dlg.spin.value(), 4)
+        self.assertEqual((dlg.spin.minimum(), dlg.spin.maximum(),
+                          dlg.spin.singleStep()), (0, 99, 1))
+        dlg.spin.setValue(12)
+        self.assertEqual(dlg.quantity(), 12)
+        dlg.close()
+
+        self.seed(w, "Default", UPC_A, title="A", lookup_status="found", qty=2)
+        self.seed(w, "Default", UPC_B, title="B", lookup_status="found", qty=2)
+        w.refresh_list()
+        w._select_codes([UPC_A, UPC_B], prefer=UPC_A)
+        self.assertEqual(w.bulk_qty_action.text(), "Edit quantity in bulk…")
+        self.assertTrue(w.bulk_qty_action.isEnabled())
+
+        class FakeDlg:
+            def __init__(self, parent, count, initial, maximum):
+                self.count, self.initial, self.maximum = count, initial, maximum
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def quantity(self):
+                return 9
+
+        seen = []
+        seen_initial = []
+
+        def fake_init(parent, count, initial, maximum):
+            seen_initial.append((count, initial, maximum))
+            return FakeDlg(parent, count, initial, maximum)
+
+        w.ask_bulk_quantity_confirm = lambda q, c: (seen.append((q, c)) or False)
+        with mock.patch.object(app_mod, "BulkQuantityDialog", fake_init):
+            self.assertEqual(w.edit_selected_quantity_bulk(), 0)
+            self.assertEqual(seen[-1], (9, 2))
+            self.assertEqual(seen_initial[-1][:2], (2, 2))
+            self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 2)
+            self.assertEqual(w.db.get(UPC_B)["quantity_on_hand"], 2)
+            w.ask_bulk_quantity_confirm = lambda q, c: True
+            self.assertEqual(w.edit_selected_quantity_bulk(), 2)
+        self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 9)
+        self.assertEqual(w.db.get(UPC_B)["quantity_on_hand"], 9)
+        for upc in (UPC_A, UPC_B):
+            row = w.db.get(upc)
+            self.assertEqual(row["shelf_stock"] + row["back_stock"], 9)
+        self.assertEqual(w.set_quantity_bulk([UPC_A], 4), 1)
+        self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 4)
+
     def test_manually_populated_counts_as_identified_in_stats(self):
         w = self.make_window()
         self.seed(w, "Default", UPC_A, title="Online", lookup_status="found", qty=2)
