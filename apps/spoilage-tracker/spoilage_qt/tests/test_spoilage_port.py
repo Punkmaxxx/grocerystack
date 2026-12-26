@@ -465,8 +465,12 @@ class MainWindowTests(TempDirCase):
     def setUp(self):
         super().setUp()
         self.ref, self.store_path = self.make_env()
-        self.win = SpoilageMainWindow(store_path=self.store_path,
-                                      reference_dir=self.ref, parity=True)
+        self.win = SpoilageMainWindow(
+            store_path=self.store_path, reference_dir=self.ref, parity=True,
+            auto_timer=False,
+            mail_config_path=self.tmp / "mail.json",
+            sync_config_path=self.tmp / "sync.json",
+            workflow_session_path=self.tmp / "workflow.json")
         self.prod_milk = self.win.catalog.lookup(MILK_UPC)
         self.prod_chips = self.win.catalog.lookup(CHIPS_UPC)
 
@@ -639,7 +643,11 @@ class MainWindowTests(TempDirCase):
 
         # parity-disabled window never touches the reference DB
         win2 = SpoilageMainWindow(store_path=self.tmp / "spoilage2.db",
-                                  reference_dir=self.ref, parity=False)
+                                  reference_dir=self.ref, parity=False,
+                                  auto_timer=False,
+                                  mail_config_path=self.tmp / "mail.json",
+                                  sync_config_path=self.tmp / "sync.json",
+                                  workflow_session_path=self.tmp / "workflow.json")
         try:
             ok, rec = win2.save_entry(win2.catalog.lookup(CHIPS_UPC), None,
                                       "2027-03-01", 5, "shelf")
@@ -721,7 +729,8 @@ class MainWindowTests(TempDirCase):
         sync_cfg_path = tmp / "sync.json"
         win = SpoilageMainWindow(
             store_path=tmp / "w2.db", reference_dir=self.ref, parity=True,
-            mail_config_path=mail_cfg_path, sync_config_path=sync_cfg_path)
+            mail_config_path=mail_cfg_path, sync_config_path=sync_cfg_path,
+            workflow_session_path=tmp / "workflow.json", auto_timer=False)
         try:
             # — mail not configured yet: logs a clear message, no worker started
             win._load_mail_config = lambda: sm.MailConfig()

@@ -930,6 +930,13 @@ class CoposPopulateDialog(tk.Toplevel):
                         pass
                 if row is None:
                     raise RuntimeError("This product is no longer in the database.")
+                if any(k in fields for k in ("quantity_on_hand", "shelf_stock", "back_stock")):
+                    mirror_fn = getattr(self.app, "_reconcile_spoilage_stock", None)
+                    if callable(mirror_fn):
+                        mirror_fn(upc, row.get("shelf_stock", 0),
+                                  row.get("back_stock", 0),
+                                  row.get("quantity_on_hand", 0),
+                                  create=False, source_db=label)
                 self.app._log(f"Populated product {upc} in {label} from CoPOS: {', '.join(fields)}")
             else:
                 ok, res = self.app._save_product(upc, fields, base_fields=plan["base_fields"])

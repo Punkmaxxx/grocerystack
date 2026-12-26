@@ -2644,6 +2644,7 @@ class InventoryMainWindow(QMainWindow):
         else:
             if product:
                 self._mirror_import(item["db"], product)
+                self._mirror_spoilage_after_stock_change(item["code"])
             msg = (f"{item['code']}  {product.get('title') or '(no title)'}  "
                    f"[live qty {product.get('quantity_on_hand')}]")
             if data.get("audit") and data["audit"].get("added"):
@@ -4160,7 +4161,8 @@ class InventoryMainWindow(QMainWindow):
             return out
 
     def _reconcile_spoilage_stock(self, code: str, shelf=None, backstock=None,
-                                  total=None, create: bool = False) -> dict:
+                                  total=None, create: bool = False,
+                                  source_db: str | None = None) -> dict:
         """Mirror a Barcode Inventory stock change into local Spoilage lots."""
         out = {"ok": False, "changed": False, "skipped": True,
                "error": "spoilage database not configured"}
@@ -4180,7 +4182,8 @@ class InventoryMainWindow(QMainWindow):
         try:
             res = spoilage_bridge.apply_inventory_override(
                 code, int(shelf or 0), int(backstock or 0),
-                source_db=self.label, store_path=self.spoilage_db_path,
+                source_db=self.label if source_db is None else str(source_db),
+                store_path=self.spoilage_db_path,
                 create=bool(create))
         except Exception as exc:
             return {"ok": False, "changed": False, "skipped": False,
@@ -4402,6 +4405,7 @@ class InventoryMainWindow(QMainWindow):
             row = self.db.update_fields(upc, fields) or rec_row
         except ValueError as exc:
             return False, str(exc)
+        self._mirror_spoilage_after_stock_change(upc)
         self._log(f"Added product {upc} manually in {self.label} (qty {qty})")
         self.refresh_list(prefer_code=upc)
         return True, row
@@ -4439,6 +4443,14 @@ class InventoryMainWindow(QMainWindow):
         if ok:
             self.refresh_list()
             self._update_queue_status()
+            if self.spoilage_db_path:
+                try:
+                    codes = [str(r.get("upc") or "") for r in self.db.all_products()
+                             if r.get("upc")]
+                    if codes:
+                        self._reconcile_spoilage_after_stock_changes(codes)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     # Export

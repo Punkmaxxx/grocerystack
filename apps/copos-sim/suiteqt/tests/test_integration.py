@@ -158,22 +158,22 @@ class SpoilageInventoryParityTests(unittest.TestCase):
             self.assertTrue(ss["ok"], ss)
             self.assertEqual((ss["shelf"], ss["backstock"], ss["total"]), (5, 2, 7), ss)
             self.assertEqual(ss["lots"], 2, ss)
-            # audit override 7 -> 9 wrote shelf 7 / back 2 / total 9 and prompted spoilage check
+            # audit override 7 -> 9 wrote shelf 7 / back 2 / total 9 and
+            # automatically reconciled the local Spoilage Tracker lots
             self.assertTrue(verify["reviewed"])
             self.assertIn("7 → 9 units total", verify["confirm_text"])
             self.assertIn("Spoilage Tracker dated stock: 7 units total", verify["confirm_text"])
             self.assertEqual(verify["after"], {"shelf_stock": 7, "back_stock": 2,
                                                "quantity_on_hand": 9}, verify["after"])
-            self.assertIn("overridden to 9 units", verify["prompt"])
-            self.assertIn("7 dated units", verify["prompt"])
-            # "Open Spoilage check ↗" deep link + desktop args carry the new split
-            self.assertIn("inventory_check=" + inv["upc"], verify["link"])
-            self.assertIn("shelf=7", verify["link"])
-            self.assertIn("backstock=2", verify["link"])
-            self.assertIn("total=9", verify["link"])
-            self.assertEqual(verify["args"], ["--inventory-check", inv["upc"],
-                                              "--shelf", "7", "--backstock", "2",
-                                              "--total", "9"])
+            self.assertEqual(verify["prompt"], "")
+            self.assertTrue(verify["closed_after"])
+            spo_after = verify["spoilage_after"]
+            self.assertTrue(spo_after["ok"], spo_after)
+            self.assertEqual((spo_after["shelf"], spo_after["backstock"],
+                              spo_after["total"]), (7, 2, 9), spo_after)
+            self.assertEqual(spo_after["lots"], 2, spo_after)
+            # no fallback prompt means no deep-link capture was needed
+            self.assertEqual(verify["link"], "")
 
 
 if __name__ == "__main__":

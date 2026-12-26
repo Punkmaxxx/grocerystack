@@ -212,7 +212,9 @@ def spoil_inventory_setup(tmp: Path) -> dict:
     w = SpoilageMainWindow(
         store_path=str(tmp / "spoilage.db"), reference_dir=str(tmp / "databases"),
         parity=True, mail_config_path=str(tmp / "mail.json"),
-        sync_config_path=str(tmp / "sync.json"))
+        sync_config_path=str(tmp / "sync.json"),
+        workflow_session_path=str(tmp / "workflow-session.json"),
+        auto_timer=False)
     try:
         product = w.catalog.lookup(UPC)
         if not product:

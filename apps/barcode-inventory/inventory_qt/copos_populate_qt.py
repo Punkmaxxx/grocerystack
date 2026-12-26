@@ -1126,6 +1126,12 @@ class CoposPopulateDialog(QDialog):
                         pass
                 if row is None:
                     raise RuntimeError("This product is no longer in the database.")
+                if any(k in fields for k in ("quantity_on_hand", "shelf_stock", "back_stock")):
+                    mirror_fn = getattr(self.app, "_reconcile_spoilage_stock", None)
+                    if callable(mirror_fn):
+                        mirror_fn(upc, row.get("shelf_stock"),
+                                  row.get("back_stock"), row.get("quantity_on_hand"),
+                                  create=False, source_db=label_name)
                 log_fn = getattr(self.app, "_log", None)
                 if callable(log_fn):
                     log_fn(f"Populated product {upc} in {label_name} from CoPOS: "
@@ -1146,6 +1152,12 @@ class CoposPopulateDialog(QDialog):
                     row = db_obj.update_fields(upc, fields, base_fields=plan["base_fields"])
                     if row is None:
                         raise RuntimeError("This product is no longer in the database.")
+                    if any(k in fields for k in ("quantity_on_hand", "shelf_stock", "back_stock")):
+                        mirror_fn = getattr(self.app, "_reconcile_spoilage_stock", None)
+                        if callable(mirror_fn):
+                            mirror_fn(upc, row.get("shelf_stock"),
+                                      row.get("back_stock"), row.get("quantity_on_hand"),
+                                      create=False, source_db=label_name)
                     log_fn = getattr(self.app, "_log", None)
                     if callable(log_fn):
                         log_fn(f"Populated product {upc} in {label_name} from CoPOS: "

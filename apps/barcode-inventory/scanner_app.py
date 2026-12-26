@@ -4145,7 +4145,8 @@ class ScannerApp:
                     "total": 0, "lots": 0}
 
     def _reconcile_spoilage_stock(self, code: str, shelf=None, backstock=None,
-                                  total=None, create: bool = False) -> dict:
+                                  total=None, create: bool = False,
+                                  source_db: str | None = None) -> dict:
         """Mirror a Barcode Inventory stock change into local Spoilage lots."""
         path = getattr(self, "spoilage_db_path", None)
         out = {"ok": False, "changed": False, "skipped": True,
@@ -4166,7 +4167,8 @@ class ScannerApp:
         try:
             res = spoilage_bridge.apply_inventory_override(
                 code, int(shelf or 0), int(backstock or 0),
-                source_db=self.label, store_path=path, create=bool(create))
+                source_db=self.label if source_db is None else str(source_db),
+                store_path=path, create=bool(create))
         except Exception as exc:
             return {"ok": False, "changed": False, "skipped": False,
                     "error": str(exc)}
@@ -4848,6 +4850,7 @@ class ScannerApp:
             else:
                 if product:
                     self._mirror_import(slug, product)
+                    self._mirror_spoilage_after_stock_change(item["code"])
                 msg = (f"{item['code']}  {product.get('title') or '(no title)'}  "
                        f"[live qty {product.get('quantity_on_hand')}]")
                 if data.get("audit") and data["audit"].get("added"):
@@ -5976,6 +5979,14 @@ class ScannerApp:
         if ok:
             self.refresh_list()
             self._update_queue_status()
+            if getattr(self, "spoilage_db_path", None):
+                try:
+                    codes = [str(r.get("upc") or "") for r in self.db.all_products()
+                             if r.get("upc")]
+                    if codes:
+                        self._reconcile_spoilage_after_stock_changes(codes)
+                except Exception:
+                    pass
 
 
 def _requested_legacy_tk(argv=None):
