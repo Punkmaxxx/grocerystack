@@ -146,16 +146,17 @@ def display_title(row: dict) -> str:
     return title
 
 
-def tag_for_row(row: dict, idx: int, audit_mode: bool = False,
+def tag_for_row(row: dict, idx: int, audit_mode=False,
                 scanned=frozenset(), new_set=frozenset()) -> str:
     """Row tag parity with upstream refresh_list()."""
     tag = ("not-found" if needs_lookup_highlight(row)
            else ("even" if idx % 2 == 0 else "odd"))
     if audit_mode:
         upc = row.get("upc")
-        if upc in new_set:
+        if audit_mode in ("product", True) and upc in new_set:
             tag = "audit-new"
-        elif scanned and upc not in scanned:
+        elif (audit_mode in ("lost", True) and scanned
+              and upc not in scanned and upc not in new_set):
             tag = "audit-missing"
     return tag
 
@@ -270,7 +271,6 @@ def anomaly_columns() -> list[Column]:
         return AUDIT_NEW_FG if row.get("kind") == "New" else AUDIT_MISSING_FG
 
     return [
-        Column("kind", "Type", 72, background=bg, foreground=fg),
         Column("upc", "UPC/EAN", 115, background=bg, foreground=fg),
         Column("title", "Product", 260, background=bg, foreground=fg),
         Column("brand", "Brand", 120, background=bg, foreground=fg),

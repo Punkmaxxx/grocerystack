@@ -61,7 +61,7 @@
     lastScan: { code: "", t: 0 },
     serverQueue: { total: 0, pending: [], counts: {} },
     queuedCurrent: false,
-    auditMode: false,
+    auditMode: null,
     inventoryAuditMode: false,
     auditMarks: {},
     mobileView: "cards",
@@ -233,9 +233,13 @@ function effectivePermissions() {
       el.inventoryAuditBtn.disabled = !p.canAuditInventory || allView;
       el.inventoryAuditBtn.title = allView ? "Choose one database to start an audit" : "";
     }
-    if (el.auditBtn) {
-      el.auditBtn.disabled = !p.canAuditCatalog || allView;
-      el.auditBtn.title = allView ? "All databases view is read-only — choose one database to start an audit" : "";
+    if (el.auditLostBtn) {
+      el.auditLostBtn.disabled = !p.canAuditCatalog || allView;
+      el.auditLostBtn.title = allView ? "All databases view is read-only — choose one database to start an audit" : "Audit lost tags: mark known catalog items seen and find missing tags";
+    }
+    if (el.auditProductBtn) {
+      el.auditProductBtn.disabled = !p.canAuditCatalog || allView;
+      el.auditProductBtn.title = allView ? "All databases view is read-only — choose one database to start an audit" : "Audit product catalog: scan existing UPCs (ignored) and add new catalog items";
     }
     if (el.undoBtn) {
       el.undoBtn.disabled = !p.canWriteInventory || allView;
@@ -263,7 +267,7 @@ function effectivePermissions() {
         ? "All databases view is read-only — choose one database to scan or edit"
         : (p.canWriteInventory
           ? "Scan barcode or type digits + Enter"
-          : "Read-only: enable Audit catalog mode to scan a shelf");
+          : "Read-only: enable Audit lost tags or Audit product catalog mode to scan a shelf");
     }
     updateActionButtons();
   }
@@ -580,8 +584,8 @@ function effectivePermissions() {
     if (active && active.has("notfound")) {
       if (!unknown) return false;
     } else if (unknown && !state.auditMode) {
-      // Unknown rows stay hidden from the normal view; Audit catalog still
-      // shows everything so newly scanned UPCs keep their green highlight.
+      // Unknown rows stay hidden from the normal view; audit catalog modes
+      // still show everything so newly scanned UPCs keep their highlights.
       return false;
     }
     if (!active || !active.size) return true;
@@ -1194,11 +1198,14 @@ function effectivePermissions() {
     };
   }
 
-  function markAuditScan(slug, upc, isNew = false) {
+  function markAuditScan(slug, upc, kind = "lost", isNew = false) {
     if (!slug || !upc) return;
     const sets = auditSets(slug);
-    sets.scanned.add(upc);
-    if (isNew) sets.new.add(upc);
+    if (kind === "product") {
+      if (isNew) sets.new.add(upc);
+    } else {
+      sets.scanned.add(upc);
+    }
     state.auditMarks = { ...(state.auditMarks || {}), [slug]: {
       scanned: [...sets.scanned], new: [...sets.new],
     } };
@@ -1220,71 +1227,84 @@ function effectivePermissions() {
     const missingRows = sets.scanned.size
       ? rows.filter((p) => !sets.scanned.has(p.upc) && !sets.new.has(p.upc))
       : [];
-    return { newRows, missingRows, scannedCount: sets.scanned.size };
+    return { newRows, missingRows, scannedCount: sets.scanned.size,
+      newCount: sets.new.size };
   }
 
   function updateAuditLegend() {
     if (!el.auditLegend) return;
-    el.auditLegend.classList.toggle("hidden", !state.auditMode);
-    if (!state.auditMode) return;
+    const mode = state.auditMode;
+    el.auditLegend.classList.toggle("hidden", !mode);
+    if (!mode) return;
+    if (el.auditMissingLegend) {
+      el.auditMissingLegend.classList.toggle("hidden", mode !== "lost");
+    }
+    if (el.auditNewLegend) {
+      el.auditNewLegend.classList.toggle("hidden", mode !== "product");
+    }
     const an = auditAnomalies(state.dbSlug, state.products);
     if (el.auditLegendCounts) {
-      el.auditLegendCounts.textContent = an.scannedCount
-        ? `${an.newRows.length} new · ${an.missingRows.length} unscanned`
-        : "Scan the aisle to start marking new / unscanned items";
+      if (mode === "lost") {
+        el.auditLegendCounts.textContent = an.scannedCount
+          ? `${an.missingRows.length} missing tag(s)`
+          : "Scan items to start marking missing tags";
+      } else {
+        el.auditLegendCounts.textContent = an.newCount
+          ? `${an.newRows.length} new item(s)`
+          : "Scan unknown UPCs to add catalog items";
+      }
     }
     if (el.anomaliesBtn) {
       const total = an.newRows.length + an.missingRows.length;
       el.anomaliesBtn.title = total
-        ? `${total} audit anomal${total === 1 ? "y" : "ies"}: ${an.newRows.length} new, ${an.missingRows.length} unscanned`
-        : "Show catalog audit anomalies (new items and unscanned items)";
+        ? `${total} audit anomal${total === 1 ? "y" : "ies"}: ${an.missingRows.length} missing tag(s), ${an.newRows.length} new item(s)`
+        : "Show audit anomalies (missing tags and new items)";
     }
   }
 
   function renderAnomaliesModal() {
-    if (!el.anomaliesBody) return;
+    if (!el.anomaliesSummary) return;
     const an = auditAnomalies(state.dbSlug, state.products);
-    const total = an.newRows.length + an.missingRows.length;
-    el.anomaliesSummary.textContent = `${state.dbSlug || "(no database)"} · ${an.newRows.length} new item(s) added in Audit catalog · ${an.missingRows.length} existing item(s) not scanned`;
-    el.anomaliesBody.textContent = "";
-    const addRows = (rows, kind, rowClass) => {
+    el.anomaliesSummary.textContent = `${state.dbSlug || "(no database)"} · ${an.missingRows.length} missing tag(s) · ${an.newRows.length} new item(s)`;
+    const renderSection = (key, label, rows, rowClass, emptyText) => {
+      const title = el[`anomalies${key}Title`];
+      const body = el[`anomalies${key}Body`];
+      const empty = el[`anomalies${key}Empty`];
+      const wrap = el[`anomalies${key}Wrap`];
+      if (title) title.textContent = `${label} (${rows.length})`;
+      if (!body || !empty || !wrap) return;
+      body.textContent = "";
       for (const p of rows) {
         const tr = document.createElement("tr");
         tr.className = rowClass;
-        const vals = [kind, p.upc, p.title || "(no title)", p.brand || "",
+        const vals = [p.upc, p.title || "(no title)", p.brand || "",
           p.category || "", p.size || "", String(p.quantity_on_hand ?? 0)];
-        vals.forEach((val, i) => {
+        vals.forEach((val) => {
           const td = document.createElement("td");
-          if (i === 0) {
-            const badge = document.createElement("span");
-            badge.className = "anomaly-chip " +
-              (kind === "New" ? "anomaly-chip-new" : "anomaly-chip-missing");
-            badge.textContent = kind;
-            td.appendChild(badge);
-          } else {
-            td.textContent = val;
-          }
+          td.textContent = val;
           tr.appendChild(td);
         });
-        el.anomaliesBody.appendChild(tr);
+        body.appendChild(tr);
+      }
+      if (!rows.length) {
+        empty.textContent = emptyText;
+        empty.classList.remove("hidden");
+        wrap.classList.add("hidden");
+      } else {
+        empty.classList.add("hidden");
+        wrap.classList.remove("hidden");
       }
     };
-    addRows(an.newRows, "New", "anomaly-row-new");
-    addRows(an.missingRows, "Missing", "anomaly-row-missing");
-    if (!an.scannedCount) {
-      el.anomaliesEmpty.textContent = "No catalog audit scans recorded for this database yet. Turn on Audit catalog and scan the aisle first.";
-      el.anomaliesEmpty.classList.remove("hidden");
-      el.anomaliesTable.classList.add("hidden");
-    } else if (!total) {
-      el.anomaliesEmpty.textContent = "No anomalies in this catalog audit — every existing item was scanned and no new items were added.";
-      el.anomaliesEmpty.classList.remove("hidden");
-      el.anomaliesTable.classList.add("hidden");
-    } else {
-      el.anomaliesEmpty.classList.add("hidden");
-      el.anomaliesTable.classList.remove("hidden");
-    }
+    const missingEmpty = !an.scannedCount
+      ? "No Audit lost tags scan recorded yet — turn on Audit lost tags and scan the aisle."
+      : "No missing tags — every existing catalog item was scanned.";
+    renderSection("Missing", "Missing tags", an.missingRows,
+      "anomaly-row-missing", missingEmpty);
+    renderSection("New", "New items", an.newRows,
+      "anomaly-row-new",
+      "No new items — turn on Audit product catalog and scan unknown UPCs.");
     if (el.anomaliesResetBtn) {
-      el.anomaliesResetBtn.disabled = !an.scannedCount;
+      el.anomaliesResetBtn.disabled = !(an.scannedCount || an.newCount);
     }
   }
 
@@ -1334,9 +1354,13 @@ function effectivePermissions() {
       let trClass = ((manual || found) ? "level-ok" : "level-notfound")
         + (selected ? " selected" : "") + (focused ? " focused" : "");
       if (Number(p.discontinued || 0)) trClass += " discontinued-row";
-      if (state.auditMode && !allView) {
-        if (marks.new.has(p.upc)) trClass += " audit-new-row";
-        else if (marks.scanned.size && !marks.scanned.has(p.upc)) trClass += " audit-missing-row";
+      if (!allView) {
+        if (state.auditMode === "product" && marks.new.has(p.upc)) {
+          trClass += " audit-new-row";
+        } else if (state.auditMode === "lost" && marks.scanned.size
+                   && !marks.scanned.has(p.upc) && !marks.new.has(p.upc)) {
+          trClass += " audit-missing-row";
+        }
       }
       tr.className = trClass;
       if (!tableMode) {
@@ -3677,10 +3701,18 @@ function effectivePermissions() {
   }
 
   function updateAuditButtons() {
-    if (el.auditBtn) {
-      el.auditBtn.classList.toggle("audit-active", state.auditMode);
-      el.auditBtn.setAttribute("aria-pressed", String(state.auditMode));
-      el.auditBtn.textContent = state.auditMode ? "Audit catalog: ON" : "Audit catalog";
+    if (el.auditLostBtn) {
+      const lostOn = state.auditMode === "lost";
+      el.auditLostBtn.classList.toggle("audit-active", lostOn);
+      el.auditLostBtn.setAttribute("aria-pressed", String(lostOn));
+      el.auditLostBtn.textContent = lostOn ? "Audit lost tags: ON" : "Audit lost tags";
+    }
+    if (el.auditProductBtn) {
+      const productOn = state.auditMode === "product";
+      el.auditProductBtn.classList.toggle("audit-active", productOn);
+      el.auditProductBtn.setAttribute("aria-pressed", String(productOn));
+      el.auditProductBtn.textContent = productOn
+        ? "Audit product catalog: ON" : "Audit product catalog";
     }
     if (el.inventoryAuditBtn) {
       el.inventoryAuditBtn.classList.toggle("audit-inventory-active", state.inventoryAuditMode);
@@ -3689,20 +3721,25 @@ function effectivePermissions() {
     }
   }
 
-  function setAuditMode(flag, announce = true) {
-    if (flag && isAllDatabasesView()) {
+  function setAuditMode(mode, announce = true) {
+    const normalized = (mode === "lost" || mode === "product") ? mode : null;
+    if (normalized && isAllDatabasesView()) {
       notice("All databases view is read-only — choose one database to start an audit.", true);
       return;
     }
-    state.auditMode = Boolean(flag);
+    state.auditMode = normalized;
     if (state.auditMode) state.inventoryAuditMode = false;
     updateAuditButtons();
     updateAuditLegend();
     if (state.authed) render();
     if (announce && state.authed) {
-      notice(state.auditMode
-        ? "Audit catalog mode ON — new UPCs are added once; existing UPCs are ignored (qty unchanged). Green = new audit item; orange = existing item not scanned yet."
-        : "Audit catalog mode OFF — normal scanning (existing quantities increment).");
+      if (state.auditMode === "lost") {
+        notice("Audit lost tags mode ON — known catalog items are marked seen; unknown UPCs skipped.");
+      } else if (state.auditMode === "product") {
+        notice("Audit product catalog mode ON — new UPCs are added once; existing ignored.");
+      } else {
+        notice("Audit catalog modes OFF — normal scanning (existing quantities increment).");
+      }
     }
     if (state.authed && el.scanInput) focusScanInput(20);
   }
@@ -3713,7 +3750,7 @@ function effectivePermissions() {
       return;
     }
     state.inventoryAuditMode = Boolean(flag);
-    if (state.inventoryAuditMode) state.auditMode = false;
+    if (state.inventoryAuditMode) state.auditMode = null;
     else if (inventoryAudit) closeInventoryAuditPopup(false);
     updateAuditButtons();
     updateAuditLegend();
@@ -4104,7 +4141,7 @@ function effectivePermissions() {
     }
     const perms = effectivePermissions();
     if (state.role === "readonly" && !state.auditMode) {
-      notice("Read-only accounts can only scan in Audit catalog mode (shelf audit).", true);
+      notice("Read-only accounts can only scan in Audit lost tags / Audit product catalog mode (shelf audit).", true);
       return;
     }
     const dbLabel = ((state.databases.find((d) => d.slug === state.dbSlug) || {}).label) || state.dbSlug;
@@ -4115,14 +4152,32 @@ function effectivePermissions() {
         return;
       }
       if (!known) {
-        notice(`Audit inventory: ${upc} not in ${dbLabel} — add it with Audit catalog mode first.`, true);
+        notice(`Audit inventory: ${upc} not in ${dbLabel} — add it with Audit product catalog mode first.`, true);
         return;
       }
       openInventoryAuditPopup(known);
       return;
     }
+    if (state.auditMode === "lost") {
+      if (!known) {
+        notice(`Audit lost tags: ${upc} not in ${dbLabel} — use Audit product catalog to add new items.`, true);
+        return;
+      }
+      markAuditScan(state.dbSlug, upc, "lost");
+      updateAuditLegend();
+      render();
+      notice(`Audit lost tags: ${upc} marked as seen.`);
+      focusScanInput(20);
+      return;
+    }
+    if (state.auditMode === "product" && known) {
+      notice(`Audit product catalog: ${upc} already in ${dbLabel} — ignored (qty unchanged).`);
+      focusScanInput(20);
+      return;
+    }
     state.scanQueue.push({
-      upc, db: state.dbSlug, audit: state.auditMode,
+      upc, db: state.dbSlug, audit: state.auditMode === "product",
+      auditMode: state.auditMode === "product" ? "product" : "",
       // Known products increment atomically (no conflict); only a brand-new
       // UPC sends base_rev 0 so a concurrent first-add still prompts.
       new_upc: !known && !state.auditMode,
@@ -4134,9 +4189,9 @@ function effectivePermissions() {
   function applyScanSuccess(item, data) {
     const product = data.product;
     const auditIgnored = Boolean(data.audit && data.audit.ignored);
-    if (item.audit) {
-      const addedNow = !auditIgnored && Boolean(data.audit && data.audit.added && !data.audit.forced);
-      markAuditScan(item.db, item.upc, addedNow);
+    if (item.audit && !auditIgnored && data.audit && data.audit.added
+        && !data.audit.forced) {
+      markAuditScan(item.db, item.upc, "product", true);
     }
     if (auditIgnored) {
       if (product) upsertLocalProduct(product, false);
@@ -4144,7 +4199,7 @@ function effectivePermissions() {
         render();
         cacheState(state.dbSlug);
       }
-      notice(`Audit: ${item.upc} already in ${item.db} — ignored (qty unchanged).`);
+      notice(`Audit product catalog: ${item.upc} already in ${item.db} — ignored (qty unchanged).`);
       return;
     }
     if (item.db === state.dbSlug) {
@@ -4157,7 +4212,7 @@ function effectivePermissions() {
       cacheState(state.dbSlug);
     }
     let msg = `${item.upc} — ${product.title || "(unknown)"} · qty ${product.quantity_on_hand}`;
-    if (data.audit && data.audit.added) msg = "Audit: new UPC added — " + msg;
+    if (data.audit && data.audit.added) msg = "Audit product catalog: new UPC added — " + msg;
     if (data.audit && data.audit.forced) msg += " (forced)";
     if (data.lookup && data.lookup.queued) {
       if (item.db === state.dbSlug) state.queuedCurrent = true;
@@ -4226,12 +4281,11 @@ function effectivePermissions() {
             }
             const audit = Boolean(item.audit);
             if (audit && product) {
-              markAuditScan(item.db, item.upc, false);
               if (item.db === state.dbSlug) {
                 render();
                 cacheState(state.dbSlug);
               }
-              notice(`Offline — audit: ${item.upc} already in ${item.db} — ignored.`);
+              notice(`Offline — audit product catalog: ${item.upc} already in ${item.db} — ignored.`);
             } else {
               queueOp("POST", "/api/inventory/scan",
                 { db: item.db, upc: item.upc, quantity_delta: 1, ...(audit ? { audit: true } : {}) });
@@ -4256,7 +4310,7 @@ function effectivePermissions() {
                   cachedData.products = cachedData.products || [];
                   cachedData.products.unshift(product);
                 }
-                if (audit) markAuditScan(item.db, item.upc, true);
+                if (audit) markAuditScan(item.db, item.upc, "product", true);
               }
               if (item.db === state.dbSlug) {
                 selectOnly(item.upc);
@@ -4268,7 +4322,7 @@ function effectivePermissions() {
                 writeLocal(CACHE_KEY, map);
               }
               notice(audit
-                ? `Offline — audit: new UPC ${item.upc} (${item.db}) saved locally; will sync.`
+                ? `Offline — audit product catalog: new UPC ${item.upc} (${item.db}) saved locally; will sync.`
                 : `Offline — scanned ${item.upc} (${item.db}) saved locally; will sync.`, true);
             }
           } else {
@@ -4896,7 +4950,8 @@ function effectivePermissions() {
     el.syncDataCancel.addEventListener("click", closeModal);
     el.syncDataRun.addEventListener("click", runSyncData);
 
-    el.auditBtn.addEventListener("click", () => setAuditMode(!state.auditMode));
+    el.auditLostBtn.addEventListener("click", () => setAuditMode(state.auditMode === "lost" ? null : "lost"));
+    el.auditProductBtn.addEventListener("click", () => setAuditMode(state.auditMode === "product" ? null : "product"));
     el.inventoryAuditBtn.addEventListener("click", () => setInventoryAuditMode(!state.inventoryAuditMode));
     if (el.anomaliesBtn) el.anomaliesBtn.addEventListener("click", openAnomaliesModal);
     if (el.anomaliesCloseBtn) el.anomaliesCloseBtn.addEventListener("click", closeModal);
@@ -5232,21 +5287,29 @@ function effectivePermissions() {
       return;
     }
     if (state.role === "readonly" && !state.auditMode && !state.inventoryAuditMode) {
-      notice("Read-only accounts can only scan in Audit catalog mode (shelf audit).", true);
+      notice("Read-only accounts can only scan in Audit lost tags / Audit product catalog mode (shelf audit).", true);
       return;
     }
     if (!state.auditMode && !state.inventoryAuditMode && !perms.canWriteInventory) {
-      notice("Your permission level cannot add inventory — turn on Audit catalog mode to scan.", true);
+      notice("Your permission level cannot add inventory — turn on Audit product catalog mode to scan.", true);
       return;
     }
     const single = state.inventoryAuditMode;
+    const auditMode = state.auditMode;
     const hint = single
       ? "Hold barcode in frame — next: units on hand"
-      : (state.auditMode
-        ? "Audit catalog: new UPCs added once; existing ignored"
-        : "Hold barcode in frame; scans add up — tap Done");
+      : (auditMode === "lost"
+        ? "Audit lost tags: scan known catalog items; unknown UPCs skipped"
+        : (auditMode === "product"
+          ? "Audit product catalog: new UPCs added once; existing ignored"
+          : "Hold barcode in frame; scans add up — tap Done"));
+    const title = single
+      ? "Audit units on hand"
+      : (auditMode === "lost"
+        ? "Audit lost tags"
+        : (auditMode === "product" ? "Audit product catalog" : "Scan for inventory"));
     window.CameraScanner.open({
-      title: single ? "Audit units on hand" : (state.auditMode ? "Audit catalog" : "Scan for inventory"),
+      title,
       hint,
       mode: single ? "single" : "continuous",
       onDetect: (code) => { enqueueScan(code); },
@@ -5264,7 +5327,7 @@ function effectivePermissions() {
       "userBadge", "changePwBtn", "activityPanel", "activityList",
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
-      "auditBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
+      "auditLostBtn", "auditProductBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
       "bulkQtyBtn", "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
       "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
       "bulkQtyModal", "bulkQtyInfo", "bulkQtyInput", "bulkQtyError", "bulkQtyCancel", "bulkQtyApply",
@@ -5276,7 +5339,11 @@ function effectivePermissions() {
       "dqPreviewModal", "dqPreviewTitle", "dqPreviewCloseBtn", "dqPreviewSource", "dqPreviewFields",
       "dqPreviewScopes", "dqPreviewRunBtn", "dqPreviewNotice", "dqPreviewTable", "dqPreviewBody",
       "dqPreviewSelectAll", "dqPreviewClear", "dqPreviewApplyBtn",
-      "auditLegend", "auditLegendCounts", "anomaliesModal", "anomaliesSummary", "anomaliesBody", "anomaliesTable", "anomaliesEmpty", "anomaliesResetBtn", "anomaliesCloseBtn",
+      "auditLegend", "auditMissingLegend", "auditNewLegend", "auditLegendCounts",
+      "anomaliesModal", "anomaliesSummary",
+      "anomaliesMissingTitle", "anomaliesMissingBody", "anomaliesMissingEmpty", "anomaliesMissingWrap",
+      "anomaliesNewTitle", "anomaliesNewBody", "anomaliesNewEmpty", "anomaliesNewWrap",
+      "anomaliesResetBtn", "anomaliesCloseBtn",
       "cameraScanBtn", "mobileSortSelect", "mobileSortDirBtn", "mobileViewToggle", "mobileCardsBtn", "mobileTableBtn",
       "syncDataModal", "syncDataInfo", "syncDataError", "syncDataStatus", "syncDataRun", "syncDataCancel",
       "scanInput", "scanBtn", "queueHint", "searchInput", "notice",

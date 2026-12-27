@@ -1122,7 +1122,7 @@ class TestTableSearchSortAuditCatalog(QtInventoryCase):
         self.assertTrue(needs_lookup_highlight(
             {"lookup_status": "", "manually_populated": "0"}))
 
-    def test_audit_catalog_marks_highlights_anomalies_reset(self):
+    def test_audit_lost_tags_and_product_catalog_modes_marks_highlights_anomalies_reset(self):
         calls = []
 
         def provider(code):
@@ -1134,46 +1134,82 @@ class TestTableSearchSortAuditCatalog(QtInventoryCase):
         self.seed_found(w, UPC_A, "Alpha", qty=3)
         self.seed_found(w, UPC_B, "Beta", qty=2)
         w.refresh_list()
-        w.toggle_audit_mode()
-        self.assertTrue(w.audit_mode)
-        self.assertTrue(w.audit_btn.isChecked())
-        self.assertIn("Audit catalog", w.windowTitle())
-        # existing item: ignored, qty unchanged, marked scanned (not new)
+
+        # Audit lost tags: known items are marked seen; unknown UPCs skipped.
+        w.toggle_audit_lost_mode()
+        self.assertTrue(w.audit_lost_mode)
+        self.assertFalse(w.audit_product_mode)
+        self.assertTrue(w.audit_lost_btn.isChecked())
+        self.assertFalse(w.audit_product_btn.isChecked())
+        self.assertIn("Audit lost tags", w.windowTitle())
         w.process_scan(UPC_A)
         self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 3)
         marks = w._audit_marks_for()
         self.assertIn(UPC_A, marks["scanned"])
         self.assertNotIn(UPC_A, marks["new"])
-        self.assertIn("audit catalog ignored", w.log_text())
-        # new item: added, queued+looked up via provider, marked new
+        self.assertIn("audit lost tags marked as seen", w.log_text())
+        w.clear_log()
+        w.process_scan(UPC_C)
+        self.assertIsNone(w.db.get(UPC_C))
+        self.assertEqual(calls, [])
+        self.assertIn("audit lost tags skipped", w.log_text())
+        new_rows, missing_rows = w._audit_rows()
+        self.assertEqual(new_rows, [])
+        self.assertEqual([r["upc"] for r in missing_rows], [UPC_B])
+        w.refresh_list()
+        idx_b = w.model.index(w.model.index_of_key(UPC_B), 0)
+        idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
+        self.assertEqual(w.model.data(idx_b, Qt.ItemDataRole.BackgroundRole),
+                         QColor(AUDIT_MISSING_BG))
+        self.assertNotIn(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
+                         (QColor(AUDIT_NEW_BG), QColor(AUDIT_MISSING_BG)))
+        dlg = w.show_audit_anomalies()
+        self.assertIsInstance(dlg, AuditAnomaliesDialog)
+        self.assertIn("Missing tags (1)", dlg.missing_heading.text())
+        self.assertIn("New items (0)", dlg.new_heading.text())
+        self.assertEqual(dlg.missing_model.rowCount(), 1)
+        self.assertEqual(dlg.new_model.rowCount(), 0)
+        dlg.close()
+
+        # Audit product catalog: existing ignored; new UPC added and marked.
+        w.toggle_audit_product_mode()
+        self.assertTrue(w.audit_product_mode)
+        self.assertFalse(w.audit_lost_mode)
+        self.assertTrue(w.audit_product_btn.isChecked())
+        self.assertFalse(w.audit_lost_btn.isChecked())
+        self.assertIn("Audit product catalog", w.windowTitle())
+        marks = w._audit_marks_for()
+        before_scanned = set(marks["scanned"])
+        w.clear_log()
+        w.process_scan(UPC_A)
+        self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 3)
+        self.assertIn("audit product catalog ignored", w.log_text())
+        self.assertEqual(marks["scanned"], before_scanned)
+        self.assertNotIn(UPC_A, marks["new"])
         w.process_scan(UPC_C)
         w._process_lookup_queue_until_idle()
         self.assertEqual(calls, [UPC_C])
         row_c = w.db.get(UPC_C)
         self.assertEqual(row_c["title"], "Gamma New Item")
         self.assertEqual(row_c["quantity_on_hand"], 1)
-        marks = w._audit_marks_for()
-        self.assertIn(UPC_C, marks["scanned"])
+        self.assertIn("audit product catalog — new UPC added", w.log_text())
         self.assertIn(UPC_C, marks["new"])
-        self.assertIn("audit catalog — new UPC added", w.log_text())
+        self.assertNotIn(UPC_C, marks["scanned"])
         new_rows, missing_rows = w._audit_rows()
         self.assertEqual([r["upc"] for r in new_rows], [UPC_C])
         self.assertEqual([r["upc"] for r in missing_rows], [UPC_B])
-        # table highlight: new green, unscanned existing orange
         w.refresh_list()
         idx_c = w.model.index(w.model.index_of_key(UPC_C), 0)
         idx_b = w.model.index(w.model.index_of_key(UPC_B), 0)
-        idx_a = w.model.index(w.model.index_of_key(UPC_A), 0)
         self.assertEqual(w.model.data(idx_c, Qt.ItemDataRole.BackgroundRole),
                          QColor(AUDIT_NEW_BG))
-        self.assertEqual(w.model.data(idx_b, Qt.ItemDataRole.BackgroundRole),
-                         QColor(AUDIT_MISSING_BG))
-        self.assertNotIn(w.model.data(idx_a, Qt.ItemDataRole.BackgroundRole),
+        self.assertNotIn(w.model.data(idx_b, Qt.ItemDataRole.BackgroundRole),
                          (QColor(AUDIT_NEW_BG), QColor(AUDIT_MISSING_BG)))
-        # anomalies dialog lists new + missing, reset clears marks
         dlg = w.show_audit_anomalies()
-        self.assertIsInstance(dlg, AuditAnomaliesDialog)
-        self.assertEqual(len(dlg.rows), 2)
+        self.assertIn("Missing tags (1)", dlg.missing_heading.text())
+        self.assertIn("New items (1)", dlg.new_heading.text())
+        self.assertEqual(dlg.missing_model.rowCount(), 1)
+        self.assertEqual(dlg.new_model.rowCount(), 1)
         self.assertEqual({r["kind"] for r in dlg.rows}, {"New", "Missing"})
         self.assertTrue(dlg.reset_btn.isEnabled())
         dlg.reset_marks()
@@ -1183,15 +1219,13 @@ class TestTableSearchSortAuditCatalog(QtInventoryCase):
         idx_c = w.model.index(w.model.index_of_key(UPC_C), 0)
         self.assertNotEqual(w.model.data(idx_c, Qt.ItemDataRole.BackgroundRole),
                             QColor(AUDIT_NEW_BG))
-        # fresh window anomalies with no marks has reset disabled
         w2 = self.make_window(databases_dir=self.tmp / "db-anom")
         dlg2 = w2.show_audit_anomalies()
         self.assertFalse(dlg2.reset_btn.isEnabled())
         self.assertEqual(dlg2.rows, [])
-        # turning audit mode off restores normal increment scanning
-        w.toggle_audit_mode()
-        self.assertFalse(w.audit_mode)
-        self.assertFalse(w.audit_btn.isChecked())
+        w.toggle_audit_product_mode()
+        self.assertFalse(w.audit_product_mode)
+        self.assertFalse(w.audit_product_btn.isChecked())
         w.process_scan(UPC_A)
         self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 4)
 
@@ -1381,13 +1415,13 @@ class TestAuditInventory(QtInventoryCase):
         self.assertTrue(old._closed)
         self.assertIsNotNone(w._inventory_audit_popup)
         self.assertIsNot(w._inventory_audit_popup, old)
-        # switching to audit catalog turns inventory mode off and closes popup
-        w.toggle_audit_mode()
-        self.assertTrue(w.audit_mode)
+        # switching to Audit lost tags turns inventory mode off and closes popup
+        w.toggle_audit_lost_mode()
+        self.assertTrue(w.audit_lost_mode)
         self.assertFalse(w.inventory_audit_mode)
         self.assertIsNone(w._inventory_audit_popup)
-        self.assertIn("Audit catalog mode ON", w.log_text())
-        w.toggle_audit_mode()
+        self.assertIn("Audit lost tags mode ON", w.log_text())
+        w.toggle_audit_lost_mode()
         w.toggle_inventory_audit_mode()
         self.assertTrue(w.inventory_audit_mode)
         self.assertIn("Audit inventory mode ON", w.log_text())
@@ -1843,7 +1877,8 @@ class TestWorkflowIntegration(QtInventoryCase):
         self.assertFalse(w.add_cat_btn.isEnabled())
         self.assertFalse(w.sync_btn.isEnabled())
         self.assertTrue(w.live_btn.isEnabled())
-        self.assertTrue(w.audit_btn.isEnabled())
+        self.assertTrue(w.audit_lost_btn.isEnabled())
+        self.assertTrue(w.audit_product_btn.isEnabled())
         self.assertTrue(w.inventory_audit_btn.isEnabled())
         self.assertTrue(w.undo_btn.isEnabled())
         self.assertTrue(w.anomalies_btn.isEnabled())
@@ -1875,7 +1910,8 @@ class TestWorkflowIntegration(QtInventoryCase):
         for btn in (w2.new_db_btn, w2.edit_db_btn, w2.add_cat_btn, w2.sync_btn,
                     w2.live_btn, w2.inventory_audit_btn, w2.undo_btn):
             self.assertFalse(btn.isEnabled(), btn.text())
-        self.assertTrue(w2.audit_btn.isEnabled())
+        self.assertTrue(w2.audit_lost_btn.isEnabled())
+        self.assertTrue(w2.audit_product_btn.isEnabled())
         self.assertTrue(w2.anomalies_btn.isEnabled())
         self.assertTrue(w2.dq_btn.isEnabled())
         self.assertFalse(w2.scan_entry.isEnabled())
@@ -1920,7 +1956,8 @@ class TestWorkflowIntegration(QtInventoryCase):
                     "canAuditCatalog", "canExport"):
             self.assertTrue(w4._workflow_perm(key), key)
         for btn in (w4.new_db_btn, w4.edit_db_btn, w4.add_cat_btn, w4.sync_btn,
-                    w4.live_btn, w4.audit_btn, w4.inventory_audit_btn, w4.undo_btn):
+                    w4.live_btn, w4.audit_lost_btn, w4.audit_product_btn,
+                    w4.inventory_audit_btn, w4.undo_btn):
             self.assertTrue(btn.isEnabled(), btn.text())
 
         # explicit permissions override role defaults both ways
@@ -1937,7 +1974,8 @@ class TestWorkflowIntegration(QtInventoryCase):
         self.assertTrue(w5.add_cat_btn.isEnabled())
         self.assertTrue(w5.sync_btn.isEnabled())
         self.assertFalse(w5.live_btn.isEnabled())
-        self.assertFalse(w5.audit_btn.isEnabled())
+        self.assertFalse(w5.audit_lost_btn.isEnabled())
+        self.assertFalse(w5.audit_product_btn.isEnabled())
         self.assertFalse(w5.inventory_audit_btn.isEnabled())
         self.assertFalse(w5.undo_btn.isEnabled())
 
@@ -2087,9 +2125,14 @@ class TestWorkflowIntegration(QtInventoryCase):
                               permissions={"canAuditCatalog": False, "canExport": False})
         wa = self.make_window(workflow_client=FakeWorkflowClient(noaudit, True))
         wa.clear_log()
-        wa.toggle_audit_mode()
-        self.assertFalse(wa.audit_mode)
-        self.assertIn("Workflow: audit catalog is not allowed for this account.",
+        wa.toggle_audit_lost_mode()
+        self.assertFalse(wa.audit_lost_mode)
+        self.assertIn("Workflow: audit lost tags is not allowed for this account.",
+                      wa.log_text())
+        wa.clear_log()
+        wa.toggle_audit_product_mode()
+        self.assertFalse(wa.audit_product_mode)
+        self.assertIn("Workflow: audit product catalog is not allowed for this account.",
                       wa.log_text())
         out = self.tmp / "blocked.json"
         wa.clear_log()
@@ -2126,10 +2169,15 @@ class TestWorkflowIntegration(QtInventoryCase):
         manual_dlg = w._open_manual_add()
         self.assertIsNotNone(manual_dlg)
         manual_dlg.close()
-        self.assertTrue(w.toggle_audit_mode.__self__ is w)
-        w.toggle_audit_mode()
-        self.assertTrue(w.audit_mode)
-        w.toggle_audit_mode()
+        self.assertTrue(w.toggle_audit_product_mode.__self__ is w)
+        w.toggle_audit_product_mode()
+        self.assertTrue(w.audit_product_mode)
+        w.toggle_audit_product_mode()
+        self.assertFalse(w.audit_product_mode)
+        w.toggle_audit_lost_mode()
+        self.assertTrue(w.audit_lost_mode)
+        w.toggle_audit_lost_mode()
+        self.assertFalse(w.audit_lost_mode)
 
         # manager: relookup + delete + undo + audit inventory allowed
         def provider(code):
@@ -2753,26 +2801,48 @@ class TestLiveMode(QtInventoryCase):
         self.assertEqual(w.model.rowCount(), 3)
         self.assertIn(f"{UPC_D}  Cloud Scanned  [live qty 1]", w.log_text())
 
-        # Audit catalog: existing local mirror item is ignored without a cloud call
-        w.audit_mode = True
+        # Audit lost tags: existing local mirror item is marked seen without a cloud call
+        w.audit_lost_mode = True
         before = len(cloud.live_calls)
         w.clear_log()
         w.process_scan(UPC_A)
         self.assertEqual(len(cloud.live_calls), before)
-        self.assertIn(f"{UPC_A}: already in Default — audit catalog ignored "
+        self.assertIn(f"{UPC_A}: already in Default — audit lost tags marked as seen "
                       f"(qty unchanged: 5)", w.log_text())
         self.assertIn(UPC_A, w._audit_marks_for()["scanned"])
+        self.assertNotIn(UPC_A, w._audit_marks_for()["new"])
+        self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 5)
+        # Audit lost tags skips unknown UPCs without a cloud call
+        w.clear_log()
+        w.process_scan(UPC_E)
+        self.assertEqual(len(cloud.live_calls), before)
+        self.assertIn(f"{UPC_E}: not in Default — audit lost tags skipped", w.log_text())
+        self.assertIsNone(w.db.get(UPC_E))
+        w.audit_lost_mode = False
+
+        # Audit product catalog: existing local item ignored without a cloud call
+        w.audit_product_mode = True
+        before = len(cloud.live_calls)
+        scans_before = set(w._audit_marks_for()["scanned"])
+        w.clear_log()
+        w.process_scan(UPC_A)
+        self.assertEqual(len(cloud.live_calls), before)
+        self.assertIn(f"{UPC_A}: already in Default — audit product catalog ignored "
+                      f"(qty unchanged: 5)", w.log_text())
+        self.assertEqual(w._audit_marks_for()["scanned"], scans_before)
+        self.assertNotIn(UPC_A, w._audit_marks_for()["new"])
         self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 5)
 
-        # Audit catalog: new UPC -> cloud add; stale-mirror "ignored" response
+        # New UPC -> cloud add; stale-mirror "ignored" response does not mark new
         response_row = self.cloud_row(UPC_E, "Stale Cloud", 4, rev=2)
         cloud.live_responses.append({
             "product": response_row, "audit": {"ignored": True}})
         w.clear_log()
         w.process_scan(UPC_E)
         self.assertIs(cloud.live_calls[-1]["payload"]["audit"], True)
-        self.assertIn(f"{UPC_E}: live audit — already in Default "
+        self.assertIn(f"{UPC_E}: live audit product catalog — already in Default "
                       "(ignored, qty unchanged)", w.log_text())
+        self.assertNotIn(UPC_E, w._audit_marks_for()["new"])
         self.assertEqual(w.db.get(UPC_E)["title"], "Stale Cloud")
 
         cloud.live_responses.append({
@@ -2781,10 +2851,11 @@ class TestLiveMode(QtInventoryCase):
             "lookup": {"queued": True}})
         w.clear_log()
         w.process_scan(UPC_F)
-        self.assertIn("Live audit: new UPC added —", w.log_text())
+        self.assertIn("Live audit product catalog: new UPC added —", w.log_text())
         self.assertIn(f"{UPC_F}  Audit New  [live qty 2] · lookup queued",
                       w.log_text())
         self.assertIn(UPC_F, w._audit_marks_for()["new"])
+        self.assertNotIn(UPC_F, w._audit_marks_for()["scanned"])
         self.assertEqual(w.db.get(UPC_F)["title"], "Audit New")
         self.assertTrue(w._live_refresh_timer.isActive())
 

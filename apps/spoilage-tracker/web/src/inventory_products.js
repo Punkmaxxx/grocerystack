@@ -241,7 +241,7 @@ export async function handleScan(request, env, auth = null) {
   const auditMode = body.audit === true;
   const force = body.force === true;
   if (role === "readonly" && (!auditMode || force)) {
-    return apiError("forbidden", "Read-only users can only read/export (audit catalog mode is the sole write exception).", 403);
+    return apiError("forbidden", "Read-only users can only read/export (audit product catalog mode is the sole write exception).", 403);
   }
   const opId = opIdFrom(request, body);
   const cached = await findCachedOp(env, opId);
@@ -291,7 +291,7 @@ export async function handleScan(request, env, auth = null) {
     }
   }
   if (auditMode && !force && existing && Number(existing.deleted || 0) === 0) {
-    // Audit catalog mode: existing active UPCs are ignored completely (no
+    // Audit product catalog mode: existing active UPCs are ignored completely (no
     // quantity change, no timestamp bump, no lookup).
     const resp = {
       product: mapProduct(existing),

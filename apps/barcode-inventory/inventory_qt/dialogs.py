@@ -1381,38 +1381,77 @@ class UndoHistoryDialog(BaseDialog):
 
 # ── Audit anomalies popup ─────────────────────────────────────────────
 class AuditAnomaliesDialog(BaseDialog):
-    """Lists new audit additions and unscanned existing items."""
+    """Two-part audit anomalies: missing tags and new catalog items."""
 
     def __init__(self, parent, app, new_rows: list[dict], missing_rows: list[dict]):
         super().__init__(parent, f"Audit anomalies — {app.label}")
         self.app = app
         self.new_rows = list(new_rows)
         self.missing_rows = list(missing_rows)
-        self.resize(940, 620)
+        self.resize(940, 700)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 12)
         outer.setSpacing(6)
-        summary = (f"{len(self.new_rows)} new item(s) added during catalog audit  ·  "
-                   f"{len(self.missing_rows)} existing item(s) not scanned")
+        summary = (f"{len(self.missing_rows)} missing tag(s)  ·  "
+                   f"{len(self.new_rows)} new item(s)")
         outer.addWidget(label(summary, "summary"))
         outer.addWidget(label(
-            "New = added by Audit catalog scanning (green). Missing = already in "
-            "this catalog but not scanned in this audit (orange).", "muted", wrap=True))
+            "Missing tags = existing catalog items not scanned during Audit "
+            "lost tags (orange). New items = UPCs added during Audit product "
+            "catalog (green).", "muted", wrap=True))
 
         marks = app._audit_marks_for()
-        if not marks["scanned"]:
+        if not marks["scanned"] and not marks["new"]:
             outer.addWidget(label(
-                "No catalog audit scans recorded for this database yet — turn on "
-                "Audit catalog and scan the aisle.", "muted", wrap=True))
+                "No audit scans recorded for this database yet — turn on "
+                "Audit lost tags or Audit product catalog and scan the aisle.",
+                "muted", wrap=True))
 
         self.rows = anomaly_rows(self.new_rows, self.missing_rows)
         self.columns = anomaly_columns()
-        self.model = ListTableModel(self.columns, self.rows, row_key="upc")
-        self.table = QTableView()
-        configure_table_view(self.table, self.model, select_rows=True, single=True)
-        autosize_columns(self.table, self.columns, stretch_key="title")
-        outer.addWidget(table_card(self.table), 1)
+
+        self.missing_heading = label(
+            f"Missing tags ({len(self.missing_rows)})", "summary")
+        outer.addWidget(self.missing_heading)
+        if not marks["scanned"]:
+            self.missing_hint = label(
+                "No Audit lost tags scan recorded yet.", "muted", wrap=True)
+        elif not self.missing_rows:
+            self.missing_hint = label(
+                "No missing tags — every existing catalog item was scanned.",
+                "muted", wrap=True)
+        else:
+            self.missing_hint = label(
+                "In the catalog but not scanned in this Audit lost tags run.",
+                "muted", wrap=True)
+        outer.addWidget(self.missing_hint)
+        self.missing_model = ListTableModel(
+            self.columns, anomaly_rows([], self.missing_rows), row_key="upc")
+        self.missing_table = QTableView()
+        configure_table_view(self.missing_table, self.missing_model,
+                             select_rows=True, single=True)
+        autosize_columns(self.missing_table, self.columns, stretch_key="title")
+        outer.addWidget(table_card(self.missing_table), 1)
+
+        self.new_heading = label(f"New items ({len(self.new_rows)})", "summary")
+        outer.addWidget(self.new_heading)
+        if not self.new_rows:
+            self.new_hint = label(
+                "No new items — turn on Audit product catalog and scan unknown "
+                "UPCs.", "muted", wrap=True)
+        else:
+            self.new_hint = label(
+                "Added to this catalog in this Audit product catalog run.",
+                "muted", wrap=True)
+        outer.addWidget(self.new_hint)
+        self.new_model = ListTableModel(
+            self.columns, anomaly_rows(self.new_rows, []), row_key="upc")
+        self.new_table = QTableView()
+        configure_table_view(self.new_table, self.new_model,
+                             select_rows=True, single=True)
+        autosize_columns(self.new_table, self.columns, stretch_key="title")
+        outer.addWidget(table_card(self.new_table), 1)
 
         self.status_label = label("", "muted", wrap=True)
         outer.addWidget(self.status_label)

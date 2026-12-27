@@ -15,8 +15,8 @@ pending markers + resume on startup), search, sortable product table with
 lookup/manual/discontinued/stock warnings, activity log, selection-dependent
 actions, product details dialog (validation, stock mismatch warning, flags, CAS
 base_fields save, delete with confirm, GS1 lookup + optional product image
-thumbnail), manual add, undo history, export CSV/JSON, Audit catalog marks +
-Anomalies popup, Audit inventory 3-stage override dialog with spoilage dated
+thumbnail), manual add, undo history, export CSV/JSON, Audit lost tags /
+Audit product catalog marks + Anomalies popup, Audit inventory 3-stage override
 stock + deep link, a rich data quality dialog, and an All databases read-only
 combined view.  Workflow UI (shared ``suiteqt.workflow_ui``) with per-aisle
 identity permissions, Sync Data dialog and Live Mode (cloud mirror DB) are
@@ -313,7 +313,8 @@ class InventoryMainWindow(QMainWindow):
         self._buf: list[str] = []
         self._times: list[float] = []
         self._last_scan = (None, 0.0)
-        self.audit_mode = False
+        self.audit_lost_mode = False
+        self.audit_product_mode = False
         self.inventory_audit_mode = False
         self._all_databases_mode = False
         self._all_rows: list[dict] = []
@@ -575,10 +576,15 @@ class InventoryMainWindow(QMainWindow):
         row1.addWidget(self.categories_btn)
 
         self.audit_menu_btn, audit_menu = menu_button(
-            "Audit ▾", tooltip="Audit catalog / Audit inventory modes and anomalies")
-        self.audit_btn = add_menu_action(
-            audit_menu, "Audit catalog", self.toggle_audit_mode, checkable=True,
-            tooltip="Audit catalog: existing UPCs ignored; new UPCs highlighted green")
+            "Audit ▾", tooltip="Audit lost tags / Audit product catalog / Audit inventory modes and anomalies")
+        self.audit_lost_btn = add_menu_action(
+            audit_menu, "Audit lost tags", self.toggle_audit_lost_mode,
+            checkable=True,
+            tooltip="Audit lost tags: known catalog items are marked seen; unscanned catalog items are missing tags; unknown UPCs are skipped")
+        self.audit_product_btn = add_menu_action(
+            audit_menu, "Audit product catalog", self.toggle_audit_product_mode,
+            checkable=True,
+            tooltip="Audit product catalog: existing UPCs ignored; new UPCs added once and queued for lookup (green)")
         self.inventory_audit_btn = add_menu_action(
             audit_menu, "Audit inventory", self.toggle_inventory_audit_mode, checkable=True,
             tooltip="Audit inventory: open Override stock count for scanned items")
@@ -748,7 +754,8 @@ class InventoryMainWindow(QMainWindow):
         quit_act.setShortcut(QKeySequence.StandardKey.Quit)
 
         audit_menu = menu_bar.addMenu("Audit")
-        audit_menu.addAction("Audit catalog", self.toggle_audit_mode)
+        audit_menu.addAction("Audit lost tags", self.toggle_audit_lost_mode)
+        audit_menu.addAction("Audit product catalog", self.toggle_audit_product_mode)
         audit_menu.addAction("Audit inventory", self.toggle_inventory_audit_mode)
         audit_menu.addAction("Anomalies", self.show_audit_anomalies)
         audit_menu.addAction("Reset audit marks", lambda: self._reset_audit_marks())
@@ -886,10 +893,11 @@ class InventoryMainWindow(QMainWindow):
         if "notfound" in active:
             if not unknown:
                 return False
-        elif (unknown and not getattr(self, "audit_mode", False)
+        elif (unknown and not (getattr(self, "audit_lost_mode", False)
+                               or getattr(self, "audit_product_mode", False))
               and not self._row_lookup_pending(row)):
             # Unknown (not found, not manually populated) products are hidden
-            # from the normal view; Audit catalog and in-flight scans remain
+            # from the normal view; audit catalog modes and in-flight scans remain
             # visible so new scans keep their green highlight/feedback.
             return False
         if not active:
@@ -1086,7 +1094,7 @@ class InventoryMainWindow(QMainWindow):
             path = cloud_sync.local_db_path(self.registry, slug)
             return ca_mod.SyncedInventoryDB(
                 str(path), agent, slug, label,
-                audit_getter=lambda: self.audit_mode)
+                audit_getter=lambda: self.audit_product_mode)
         return self.registry.open(label)
 
     def _current_slug(self) -> str:
@@ -1145,14 +1153,18 @@ class InventoryMainWindow(QMainWindow):
         title = f"Barcode Inventory — {self.label}"
         if self.live_mode:
             title += "  ·  LIVE MODE"
-        if self.audit_mode:
-            title += " · Audit catalog"
+        if self.audit_lost_mode:
+            title += " · Audit lost tags"
+        elif self.audit_product_mode:
+            title += " · Audit product catalog"
         elif self.inventory_audit_mode:
             title += " · Audit inventory"
         self.setWindowTitle(title)
         status = ""
-        if self.audit_mode:
-            status = "AUDIT CATALOG"
+        if self.audit_lost_mode:
+            status = "AUDIT LOST TAGS"
+        elif self.audit_product_mode:
+            status = "AUDIT PRODUCT CATALOG"
         elif self.inventory_audit_mode:
             status = "AUDIT INVENTORY"
         if hasattr(self, "audit_status_label"):
@@ -1493,9 +1505,11 @@ class InventoryMainWindow(QMainWindow):
             self.live_btn.setEnabled(
                 write_ok and self._workflow_perm("canWriteInventory", True)
                 and not all_view)
-        if hasattr(self, "audit_btn"):
-            self.audit_btn.setEnabled(
-                self._workflow_perm("canAuditCatalog", True) and not all_view)
+        for btn_name in ("audit_lost_btn", "audit_product_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.setEnabled(
+                    self._workflow_perm("canAuditCatalog", True) and not all_view)
         if hasattr(self, "inventory_audit_btn"):
             self.inventory_audit_btn.setEnabled(
                 write_ok and self._workflow_perm("canAuditInventory", True)
@@ -1892,7 +1906,8 @@ class InventoryMainWindow(QMainWindow):
     def _set_all_databases_controls(self, active: bool) -> None:
         if active:
             for name in ("new_db_btn", "edit_db_btn", "sync_btn", "live_btn",
-                         "audit_btn", "inventory_audit_btn", "anomalies_btn",
+                         "audit_lost_btn", "audit_product_btn",
+                         "inventory_audit_btn", "anomalies_btn",
                          "undo_btn", "dq_btn", "copos_populate_btn",
                          "move_to_btn", "add_cat_btn", "manage_cat_btn",
                          "price_batches_btn", "category_changes_btn",
@@ -2551,23 +2566,31 @@ class InventoryMainWindow(QMainWindow):
         if self.inventory_audit_mode:
             if existing is None:
                 self._log(f"{code}: not in {self.label} — audit inventory "
-                          f"skipped (add it with Audit catalog mode first)")
+                          f"skipped (add it with Audit product catalog mode first)")
                 return None
             self._open_inventory_audit_popup(code, existing)
             return None
-        if self.audit_mode and existing is not None:
-            self._mark_audit_scan(code, False)
-            self._log(f"{code}: already in {self.label} — audit catalog "
-                      f"ignored (qty unchanged: {existing['quantity_on_hand']})")
-            self.refresh_list(prefer_code=code)
+        if self.audit_lost_mode:
+            if existing is not None:
+                self._mark_audit_scan(code, False)
+                self._log(f"{code}: already in {self.label} — audit lost tags "
+                          f"marked as seen (qty unchanged: {existing['quantity_on_hand']})")
+                self.refresh_list(prefer_code=code)
+            else:
+                self._log(f"{code}: not in {self.label} — audit lost tags "
+                          f"skipped (known catalog only; use Audit product "
+                          f"catalog to add new items)")
             return None
-        if self.audit_mode:
-            self._mark_audit_scan(code, False)
+        if self.audit_product_mode and existing is not None:
+            self._log(f"{code}: already in {self.label} — audit product "
+                      f"catalog ignored (qty unchanged: {existing['quantity_on_hand']})")
+            return None
         item = {
             "code": code, "db": self._current_slug(),
-            "audit": bool(self.audit_mode),
+            "audit": bool(self.audit_product_mode),
+            "audit_mode": "product" if self.audit_product_mode else "",
             "base_rev": int(existing.get("rev") or 0) if existing else 0,
-            "new_upc": existing is None and not self.audit_mode,
+            "new_upc": existing is None and not self.audit_product_mode,
             "op_id": self._live_op_id("scan"), "label": self.label,
         }
         return self._live_scan_request(item)
@@ -2630,14 +2653,14 @@ class InventoryMainWindow(QMainWindow):
         product = data.get("product") or {}
         audit_info = data.get("audit") or {}
         audit_ignored = bool(audit_info.get("ignored"))
-        if item.get("audit"):
-            is_new_audit = bool(audit_info.get("added")
-                                and not audit_info.get("forced"))
-            self._mark_audit_scan(item["code"], is_new_audit, item["db"])
+        is_new_audit = bool(item.get("audit") and audit_info.get("added")
+                            and not audit_info.get("forced"))
+        if is_new_audit:
+            self._mark_audit_scan(item["code"], True, item["db"])
         if audit_ignored:
             if product:
                 self._mirror_import(item["db"], product)
-            self._log(f"{item['code']}: live audit — already in "
+            self._log(f"{item['code']}: live audit product catalog — already in "
                       f"{item.get('label', item['db'])} (ignored, qty unchanged)")
             if is_current:
                 self.refresh_list(prefer_code=item["code"])
@@ -2648,7 +2671,7 @@ class InventoryMainWindow(QMainWindow):
             msg = (f"{item['code']}  {product.get('title') or '(no title)'}  "
                    f"[live qty {product.get('quantity_on_hand')}]")
             if data.get("audit") and data["audit"].get("added"):
-                msg = "Live audit: new UPC added — " + msg
+                msg = "Live audit product catalog: new UPC added — " + msg
             if data.get("audit") and data["audit"].get("forced"):
                 msg += " (forced)"
             if (data.get("lookup") or {}).get("queued"):
@@ -2862,9 +2885,11 @@ class InventoryMainWindow(QMainWindow):
         marks = self._audit_marks_for()
         scanned, new_set = marks["scanned"], marks["new"]
         decorated = []
+        mode = ("lost" if self.audit_lost_mode else
+                ("product" if self.audit_product_mode else False))
         for idx, r in enumerate(rows):
             decorated.append(decorate_row(
-                r, idx, audit_mode=self.audit_mode, scanned=scanned,
+                r, idx, audit_mode=mode, scanned=scanned,
                 new_set=new_set, db_label=self.label))
         self._rows = decorated
         self.model.row_key = "upc"
@@ -3287,17 +3312,26 @@ class InventoryMainWindow(QMainWindow):
         if self.inventory_audit_mode:
             if existing is None:
                 self._log(f"{code}: not in {self.label} — audit inventory "
-                          f"skipped (add it with Audit catalog mode first)")
+                          f"skipped (add it with Audit product catalog mode first)")
                 return
             self._open_inventory_audit_popup(code, existing)
             return
-        audit_new = False
-        if self.audit_mode:
+        if self.audit_lost_mode:
             if existing is not None:
                 self._mark_audit_scan(code, False)
-                self._log(f"{code}: already in {self.label} — audit catalog "
-                          f"ignored (qty unchanged: {existing['quantity_on_hand']})")
+                self._log(f"{code}: already in {self.label} — audit lost tags "
+                          f"marked as seen (qty unchanged: {existing['quantity_on_hand']})")
                 self.refresh_list(prefer_code=code)
+                return
+            self._log(f"{code}: not in {self.label} — audit lost tags skipped "
+                      f"(known catalog only; use Audit product catalog to add "
+                      f"new items)")
+            return
+        audit_new = False
+        if self.audit_product_mode:
+            if existing is not None:
+                self._log(f"{code}: already in {self.label} — audit product "
+                          f"catalog ignored (qty unchanged: {existing['quantity_on_hand']})")
                 return
             audit_new = True
         if existing and existing.get("lookup_status") == "found":
@@ -3322,7 +3356,7 @@ class InventoryMainWindow(QMainWindow):
         already = code in self._pending_jobs.get(db_slug, {})
         if already:
             if audit_new:
-                self._log(f"{code}: audit catalog — new UPC added to {self.label} "
+                self._log(f"{code}: audit product catalog — new UPC added to {self.label} "
                           f"(qty {rec['quantity_on_hand']}) — lookup already queued")
             else:
                 self._log(f"{code}: scan recorded ({self.label}, qty "
@@ -3330,7 +3364,7 @@ class InventoryMainWindow(QMainWindow):
         else:
             self._enqueue_lookup_job(db_slug, code)
             if audit_new:
-                self._log(f"{code}: audit catalog — new UPC added to {self.label} "
+                self._log(f"{code}: audit product catalog — new UPC added to {self.label} "
                           f"(qty {rec['quantity_on_hand']}) — queued for lookup")
             else:
                 self._log(f"{code}: scan recorded as unknown in {self.label} "
@@ -4034,7 +4068,7 @@ class InventoryMainWindow(QMainWindow):
         return {"moved": len(moved), "failed": len(errors), "errors": errors}
 
     # ------------------------------------------------------------------
-    # Audit catalog mode
+    # Audit lost tags / Audit product catalog modes
     # ------------------------------------------------------------------
     def _audit_marks_for(self, db_slug: str | None = None) -> dict[str, set[str]]:
         slug = db_slug or self._current_slug()
@@ -4044,9 +4078,10 @@ class InventoryMainWindow(QMainWindow):
     def _mark_audit_scan(self, code: str, is_new: bool = False,
                          db_slug: str | None = None) -> None:
         marks = self._audit_marks_for(db_slug)
-        marks["scanned"].add(code)
         if is_new:
             marks["new"].add(code)
+        else:
+            marks["scanned"].add(code)
 
     def _audit_rows(self, db_slug: str | None = None) -> tuple[list[dict], list[dict]]:
         slug = db_slug or self._current_slug()
@@ -4076,64 +4111,75 @@ class InventoryMainWindow(QMainWindow):
             except Exception:
                 pass
 
-    def toggle_audit_mode(self) -> None:
-        if self._guard_all_databases("run audits"):
-            return
-        if not self._workflow_perm("canAuditCatalog", True):
-            self._log("Workflow: audit catalog is not allowed for this account.")
-            return
-        self.audit_mode = not self.audit_mode
-        if self.audit_mode:
-            self.inventory_audit_mode = False
-            popup = self._inventory_audit_popup
-            if popup is not None:
-                try:
-                    popup.close_for_new_scan()
-                except Exception:
-                    pass
-        self.audit_btn.setChecked(self.audit_mode)
+    def _clear_audit_modes(self, *, keep_lost=False, keep_product=False,
+                           keep_inventory=False) -> None:
+        self.audit_lost_mode = bool(keep_lost)
+        self.audit_product_mode = bool(keep_product)
+        self.inventory_audit_mode = bool(keep_inventory)
+        popup = self._inventory_audit_popup
+        if popup is not None and not self.inventory_audit_mode:
+            try:
+                popup.close_for_new_scan()
+            except Exception:
+                pass
+        self.audit_lost_btn.setChecked(self.audit_lost_mode)
+        self.audit_product_btn.setChecked(self.audit_product_mode)
         self.inventory_audit_btn.setChecked(self.inventory_audit_mode)
         self._update_window_title()
         self.refresh_list(prefer_code=self.selected_code())
-        if self.audit_mode:
-            self._log("Audit catalog mode ON — UPCs already in the current "
-                      "database are ignored (quantity unchanged); new UPCs are "
-                      "added and looked up. Green = new audit item; "
-                      "orange = existing item not scanned yet.")
+
+    def toggle_audit_lost_mode(self) -> None:
+        if self._guard_all_databases("run audits"):
+            return
+        if not self._workflow_perm("canAuditCatalog", True):
+            self._log("Workflow: audit lost tags is not allowed for this account.")
+            return
+        new_state = not self.audit_lost_mode
+        self._clear_audit_modes(keep_lost=new_state)
+        if new_state:
+            self._log("Audit lost tags mode ON — scan items on the shelf; known "
+                      "catalog items are marked seen (quantity unchanged), "
+                      "unscanned catalog items are missing tags, and unknown "
+                      "UPCs are skipped (use Audit product catalog to add new items).")
         else:
-            self._log("Audit catalog mode OFF — normal scanning "
+            self._log("Audit lost tags mode OFF — normal scanning "
                       "(existing quantities increment).")
-        self._toast("Audit catalog mode " + ("ON" if self.audit_mode else "OFF"), "info")
+        self._toast("Audit lost tags mode " + ("ON" if new_state else "OFF"), "info")
+
+    def toggle_audit_product_mode(self) -> None:
+        if self._guard_all_databases("run audits"):
+            return
+        if not self._workflow_perm("canAuditCatalog", True):
+            self._log("Workflow: audit product catalog is not allowed for this account.")
+            return
+        new_state = not self.audit_product_mode
+        self._clear_audit_modes(keep_product=new_state)
+        if new_state:
+            self._log("Audit product catalog mode ON — UPCs already in the "
+                      "current database are ignored (quantity unchanged); new "
+                      "UPCs are added and looked up. Green = new catalog item.")
+        else:
+            self._log("Audit product catalog mode OFF — normal scanning "
+                      "(existing quantities increment).")
+        self._toast("Audit product catalog mode " + ("ON" if new_state else "OFF"), "info")
 
     def toggle_inventory_audit_mode(self) -> None:
         if self._guard_all_databases("run audits"):
             return
         if not self._workflow_guard("run audit inventory", "canAuditInventory"):
             return
-        self.inventory_audit_mode = not self.inventory_audit_mode
-        if self.inventory_audit_mode:
-            self.audit_mode = False
-        else:
-            popup = self._inventory_audit_popup
-            if popup is not None:
-                try:
-                    popup.close_for_new_scan()
-                except Exception:
-                    pass
-        self.audit_btn.setChecked(self.audit_mode)
-        self.inventory_audit_btn.setChecked(self.inventory_audit_mode)
-        self._update_window_title()
-        self.refresh_list(prefer_code=self.selected_code())
-        if self.inventory_audit_mode:
+        new_state = not self.inventory_audit_mode
+        self._clear_audit_modes(keep_inventory=new_state)
+        if new_state:
             self._log("Audit inventory mode ON — scanning an item in the "
                       "current database opens the Override stock count "
                       "dialog; review the counted total and Confirm override "
-                      "(nothing saves on Enter alone or automatically). If the "
-                      "total conflicts with Spoilage Tracker dated stock, "
-                      "you'll be asked to open a Spoilage check for this item.")
+                      "(nothing saves on Enter alone or automatically). "
+                      "Spoilage Tracker stock reconciles automatically; the "
+                      "Spoilage check fallback appears only if the store is unavailable.")
         else:
             self._log("Audit inventory mode OFF — normal scanning.")
-        self._toast("Audit inventory mode " + ("ON" if self.inventory_audit_mode else "OFF"), "info")
+        self._toast("Audit inventory mode " + ("ON" if new_state else "OFF"), "info")
 
     def show_audit_anomalies(self):
         if self._guard_all_databases("run audits"):

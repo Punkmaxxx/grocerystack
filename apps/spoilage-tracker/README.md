@@ -198,7 +198,7 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
 - **Cloud apps at `store.example.invalid`** — `/spoilage/`, `/inventory/` and the `/co-pos/` area (blue-screen CoPOS simulator + inventory ↔ CoPOS bridge) share one login, D1 database and reference catalogue. The clean CoPOS adapter contract (field mappings, header templates, synthetic fixture packs, reversible pre-write backup/ledger/restore contract) is owned by [`copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 - **Inventory product fields** — SRP, Cost, Vendor, Shelf stock, Back stock and a **Discontinued / no longer available** flag (kept in the database for reference; web inventory shows it in product details and as a row badge), with an edit-window recount warning when shelf + back does not equal quantity on hand.
 - **Multi-select bulk actions & category management** — desktop and web inventory apply `+1`/`−1` quantity, category changes, discontinued toggles, delete, re-lookup and **Move to:** another aisle database (with optional discontinued status) across selected rows; both have a **Manage categories…** dialog to rename a category across every database or delete it when unused (desktop updates all local DBs and syncs a single category op; web uses admin `PATCH`/`DELETE /api/inventory/categories`).
-- **Audit catalog highlights + Anomalies popup**, plus Audit inventory stock counts.
+- **Audit lost tags + Audit product catalog split, two-section Anomalies popup**, plus Audit inventory stock counts.
 - **Web/desktop parity** — two-way D1 sync, additive multi-user Sync Data, 30s auto-refresh, offline PWA caches/outboxes, and Live Mode.
 - **Mobile web apps** — camera barcode scanner (video forced inline with overlay controls stacked above it for iPhone/iPad Safari and Android WebViews), compact inventory cards, and a read-only scrollable Table mode with heading sorting.
 - **Audit-hardened cloud/desktop I/O** — password-bound session cookies, per-field optimistic concurrency (CAS) retries, formula-neutralized CSV exports, bounded quantities/logins, and role-checked queue drain.
@@ -382,11 +382,13 @@ One Cloudflare Worker + D1 backend now serves both apps:
   model/highest-price/manufacturer fields removed), **shelf stock + back
   stock** split with an edit-window recount warning when they do not add up
   to **quantity on hand**, product details editor,
-  category presets, inline category dropdown in each table row, **Audit
-  catalog toggle** (ignore existing UPCs with no qty/lookup change; add new
-  UPCs once; newly added rows highlight **green**, unscanned catalog rows
-  highlight **amber**, only in Audit catalog, plus an **Anomalies** button
-  listing only new + missing items with reset-marks), **Audit inventory
+  category presets, inline category dropdown in each table row, **Audit lost
+  tags toggle** (unknown UPCs skipped; known catalog items marked seen with no
+  qty/lookup change; unscanned existing rows highlight **amber** as missing
+  tags), **Audit product catalog toggle** (existing UPCs ignored with no
+  qty/lookup change; new UPCs added once and highlighted **green**), an
+  **Anomalies** popup split into **Missing tags** and **New items** sections
+  with reset-marks, **Audit inventory
   toggle** (per-item units-on-hand popup,
   prefilled absolute stock, Enter or 5-second auto-save, scan next UPC to save
   and advance), **Sync Data modal** (add local new items to cloud, bring cloud
@@ -460,7 +462,7 @@ the sync design.
 - **Spoilage:** camera mode is single-scan — on a detection the overlay closes
   and the normal reference-lookup flow opens the delivery or inventory-check
   dialog for that product. **Inventory:** camera mode is continuous — scans
-  feed the normal scan queue (add/increment, Audit catalog, or Audit inventory
+  feed the normal scan queue (add/increment, Audit lost tags, Audit product catalog, or Audit inventory
   single-scan popup); the overlay stays open with the last result/qty from the
   app's notice line, increments scan count, and the same barcode is ignored
   while it remains in view (re-accepted only after leaving the frame for

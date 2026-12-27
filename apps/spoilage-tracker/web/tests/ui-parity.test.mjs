@@ -133,11 +133,26 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   for (const id of [
     "newDbBtn", "manageDbBtn", "bulkCatBtn", "syncDataBtn", "refreshBtn", "editBtn",
     "qtyPlusBtn", "qtyMinusBtn", "bulkQtyBtn", "deleteBtn", "relookupBtn",
-    "dataQualityBtn", "undoBtn", "addCatBtn", "manageCatBtn", "auditBtn",
-    "inventoryAuditBtn", "anomaliesBtn", "exportCsvBtn", "exportJsonBtn",
+    "dataQualityBtn", "undoBtn", "addCatBtn", "manageCatBtn", "auditLostBtn",
+    "auditProductBtn", "inventoryAuditBtn", "anomaliesBtn",
+    "exportCsvBtn", "exportJsonBtn",
   ]) {
     assert.match(invHtml, new RegExp(`id="${id}"`));
   }
+  // Audit anomalies dialog is split into missing tags and new catalog items.
+  for (const id of ["anomaliesMissingTitle", "anomaliesMissingBody", "anomaliesMissingEmpty",
+    "anomaliesNewTitle", "anomaliesNewBody", "anomaliesNewEmpty"]) {
+    assert.match(invHtml, new RegExp(`id="${id}"`));
+  }
+  assert.ok(!invHtml.includes('id="anomaliesBody"'));
+  assert.ok(invHtml.includes('>Audit lost tags</button>'));
+  assert.ok(invHtml.includes('>Audit product catalog</button>'));
+  assert.match(invJs, /state\.auditMode === "lost"/);
+  assert.match(invJs, /state\.auditMode === "product"/);
+  assert.match(invJs, /function setAuditMode\(mode, announce = true\)/);
+  assert.ok(invJs.includes("function renderAnomaliesModal()"));
+  assert.ok(invJs.includes("No Audit lost tags scan recorded yet"));
+  assert.ok(invJs.includes("No new items — turn on Audit product catalog"));
   assert.ok(invHtml.includes('id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>'));
   assert.ok(invHtml.includes('id="bulkQtyModal" class="modal hidden" role="dialog"'));
   assert.ok(invHtml.includes('id="bulkQtyInput" type="number" min="0" max="100000000" step="1"'));
@@ -251,6 +266,6 @@ test("mobile card layout constrains long product titles and dialogs within the v
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v61|groceryslim-shell-v11)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v62|groceryslim-shell-v12)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

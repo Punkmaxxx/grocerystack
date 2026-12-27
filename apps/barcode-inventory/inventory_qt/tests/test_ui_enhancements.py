@@ -533,8 +533,12 @@ class InventoryNewWaveTests(unittest.TestCase):
         # grouped actions kept compatibility attributes as QActions on menus
         self.assertIsInstance(w.live_btn, QAction)
         self.assertTrue(w.live_btn.isCheckable())
-        self.assertIsInstance(w.audit_btn, QAction)
-        self.assertTrue(w.audit_btn.isCheckable())
+        self.assertIsInstance(w.audit_lost_btn, QAction)
+        self.assertTrue(w.audit_lost_btn.isCheckable())
+        self.assertEqual(w.audit_lost_btn.text(), "Audit lost tags")
+        self.assertIsInstance(w.audit_product_btn, QAction)
+        self.assertTrue(w.audit_product_btn.isCheckable())
+        self.assertEqual(w.audit_product_btn.text(), "Audit product catalog")
         self.assertIsInstance(w.details_btn, QAction)
         self.assertEqual(w.details_btn.text(), "Details…")
         menus = [a.menu() for a in w.menuBar().actions() if a.menu() is not None]

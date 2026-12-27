@@ -126,16 +126,17 @@
         <details class="menu-btn" id="auditMenu">
           <summary class="btn">Audit ▾</summary>
           <div class="menu-panel">
-            <button id="auditBtn" class="btn audit-btn menu-item" type="button" aria-pressed="false" title="Audit catalog mode: scan a whole aisle; UPCs already in this database are ignored (no quantity change), new UPCs are added once and queued for lookup; green = new audit item, orange = existing item not scanned">Audit catalog</button>
-            <button id="inventoryAuditBtn" class="btn audit-inventory-btn menu-item" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; Enter saves, or it auto-saves and closes after 5 seconds; scanning the next UPC saves and advances">Audit inventory</button>
-            <button id="anomaliesBtn" class="btn anomalies-btn menu-item" type="button" title="Show only catalog audit anomalies: new items added during Audit catalog and existing items not scanned">Anomalies</button>
+            <button id="auditLostBtn" class="btn audit-btn audit-lost-btn menu-item" type="button" aria-pressed="false" title="Audit lost tags mode: scan a known catalog shelf; items already in this database are marked seen (quantity unchanged), catalog items not scanned are missing tags, and unknown UPCs are skipped (use Audit product catalog to add new items)">Audit lost tags</button>
+            <button id="auditProductBtn" class="btn audit-btn audit-product-btn menu-item" type="button" aria-pressed="false" title="Audit product catalog mode: scan against the existing database; existing UPCs are ignored (quantity unchanged), new UPCs are added once and queued for lookup (green = new catalog item)">Audit product catalog</button>
+            <button id="inventoryAuditBtn" class="btn audit-inventory-btn menu-item" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; review the count and confirm the override">Audit inventory</button>
+            <button id="anomaliesBtn" class="btn anomalies-btn menu-item" type="button" title="Show audit anomalies split into missing tags and new catalog items">Anomalies</button>
           </div>
         </details>
       </div>
     </div>
     <div id="auditLegend" class="audit-legend hidden">
-      <span class="audit-chip audit-chip-new">New item added in Audit catalog</span>
-      <span class="audit-chip audit-chip-missing">Existing item not scanned yet</span>
+      <span id="auditMissingLegend" class="audit-chip audit-chip-missing">Missing tag — catalog item not scanned</span>
+      <span id="auditNewLegend" class="audit-chip audit-chip-new">New item added in Audit product catalog</span>
       <span id="auditLegendCounts" class="hint"></span>
     </div>
 
@@ -338,13 +339,28 @@
       <h2 id="anomaliesTitle">Audit anomalies</h2>
       <p id="anomaliesSummary" class="hint"></p>
       <div class="rule"></div>
-      <div class="anomalies-table-wrap">
-        <table id="anomaliesTable">
-          <thead><tr><th>Type</th><th>UPC/EAN</th><th>Product</th><th>Brand</th><th>Category</th><th>Size</th><th>Qty</th></tr></thead>
-          <tbody id="anomaliesBody"></tbody>
-        </table>
+      <div class="anomalies-sections">
+        <section class="anomaly-section" id="anomaliesMissingSection">
+          <h3 id="anomaliesMissingTitle" class="anomaly-section-title">Missing tags</h3>
+          <div id="anomaliesMissingEmpty" class="empty hidden"></div>
+          <div id="anomaliesMissingWrap" class="anomalies-table-wrap hidden">
+            <table id="anomaliesMissingTable" class="anomalies-table">
+              <thead><tr><th>UPC/EAN</th><th>Product</th><th>Brand</th><th>Category</th><th>Size</th><th>Qty</th></tr></thead>
+              <tbody id="anomaliesMissingBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="anomaly-section" id="anomaliesNewSection">
+          <h3 id="anomaliesNewTitle" class="anomaly-section-title">New items</h3>
+          <div id="anomaliesNewEmpty" class="empty hidden"></div>
+          <div id="anomaliesNewWrap" class="anomalies-table-wrap hidden">
+            <table id="anomaliesNewTable" class="anomalies-table">
+              <thead><tr><th>UPC/EAN</th><th>Product</th><th>Brand</th><th>Category</th><th>Size</th><th>Qty</th></tr></thead>
+              <tbody id="anomaliesNewBody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
-      <div id="anomaliesEmpty" class="empty hidden"></div>
       <div class="modal-buttons">
         <button id="anomaliesResetBtn" class="btn" type="button">Reset audit marks</button>
         <button id="anomaliesCloseBtn" class="btn primary" type="button">Close</button>

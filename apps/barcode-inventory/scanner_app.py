@@ -2145,7 +2145,8 @@ class ScannerApp:
         self._buf: list[str] = []
         self._times: list[float] = []
         self._last_scan = (None, 0.0)
-        self.audit_mode: bool = False
+        self.audit_lost_mode: bool = False
+        self.audit_product_mode: bool = False
         self.inventory_audit_mode: bool = False
         self._all_databases_mode: bool = False
         self._all_rows: list[dict] = []
@@ -2321,13 +2322,20 @@ class ScannerApp:
         self.audit_row.pack(fill="x", padx=24, pady=(6, 0))
         tk.Label(self.audit_row, text="Audit modes:", font=MAC["font"] + (11,),
                  fg=MAC["secondary"], bg=MAC["bg"]).pack(side="left")
-        self.audit_btn = tk.Button(
-            self.audit_row, text="Audit catalog", command=self._toggle_audit_mode,
+        self.audit_lost_btn = tk.Button(
+            self.audit_row, text="Audit lost tags", command=self._toggle_audit_lost_mode,
             font=MAC["font"] + (11,), bg=MAC["card"], fg=MAC["text"],
             relief="flat", borderwidth=0, padx=10, pady=2, cursor="hand2")
-        self.audit_btn.pack(side="left", padx=(6, 4))
-        self.audit_btn.bind("<Enter>", self._on_audit_btn_enter)
-        self.audit_btn.bind("<Leave>", self._on_audit_btn_leave)
+        self.audit_lost_btn.pack(side="left", padx=(6, 4))
+        self.audit_lost_btn.bind("<Enter>", self._on_audit_lost_btn_enter)
+        self.audit_lost_btn.bind("<Leave>", self._on_audit_lost_btn_leave)
+        self.audit_product_btn = tk.Button(
+            self.audit_row, text="Audit product catalog", command=self._toggle_audit_product_mode,
+            font=MAC["font"] + (11,), bg=MAC["card"], fg=MAC["text"],
+            relief="flat", borderwidth=0, padx=10, pady=2, cursor="hand2")
+        self.audit_product_btn.pack(side="left", padx=(0, 4))
+        self.audit_product_btn.bind("<Enter>", self._on_audit_product_btn_enter)
+        self.audit_product_btn.bind("<Leave>", self._on_audit_product_btn_leave)
         self.inventory_audit_btn = tk.Button(
             self.audit_row, text="Audit inventory", command=self._toggle_inventory_audit_mode,
             font=MAC["font"] + (11,), bg=MAC["card"], fg=MAC["text"],
@@ -2578,9 +2586,10 @@ class ScannerApp:
     def _mark_audit_scan(self, code: str, is_new: bool = False,
                          db_slug: str | None = None) -> None:
         marks = self._audit_marks_for(db_slug)
-        marks["scanned"].add(code)
         if is_new:
             marks["new"].add(code)
+        else:
+            marks["scanned"].add(code)
 
     def _audit_rows(self, db_slug: str | None = None) -> tuple[list[dict], list[dict]]:
         slug = db_slug or self._current_slug()
@@ -2599,61 +2608,83 @@ class ScannerApp:
     def _show_audit_anomalies(self) -> None:
         if self._guard_all_databases("run audits"):
             return
-        """Popup listing new audit additions and unscanned existing items."""
+        """Popup split into missing tags and new catalog items."""
         slug = self._current_slug()
         new_rows, missing_rows = self._audit_rows(slug)
         marks = self._audit_marks_for(slug)
         win = tk.Toplevel(self.root)
         win.title(f"Audit anomalies — {self.label}")
         win.configure(bg=MAC["bg"])
-        win.geometry("940x620")
+        win.geometry("940x700")
         header = tk.Frame(win, bg=MAC["bg"])
         header.pack(fill="x", padx=16, pady=(14, 6))
-        summary = (
-            f"{len(new_rows)} new item(s) added during catalog audit  ·  "
-            f"{len(missing_rows)} existing item(s) not scanned")
+        summary = (f"{len(missing_rows)} missing tag(s)  ·  "
+                   f"{len(new_rows)} new item(s)")
         tk.Label(header, text=summary, font=MAC["font"] + (12, "bold"),
                  fg=MAC["text"], bg=MAC["bg"], anchor="w").pack(side="left")
         tk.Label(win,
-                 text="New = added by Audit catalog scanning (green). "
-                      "Missing = already in this catalog but not scanned in this audit (orange).",
+                 text="Missing tags = existing catalog items not scanned during "
+                      "Audit lost tags (orange). New items = UPCs added during "
+                      "Audit product catalog (green).",
                  font=MAC["font"] + (10,), fg=MAC["secondary"], bg=MAC["bg"],
                  anchor="w", justify="left").pack(fill="x", padx=16)
-        if not marks["scanned"]:
-            tk.Label(win, text="No catalog audit scans recorded for this database yet — "
-                               "turn on Audit catalog and scan the aisle.",
+        if not marks["scanned"] and not marks["new"]:
+            tk.Label(win, text="No audit scans recorded for this database yet — "
+                               "turn on Audit lost tags or Audit product catalog "
+                               "and scan the aisle.",
                      font=MAC["font"] + (10,), fg=MAC["secondary"],
                      bg=MAC["bg"], anchor="w").pack(fill="x", padx=16, pady=(4, 0))
-        frame = tk.Frame(win, bg=MAC["bg"])
-        frame.pack(fill="both", expand=True, padx=16, pady=(8, 6))
-        cols = ("kind", "upc", "title", "brand", "category", "size", "qty")
-        heads = ("Type", "UPC/EAN", "Product", "Brand", "Category", "Size", "Qty")
-        widths = (68, 115, 260, 120, 130, 80, 50)
-        tree = ttk.Treeview(frame, columns=cols, show="headings", height=18)
-        for c, h, w in zip(cols, heads, widths):
-            tree.heading(c, text=h)
-            tree.column(c, width=w, anchor="w")
-        tree.column("qty", anchor="center", width=50)
-        tree.tag_configure("new", background="#DCFCE7", foreground="#166534")
-        tree.tag_configure("missing", background="#FFEDD5", foreground="#9A3412")
-        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
-        tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        for r in new_rows:
-            tree.insert("", "end", tags=("new",), values=(
-                "New", r["upc"], r.get("title") or "(unknown)",
-                r.get("brand") or "", r.get("category") or "",
-                r.get("size") or "", r.get("quantity_on_hand") or 0))
-        for r in missing_rows:
-            tree.insert("", "end", tags=("missing",), values=(
-                "Missing", r["upc"], r.get("title") or "(unknown)",
-                r.get("brand") or "", r.get("category") or "",
-                r.get("size") or "", r.get("quantity_on_hand") or 0))
-        if not new_rows and not missing_rows:
-            tree.insert("", "end", values=("—", "", "No anomalies to show", "", "", "", ""))
+
+        cols = ("upc", "title", "brand", "category", "size", "qty")
+        heads = ("UPC/EAN", "Product", "Brand", "Category", "Size", "Qty")
+        widths = (115, 260, 120, 130, 80, 50)
+
+        def add_section(title, rows, empty_text, tag, bg, fg):
+            tk.Label(win, text=f"{title} ({len(rows)})",
+                     font=MAC["font"] + (11, "bold"), fg=MAC["text"],
+                     bg=MAC["bg"], anchor="w").pack(fill="x", padx=16, pady=(8, 0))
+            hint = empty_text if not rows else (
+                "In the catalog but not scanned in this Audit lost tags run."
+                if tag == "missing" else
+                "Added to this catalog in this Audit product catalog run.")
+            tk.Label(win, text=hint, font=MAC["font"] + (10,),
+                     fg=MAC["secondary"], bg=MAC["bg"], anchor="w",
+                     justify="left").pack(fill="x", padx=16)
+            frame = tk.Frame(win, bg=MAC["bg"])
+            frame.pack(fill="both", expand=True, padx=16, pady=(4, 0))
+            tree = ttk.Treeview(frame, columns=cols, show="headings", height=7)
+            for c, h, w in zip(cols, heads, widths):
+                tree.heading(c, text=h)
+                tree.column(c, width=w, anchor="w")
+            tree.column("qty", anchor="center", width=50)
+            tree.tag_configure(tag, background=bg, foreground=fg)
+            scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=scroll.set)
+            tree.pack(side="left", fill="both", expand=True)
+            scroll.pack(side="right", fill="y")
+            for r in rows:
+                tree.insert("", "end", tags=(tag,), values=(
+                    r["upc"], r.get("title") or "(unknown)",
+                    r.get("brand") or "", r.get("category") or "",
+                    r.get("size") or "", r.get("quantity_on_hand") or 0))
+            if not rows:
+                tree.insert("", "end", values=("—", empty_text, "", "", "", ""))
+
+        if not marks["scanned"]:
+            missing_hint = "No Audit lost tags scan recorded yet."
+        elif not missing_rows:
+            missing_hint = "No missing tags — every existing catalog item was scanned."
+        else:
+            missing_hint = "In the catalog but not scanned in this Audit lost tags run."
+        add_section("Missing tags", missing_rows, missing_hint, "missing",
+                    "#FFEDD5", "#9A3412")
+        new_hint = ("No new items — turn on Audit product catalog and scan "
+                    "unknown UPCs.")
+        add_section("New items", new_rows, new_hint, "new",
+                    "#DCFCE7", "#166534")
+
         bar = tk.Frame(win, bg=MAC["bg"])
-        bar.pack(fill="x", padx=16, pady=(0, 12))
+        bar.pack(fill="x", padx=16, pady=(6, 12))
         reset_btn = tk.Button(
             bar, text="Reset audit marks",
             command=lambda: self._reset_audit_marks(win),
@@ -2693,14 +2724,17 @@ class ScannerApp:
             self.tree.delete(iid)
         marks = self._audit_marks_for(self._current_slug())
         scanned, new_set = marks["scanned"], marks["new"]
-        highlights = bool(getattr(self, "audit_mode", False))
+        highlights = ("lost" if getattr(self, "audit_lost_mode", False)
+                      else ("product" if getattr(self, "audit_product_mode", False)
+                            else False))
         for idx, r in enumerate(rows):
             tag = ("not-found" if needs_lookup_highlight(r)
                    else ("even" if idx % 2 == 0 else "odd"))
-            if highlights:
+            if highlights == "product":
                 if r["upc"] in new_set:
                     tag = "audit-new"
-                elif scanned and r["upc"] not in scanned:
+            elif highlights == "lost":
+                if scanned and r["upc"] not in scanned and r["upc"] not in new_set:
                     tag = "audit-missing"
             title = r["title"] or "(unknown)"
             if coerce_flag_safe(r.get("discontinued")):
@@ -3877,7 +3911,10 @@ class ScannerApp:
         set_state(getattr(self, "manage_cat_btn", None), self._workflow_perm("canAddCategory", True) and not all_view)
         set_state(getattr(self, "sync_btn", None), self._workflow_perm("canSyncWrite", True) and not all_view)
         set_state(getattr(self, "live_btn", None), write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
-        set_state(getattr(self, "audit_btn", None), self._workflow_perm("canAuditCatalog", True) and not all_view)
+        set_state(getattr(self, "audit_lost_btn", None),
+                  self._workflow_perm("canAuditCatalog", True) and not all_view)
+        set_state(getattr(self, "audit_product_btn", None),
+                  self._workflow_perm("canAuditCatalog", True) and not all_view)
         set_state(getattr(self, "inventory_audit_btn", None), write_ok and self._workflow_perm("canAuditInventory", True) and not all_view)
         set_state(getattr(self, "anomalies_btn", None), not all_view)
         set_state(getattr(self, "undo_btn", None), write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
@@ -3963,7 +4000,8 @@ class ScannerApp:
     def _set_all_databases_controls(self, active: bool) -> None:
         state = "disabled" if active else "normal"
         for name in ("new_db_btn", "edit_db_btn", "sync_btn", "live_btn",
-                     "audit_btn", "inventory_audit_btn", "anomalies_btn",
+                     "audit_lost_btn", "audit_product_btn",
+                     "inventory_audit_btn", "anomalies_btn",
                      "undo_btn", "data_quality_btn", "copos_populate_btn", "bulk_cat_btn", "add_cat_btn",
                      "manage_cat_btn"):
             btn = getattr(self, name, None)
@@ -4020,8 +4058,10 @@ class ScannerApp:
             self.root.title(f"Barcode Inventory — {ALL_DATABASES_LABEL} (view only)")
             return
         suffix = "  ·  LIVE MODE" if self.live_mode else ""
-        if self.audit_mode:
-            suffix += "  ·  AUDIT CATALOG"
+        if self.audit_lost_mode:
+            suffix += "  ·  AUDIT LOST TAGS"
+        elif self.audit_product_mode:
+            suffix += "  ·  AUDIT PRODUCT CATALOG"
         elif self.inventory_audit_mode:
             suffix += "  ·  AUDIT INVENTORY"
         self.root.title(f"Barcode Inventory — {self.label}{suffix}")
@@ -4043,13 +4083,22 @@ class ScannerApp:
             self.live_btn.configure(bg=MAC["green"] if self.live_mode else MAC["card"])
 
     def _style_audit_button(self) -> None:
-        if hasattr(self, "audit_btn"):
-            if self.audit_mode:
-                self.audit_btn.configure(text="Audit catalog: ON",
-                                         bg=MAC["accent"], fg="white")
+        if hasattr(self, "audit_lost_btn"):
+            if self.audit_lost_mode:
+                self.audit_lost_btn.configure(text="Audit lost tags: ON",
+                                              bg=MAC["accent"], fg="white")
             else:
-                self.audit_btn.configure(text="Audit catalog",
-                                         bg=MAC["card"], fg=MAC["text"])
+                self.audit_lost_btn.configure(text="Audit lost tags",
+                                              bg=MAC["card"], fg=MAC["text"])
+        if hasattr(self, "audit_product_btn"):
+            if self.audit_product_mode:
+                self.audit_product_btn.configure(
+                    text="Audit product catalog: ON",
+                    bg=MAC["accent"], fg="white")
+            else:
+                self.audit_product_btn.configure(
+                    text="Audit product catalog",
+                    bg=MAC["card"], fg=MAC["text"])
         if hasattr(self, "inventory_audit_btn"):
             if self.inventory_audit_mode:
                 self.inventory_audit_btn.configure(text="Audit inventory: ON",
@@ -4058,15 +4107,25 @@ class ScannerApp:
                 self.inventory_audit_btn.configure(text="Audit inventory",
                                                    bg=MAC["card"], fg=MAC["text"])
 
-    def _on_audit_btn_enter(self, event=None) -> None:
-        if hasattr(self, "audit_btn"):
-            self.audit_btn.configure(
-                bg=MAC["accent_hover"] if self.audit_mode else MAC["separator"])
+    def _on_audit_lost_btn_enter(self, event=None) -> None:
+        if hasattr(self, "audit_lost_btn"):
+            self.audit_lost_btn.configure(
+                bg=MAC["accent_hover"] if self.audit_lost_mode else MAC["separator"])
 
-    def _on_audit_btn_leave(self, event=None) -> None:
-        if hasattr(self, "audit_btn"):
-            self.audit_btn.configure(
-                bg=MAC["accent"] if self.audit_mode else MAC["card"])
+    def _on_audit_lost_btn_leave(self, event=None) -> None:
+        if hasattr(self, "audit_lost_btn"):
+            self.audit_lost_btn.configure(
+                bg=MAC["accent"] if self.audit_lost_mode else MAC["card"])
+
+    def _on_audit_product_btn_enter(self, event=None) -> None:
+        if hasattr(self, "audit_product_btn"):
+            self.audit_product_btn.configure(
+                bg=MAC["accent_hover"] if self.audit_product_mode else MAC["separator"])
+
+    def _on_audit_product_btn_leave(self, event=None) -> None:
+        if hasattr(self, "audit_product_btn"):
+            self.audit_product_btn.configure(
+                bg=MAC["accent"] if self.audit_product_mode else MAC["card"])
 
     def _on_inventory_audit_btn_enter(self, event=None) -> None:
         if hasattr(self, "inventory_audit_btn"):
@@ -4078,26 +4137,53 @@ class ScannerApp:
             self.inventory_audit_btn.configure(
                 bg=MAC["green"] if self.inventory_audit_mode else MAC["card"])
 
-    def _toggle_audit_mode(self) -> None:
-        if self._guard_all_databases("run audits"):
-            return
-        """Toggle audit catalog mode: ignore existing UPCs, add unique ones."""
-        self.audit_mode = not self.audit_mode
-        if self.audit_mode:
-            self.inventory_audit_mode = False
-            popup = getattr(self, "_inventory_audit_popup", None)
-            if popup is not None:
-                popup.close_for_new_scan()
+    def _clear_audit_modes(self, *, keep_lost=False, keep_product=False,
+                           keep_inventory=False) -> None:
+        self.audit_lost_mode = bool(keep_lost)
+        self.audit_product_mode = bool(keep_product)
+        self.inventory_audit_mode = bool(keep_inventory)
+        popup = getattr(self, "_inventory_audit_popup", None)
+        if popup is not None and not self.inventory_audit_mode:
+            popup.close_for_new_scan()
         self._style_audit_button()
         self._update_window_title()
         self.refresh_list(prefer_code=self._selected_code())
-        if self.audit_mode:
-            self._log("Audit catalog mode ON — UPCs already in the current "
-                      "database are ignored (quantity unchanged); new UPCs are "
-                      "added and queued for lookup. Green = new audit item; "
-                      "orange = existing item not scanned yet.")
+
+    def _toggle_audit_lost_mode(self) -> None:
+        if self._guard_all_databases("run audits"):
+            return
+        if not self._workflow_perm("canAuditCatalog", True):
+            self._log("Workflow: audit lost tags is not allowed for this account.")
+            return
+        new_state = not self.audit_lost_mode
+        self._clear_audit_modes(keep_lost=new_state)
+        if new_state:
+            self._log("Audit lost tags mode ON — scan items on the shelf; known "
+                      "catalog items are marked seen (quantity unchanged), "
+                      "unscanned catalog items are missing tags, and unknown "
+                      "UPCs are skipped (use Audit product catalog to add new items).")
         else:
-            self._log("Audit catalog mode OFF — normal scanning "
+            self._log("Audit lost tags mode OFF — normal scanning "
+                      "(existing quantities increment).")
+        try:
+            self.scan_entry.focus_set()
+        except Exception:
+            pass
+
+    def _toggle_audit_product_mode(self) -> None:
+        if self._guard_all_databases("run audits"):
+            return
+        if not self._workflow_perm("canAuditCatalog", True):
+            self._log("Workflow: audit product catalog is not allowed for this account.")
+            return
+        new_state = not self.audit_product_mode
+        self._clear_audit_modes(keep_product=new_state)
+        if new_state:
+            self._log("Audit product catalog mode ON — UPCs already in the "
+                      "current database are ignored (quantity unchanged); new "
+                      "UPCs are added and queued for lookup. Green = new catalog item.")
+        else:
+            self._log("Audit product catalog mode OFF — normal scanning "
                       "(existing quantities increment).")
         try:
             self.scan_entry.focus_set()
@@ -4108,23 +4194,15 @@ class ScannerApp:
         if self._guard_all_databases("run audits"):
             return
         """Toggle Audit inventory mode: popup units-on-hand per scanned item."""
-        self.inventory_audit_mode = not self.inventory_audit_mode
-        if self.inventory_audit_mode:
-            self.audit_mode = False
-        else:
-            popup = getattr(self, "_inventory_audit_popup", None)
-            if popup is not None:
-                popup.close_for_new_scan()
-        self._style_audit_button()
-        self._update_window_title()
-        self.refresh_list(prefer_code=self._selected_code())
-        if self.inventory_audit_mode:
+        new_state = not self.inventory_audit_mode
+        self._clear_audit_modes(keep_inventory=new_state)
+        if new_state:
             self._log("Audit inventory mode ON — scanning an item in the "
                       "current database opens the Override stock count "
                       "dialog; review the counted total and Confirm override "
-                      "(nothing saves on Enter alone or automatically). If the "
-                      "total conflicts with Spoilage Tracker dated stock, "
-                      "you'll be asked to open a Spoilage check for this item.")
+                      "(nothing saves on Enter alone or automatically). "
+                      "Spoilage Tracker stock reconciles automatically; the "
+                      "Spoilage check fallback appears only if the store is unavailable.")
         else:
             self._log("Audit inventory mode OFF — normal scanning.")
         try:
@@ -4401,7 +4479,7 @@ class ScannerApp:
             slug = slugify(label)
             path = cloud_sync.local_db_path(self.registry, slug)
             return SyncedInventoryDB(str(path), agent, slug, label,
-                                     audit_getter=lambda: self.audit_mode)
+                                     audit_getter=lambda: self.audit_product_mode)
         return self.registry.open(label)
 
     def _live_op_id(self, prefix: str = "desk") -> str:
@@ -4707,22 +4785,31 @@ class ScannerApp:
         if self.inventory_audit_mode:
             if existing is None:
                 self._log(f"{code}: not in {self.label} — audit inventory "
-                          f"skipped (add it with Audit catalog mode first)")
+                          f"skipped (add it with Audit product catalog mode first)")
                 return
             self._open_inventory_audit_popup(code, existing)
             return
-        if self.audit_mode and existing is not None:
-            self._mark_audit_scan(code, False)
-            self._log(f"{code}: already in {self.label} — audit catalog "
-                      f"ignored (qty unchanged: {existing['quantity_on_hand']})")
-            self.refresh_list(prefer_code=code)
+        if self.audit_lost_mode:
+            if existing is not None:
+                self._mark_audit_scan(code, False)
+                self._log(f"{code}: already in {self.label} — audit lost tags "
+                          f"marked as seen (qty unchanged: {existing['quantity_on_hand']})")
+                self.refresh_list(prefer_code=code)
+            else:
+                self._log(f"{code}: not in {self.label} — audit lost tags "
+                          f"skipped (known catalog only; use Audit product "
+                          f"catalog to add new items)")
             return
-        if self.audit_mode:
-            self._mark_audit_scan(code, False)
+        if self.audit_product_mode and existing is not None:
+            self._log(f"{code}: already in {self.label} — audit product "
+                      f"catalog ignored (qty unchanged: {existing['quantity_on_hand']})")
+            return
         item = {
-            "code": code, "db": self._current_slug(), "audit": bool(self.audit_mode),
+            "code": code, "db": self._current_slug(),
+            "audit": bool(self.audit_product_mode),
+            "audit_mode": "product" if self.audit_product_mode else "",
             "base_rev": int(existing.get("rev") or 0) if existing else 0,
-            "new_upc": existing is None and not self.audit_mode,
+            "new_upc": existing is None and not self.audit_product_mode,
             "op_id": self._live_op_id("scan"), "cfg": self._live_cfg,
             "label": self.label,
         }
@@ -4837,14 +4924,14 @@ class ScannerApp:
             product = data.get("product") or {}
             audit_info = data.get("audit") or {}
             audit_ignored = bool(audit_info.get("ignored"))
-            if item.get("audit"):
-                is_new_audit = bool(audit_info.get("added")
-                                    and not audit_info.get("forced"))
-                self._mark_audit_scan(item["code"], is_new_audit, slug)
+            is_new_audit = bool(item.get("audit") and audit_info.get("added")
+                                and not audit_info.get("forced"))
+            if is_new_audit:
+                self._mark_audit_scan(item["code"], True, slug)
             if audit_ignored:
                 if product:
                     self._mirror_import(slug, product)
-                self._log(f"{item['code']}: live audit — already in {item.get('label', slug)} (ignored, qty unchanged)")
+                self._log(f"{item['code']}: live audit product catalog — already in {item.get('label', slug)} (ignored, qty unchanged)")
                 if is_current:
                     self.refresh_list(prefer_code=item["code"])
             else:
@@ -4854,7 +4941,7 @@ class ScannerApp:
                 msg = (f"{item['code']}  {product.get('title') or '(no title)'}  "
                        f"[live qty {product.get('quantity_on_hand')}]")
                 if data.get("audit") and data["audit"].get("added"):
-                    msg = "Live audit: new UPC added — " + msg
+                    msg = "Live audit product catalog: new UPC added — " + msg
                 if data.get("audit") and data["audit"].get("forced"):
                     msg += " (forced)"
                 if data.get("lookup", {}).get("queued"):
@@ -5350,17 +5437,26 @@ class ScannerApp:
         if self.inventory_audit_mode:
             if existing is None:
                 self._log(f"{code}: not in {self.label} — audit inventory "
-                          f"skipped (add it with Audit catalog mode first)")
+                          f"skipped (add it with Audit product catalog mode first)")
                 return
             self._open_inventory_audit_popup(code, existing)
             return
-        audit_new = False
-        if self.audit_mode:
+        if self.audit_lost_mode:
             if existing is not None:
                 self._mark_audit_scan(code, False)
-                self._log(f"{code}: already in {self.label} — audit catalog "
-                          f"ignored (qty unchanged: {existing['quantity_on_hand']})")
+                self._log(f"{code}: already in {self.label} — audit lost tags "
+                          f"marked as seen (qty unchanged: {existing['quantity_on_hand']})")
                 self.refresh_list(prefer_code=code)
+                return
+            self._log(f"{code}: not in {self.label} — audit lost tags skipped "
+                      f"(known catalog only; use Audit product catalog to add "
+                      f"new items)")
+            return
+        audit_new = False
+        if self.audit_product_mode:
+            if existing is not None:
+                self._log(f"{code}: already in {self.label} — audit product "
+                          f"catalog ignored (qty unchanged: {existing['quantity_on_hand']})")
                 return
             audit_new = True
 
@@ -5384,7 +5480,7 @@ class ScannerApp:
         already = code in self._pending_jobs.get(db_slug, {})
         if already:
             if audit_new:
-                self._log(f"{code}: audit catalog — new UPC added to {self.label} "
+                self._log(f"{code}: audit product catalog — new UPC added to {self.label} "
                           f"(qty {rec['quantity_on_hand']}) — lookup already queued")
             else:
                 self._log(f"{code}: scan recorded ({self.label}, qty "
@@ -5392,7 +5488,7 @@ class ScannerApp:
         else:
             self._enqueue_lookup_job(db_slug, code)
             if audit_new:
-                self._log(f"{code}: audit catalog — new UPC added to {self.label} "
+                self._log(f"{code}: audit product catalog — new UPC added to {self.label} "
                           f"(qty {rec['quantity_on_hand']}) — queued for lookup")
             else:
                 self._log(f"{code}: scan recorded as unknown in {self.label} "

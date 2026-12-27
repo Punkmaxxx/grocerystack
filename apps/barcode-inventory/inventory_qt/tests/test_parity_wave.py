@@ -494,7 +494,8 @@ class TestAllDatabasesView(WaveCase):
             (lambda: w.build_details_dialog(UPC_A), "edit products"),
             (lambda: w.set_category_for_code(UPC_A, "Dairy"), "edit categories"),
             (lambda: w.set_discontinued([UPC_A], 1), "edit products"),
-            (lambda: w.toggle_audit_mode(), "run audits"),
+            (lambda: w.toggle_audit_lost_mode(), "run audits"),
+            (lambda: w.toggle_audit_product_mode(), "run audits"),
             (lambda: w.toggle_inventory_audit_mode(), "run audits"),
             (lambda: w.show_audit_anomalies(), "run audits"),
             (lambda: w._show_undo_history(), "use Undo changes"),
@@ -536,7 +537,8 @@ class TestAllDatabasesView(WaveCase):
                     self.assertEqual(row["category"], "Beverages")
             finally:
                 db.close()
-        self.assertFalse(w.audit_mode)
+        self.assertFalse(w.audit_lost_mode)
+        self.assertFalse(w.audit_product_mode)
         self.assertFalse(w.inventory_audit_mode)
         self.assertFalse(w.live_mode)
 
@@ -546,7 +548,8 @@ class TestAllDatabasesView(WaveCase):
         w._show_all_databases()
         disabled_btns = [
             w.new_db_btn, w.edit_db_btn, w.sync_btn, w.live_btn,
-            w.audit_btn, w.inventory_audit_btn, w.anomalies_btn, w.undo_btn,
+            w.audit_lost_btn, w.audit_product_btn,
+            w.inventory_audit_btn, w.anomalies_btn, w.undo_btn,
             w.dq_btn, w.copos_populate_btn, w.add_cat_btn, w.manage_cat_btn,
             w.manual_add_btn, w.details_btn, *w.action_buttons,
         ]
@@ -573,7 +576,8 @@ class TestAllDatabasesView(WaveCase):
         self.assertTrue(w.edit_db_btn.isEnabled())
         self.assertTrue(w.sync_btn.isEnabled())
         self.assertTrue(w.live_btn.isEnabled())
-        self.assertTrue(w.audit_btn.isEnabled())
+        self.assertTrue(w.audit_lost_btn.isEnabled())
+        self.assertTrue(w.audit_product_btn.isEnabled())
         self.assertTrue(w.inventory_audit_btn.isEnabled())
         self.assertTrue(w.anomalies_btn.isEnabled())
         self.assertTrue(w.undo_btn.isEnabled())
@@ -995,9 +999,9 @@ class TestLookupQueue(WaveCase):
             return {"lookup_status": "found", "title": "Audit Found"}, ["a"]
 
         w = self.make_window(lookup_provider=provider, lookup_retry_delay=0)
-        w.toggle_audit_mode()
+        w.toggle_audit_product_mode()
         w.process_scan(UPC_A)
-        self.assertIn("audit catalog — new UPC added to Default (qty 1) — "
+        self.assertIn("audit product catalog — new UPC added to Default (qty 1) — "
                       "queued for lookup", w.log_text())
         w._process_lookup_queue_until_idle()
         self.assertEqual(w.db.get(UPC_A)["title"], "Audit Found")
@@ -1253,11 +1257,11 @@ class TestNotFoundVisibility(WaveCase):
         self.assertFalse(w._passes_quick_filters({
             "upc": UPC_B, "lookup_status": "not_found",
             "manually_populated": 0}))
-        # Audit catalog still displays unknowns so new scans keep green marks
-        w.audit_mode = True
+        # Audit catalog modes still display unknowns so new scans keep marks
+        w.audit_product_mode = True
         w.refresh_list()
         self.assertEqual({r["upc"] for r in w.model.rows}, {UPC_A, UPC_B})
-        w.audit_mode = False
+        w.audit_product_mode = False
         # Manual populate removes the unknown state; clearing hides it again
         w.db.update_fields(UPC_B, {"manually_populated": 1}, history=False)
         w.refresh_list()
