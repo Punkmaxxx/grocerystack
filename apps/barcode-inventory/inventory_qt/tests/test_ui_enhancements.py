@@ -404,8 +404,27 @@ class InventoryEnhancementTests(unittest.TestCase):
             self.assertEqual(w2._sort_col, "title")
             self.assertEqual(w2._window_state.value("search"), "Persisted")
             self.assertEqual([r["upc"] for r in w2.model.rows], [UPC_OK])
+            # A persisted quick filter that matches nothing must not open the
+            # app to an empty table; it is cleared on startup.
+            w2.filter_chips["discontinued"].setChecked(True)
+            self.assertEqual(w2.model.rows, [])
+            self.assertEqual(w2._window_state.value("quick_filters"),
+                             "discontinued")
             w2.prepare_close()
             w2.close()
+            QApplication.processEvents()
+            w3 = InventoryMainWindow(
+                databases_dir=self.dbdir, offline=True,
+                workflow_state_path=self.tmp / "workflow-session.json",
+                cloud_config_path=self.tmp / "cloud-sync.json")
+            w3.show()
+            QTest.qWait(15)
+            self.assertFalse(w3.filter_chips["discontinued"].isChecked())
+            self.assertEqual(w3._window_state.value("quick_filters"), "")
+            self.assertEqual([r["upc"] for r in w3.model.rows], [UPC_OK])
+            self.assertEqual(w3.match_label.text(), "1 match(es)")
+            w3.prepare_close()
+            w3.close()
             QApplication.processEvents()
 
 

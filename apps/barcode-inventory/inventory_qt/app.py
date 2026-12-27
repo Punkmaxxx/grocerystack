@@ -393,6 +393,11 @@ class InventoryMainWindow(QMainWindow):
         self._refresh_db_choices()
         self._apply_workflow_permissions()
         self.refresh_list()
+        if not self.model.rows and self._active_quick_filters():
+            # A persisted quick filter (e.g. "Not found") can match nothing in
+            # the selected aisle. Never open to a blank table: clear the saved
+            # filters and show the database contents instead.
+            self._clear_quick_filters()
         self._update_window_title()
         self._remember_recent_database(self.label)
         self._install_shortcuts()
