@@ -2365,5 +2365,49 @@ class InventoryOverrideStockSyncTests(unittest.TestCase):
                 store.close()
 
 
+    def test_daily_spoilage_marker_excluded_from_stock_override_and_preserved(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = sd.SpoilageStore(str(Path(td) / "spoilage.db"))
+            try:
+                upc = "000000000024"
+                now = "2026-12-27T00:00:00+00:00"
+                with store.conn:
+                    store.conn.execute(
+                        """INSERT INTO expirations(upc, expiration_date, quantity,
+                               source_db, recorded_at, updated_at, location, entry_mode,
+                               thrown_away, note, client_key)
+                           VALUES(?, '2026-12-28', 2, 'Grocery', ?, ?, 'shelf',
+                                  'delivery', 0, '', 'stock-lot-1')""",
+                        (upc, now, now))
+                    store.conn.execute(
+                        """INSERT INTO expirations(upc, expiration_date, quantity,
+                               source_db, recorded_at, updated_at, location, entry_mode,
+                               thrown_away, note, client_key)
+                           VALUES(?, '2026-12-26', 4, 'Grocery', ?, ?, 'shelf',
+                                  'spoilage', 4, 'CoPOS daily movement spoilage', 'copos-dm-x')""",
+                        (upc, now, now))
+                rows = [r for r in store.list_entries() if r["upc"] == upc]
+                self.assertEqual(len(rows), 2)
+                res = store.apply_inventory_override(upc, 5, 0)
+                self.assertTrue(res["changed"])
+                rows = [r for r in store.list_entries() if r["upc"] == upc]
+                marker = [r for r in rows if r.get("entry_mode") == "spoilage"]
+                stock = [r for r in rows if r.get("entry_mode") != "spoilage"]
+                self.assertEqual(len(marker), 1)
+                self.assertEqual((marker[0]["quantity"], marker[0]["thrown_away"]), (4, 4))
+                self.assertEqual(len(stock), 1)
+                self.assertEqual(stock[0]["quantity"], 5)
+                # Inventory-check location replacement also keeps the marker.
+                store.replace_count_lots(upc, "shelf",
+                                         [{"expiration_date": "2027-01-02", "quantity": 3}])
+                rows = [r for r in store.list_entries() if r["upc"] == upc]
+                self.assertEqual(len([r for r in rows if r.get("entry_mode") == "spoilage"]), 1)
+                self.assertEqual(
+                    sum(r["quantity"] - r["thrown_away"] for r in rows
+                        if r.get("entry_mode") != "spoilage"), 3)
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

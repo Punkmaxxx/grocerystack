@@ -32,6 +32,15 @@ Spoiled stock can be **marked thrown away**: selecting an entry and pressing
 confirm the row stays visible with **strikethrough**, stock/report quantities
 subtract the thrown units, and fully thrown entries drop out of reports.
 
+**Daily thrown-away markers (CoPOS Bridge daily movement):** the CoPOS Bridge
+imports the POS Option 3.21 daily sales/movement report and records each
+item's `Qty Spoiled` as a zero-remaining thrown-away entry (`entry_mode='spoilage'`,
+dated to the report's Thru Date, note `CoPOS daily movement spoilage · …`). These
+informational entries stay visible in the spoilage list (including unmatched
+deli/service items) and are excluded from stock totals/allocation, so inventory
+checks, audit stock, undo and inventory overrides never allocate stock to them;
+tracked expiry-date lots still reconcile to the new inventory stock totals.
+
 **Merged shelf/backstock listing + Details + shared notes.** Shelf and backstock
 lots for the same product and expiration date are shown as **one listing row**
 (Stock column shows remaining units, Shelf / Back column shows `S n · B n`);

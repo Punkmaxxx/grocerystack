@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import backups as bk
 import copos_amend as amend
 import copos_formats as fmt
+import daily_movement as dm
 import normalize as nz
 import translator as tr
 from store import BridgeStore
@@ -1634,6 +1635,305 @@ class GuiTests(unittest.TestCase):
 
 
 
+class DailyMovementTests(unittest.TestCase):
+    """CoPOS Option 3.21 daily movement -> inventory sales + spoilage throw-away."""
+
+    FIXTURE = os.path.join(HERE, "fixtures", "pack-daily-movement", "DAILY-MOVEMENT-REPORT.TXT")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-daily-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir, exist_ok=True)
+        self.inv = os.path.join(self.bdir, "grocery.db")
+        c = sqlite3.connect(self.inv)
+        c.executescript("""
+            CREATE TABLE products(
+              upc TEXT PRIMARY KEY, title TEXT, brand TEXT, vendor TEXT, category TEXT,
+              size TEXT, srp REAL, cost REAL, shelf_stock INTEGER, back_stock INTEGER,
+              quantity_on_hand INTEGER, updated_at TEXT, updated_by TEXT, lookup_status TEXT
+            );
+        """)
+        c.executemany(
+            "INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                ("012000161001", "Cheerios Original", "General Mills", "UNFI", "Cereal", "12 OZ",
+                 5.99, 3.25, 8, 2, 10, "", "", "found"),
+                ("400123456003", "Kettle Chips Sea Salt", "Kettle", "UNFI", "Snacks", "8 OZ",
+                 4.49, 3.01, 2, 2, 4, "", "", "found"),
+                ("036000291452", "Snack Bar", "Snack Co", "UNFI", "Snacks", "1 CT",
+                 1.99, 0.90, 4, 0, 4, "", "", "found"),
+            ])
+        c.commit(); c.close()
+        self.sp = os.path.join(self.tmp, "spoilage.db")
+        c = sqlite3.connect(self.sp)
+        c.executescript("""
+            CREATE TABLE expirations(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT NOT NULL,
+              expiration_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
+              source_db TEXT NOT NULL DEFAULT '', recorded_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL, client_key TEXT UNIQUE,
+              location TEXT NOT NULL DEFAULT 'backstock',
+              entry_mode TEXT NOT NULL DEFAULT 'delivery',
+              thrown_away INTEGER NOT NULL DEFAULT 0,
+              note TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE sync_deleted(client_key TEXT PRIMARY KEY, cloud_id INTEGER,
+                                      deleted_at TEXT NOT NULL);
+        """)
+        c.executemany(
+            """INSERT INTO expirations(upc, expiration_date, quantity, source_db,
+                   recorded_at, updated_at, client_key, location, entry_mode,
+                   thrown_away, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                ("012000161001", "2026-12-28", 6, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-c1", "shelf", "inventory", 0, ""),
+                ("012000161001", "2027-01-05", 4, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-c2", "shelf", "inventory", 0, ""),
+                ("400123456003", "2027-01-01", 2, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-k1", "shelf", "inventory", 0, ""),
+                ("400123456003", "2027-01-02", 2, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-k2", "backstock", "inventory", 0, ""),
+            ])
+        c.commit(); c.close()
+        self.store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+
+    def tearDown(self):
+        try:
+            self.store.close()
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_parse_fixture_metadata_and_quantities(self):
+        self.assertEqual(fmt.detect_kind(self.FIXTURE), "daily_movement")
+        parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))
+        meta = parsed["metadata"]
+        self.assertEqual(meta["from_date"], "2026-12-26")
+        self.assertEqual(meta["to_date"], "2026-12-26")
+        self.assertTrue(meta["include_spoilage_figures"])
+        self.assertEqual(meta["summary"]["qty_sold"], 10.5)
+        self.assertEqual(len(parsed["rows"]), 5)
+        cheer = next(r for r in parsed["rows"] if r["code"] == "012000161001")
+        self.assertEqual(cheer["qty_sold"], 3.0)
+        self.assertEqual(cheer["qty_spoiled"], 1.0)
+        self.assertEqual(cheer["last_sold_on"], "2026-12-26")
+        self.assertAlmostEqual(parsed["totals"]["qty_sold"], 10.5)
+
+    def test_import_preview_apply_markers_parity_and_idempotency(self):
+        res = tr.import_daily_movement_file(self.FIXTURE, self.store)
+        self.assertEqual(res["parsed"], 5)
+        self.assertEqual(res["period_end"], "2026-12-26")
+        payload = self.store.daily_movement_report("2026-12-26")
+        self.assertEqual(len(payload["rows"]), 5)
+        self.assertEqual(len(self.store.daily_movement_reports()), 1)
+
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(
+            self.store, cat, db_slugs=None, spoilage_path=self.sp)
+        t = pv["totals"]
+        self.assertEqual((t["rows"], t["matched"], t["not_found"]), (5, 3, 2))
+        self.assertEqual(t["updates"], 3)
+        self.assertEqual(t["stock_sales_units"], 6)   # 3 + 1 + 2
+        self.assertEqual(t["stock_spoiled_units"], 3)  # 1 + 2
+        self.assertEqual(len(pv["markers"]), 3)
+
+        applied = dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp,
+                                          source_files=[self.FIXTURE])
+        self.assertEqual(applied["updated"], 3)
+        self.assertEqual(applied["spoilage_markers"], 3)
+        self.assertTrue(applied["backup_dir"] and os.path.isdir(applied["backup_dir"]))
+
+        c = sqlite3.connect(self.inv)
+        inv = {r[0]: (r[1], r[2], r[3]) for r in c.execute(
+            "SELECT upc, quantity_on_hand, shelf_stock, back_stock FROM products")}
+        c.close()
+        self.assertEqual(inv["012000161001"], (6, 4, 2))
+        self.assertEqual(inv["400123456003"], (1, 0, 1))
+        self.assertEqual(inv["036000291452"], (2, 2, 0))
+
+        c = sqlite3.connect(self.sp); c.row_factory = sqlite3.Row
+        lots = {}
+        for r in c.execute(
+                "SELECT upc, location, quantity, thrown_away, entry_mode, client_key FROM expirations"):
+            lots.setdefault(r["upc"], []).append(dict(r))
+        marker = next(r for r in lots["012000161001"] if r["entry_mode"] == "spoilage")
+        self.assertEqual((marker["quantity"], marker["thrown_away"]), (1, 1))
+        self.assertIn("copos-dm-2026-12-26-2026-12-26-012000161001",
+                      [r["client_key"] for r in lots["012000161001"]])
+        # Tracked stock parity: remaining lots match the inventory split.
+        for upc, loc, expected in (("012000161001", "shelf", 4),
+                                   ("012000161001", "backstock", 2),
+                                   ("400123456003", "shelf", 0),
+                                   ("400123456003", "backstock", 1)):
+            rem = sum(max(0, r["quantity"] - r["thrown_away"]) for r in lots[upc]
+                      if r["location"] == loc and r["entry_mode"] != "spoilage")
+            self.assertEqual(rem, expected, f"{upc} {loc}")
+        self.assertIn("999000000004", lots)
+        self.assertEqual(lots["999000000004"][0]["entry_mode"], "spoilage")
+        self.assertEqual(dict(c.execute("SELECT key, value FROM meta").fetchall()).get("dirty"), "1")
+        c.close()
+
+        # Re-import same report: no second subtraction, no new backup.
+        pv2 = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
+        self.assertEqual(pv2["totals"]["updates"], 0)
+        applied2 = dm.apply_daily_movement(pv2, self.store, self.bdir, spoilage_path=self.sp)
+        self.assertEqual(applied2["updated"], 0)
+        self.assertEqual(applied2["backup_dir"], "")
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand FROM products WHERE upc='012000161001'").fetchone()[0], 6)
+        c.close()
+
+        # Same-day cumulative report correction only applies the delta (5 - 3 = 2).
+        parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))
+        for row in parsed["rows"]:
+            if row["code"] == "012000161001":
+                row["qty_sold"] = 5.0
+        self.store.upsert_daily_movement(parsed["rows"], parsed["metadata"],
+                                        parsed["totals"], source_file="daily.txt")
+        pv3 = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
+        self.assertEqual(pv3["totals"]["stock_sales_units"], 2)
+        dm.apply_daily_movement(pv3, self.store, self.bdir, spoilage_path=self.sp)
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products "
+            "WHERE upc='012000161001'").fetchone(), (4, 2, 2))
+        c.close()
+
+    def test_cli_import_daily_movement_preview_apply(self):
+        proc = subprocess.run(
+            [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
+             "import-daily-movement", self.FIXTURE, "--barcode-dir", self.bdir,
+             "--spoilage-db", self.sp],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("Daily movement 2026-12-26", proc.stdout)
+        self.assertIn("matched 3", proc.stdout)
+        proc = subprocess.run(
+            [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
+             "import-daily-movement", self.FIXTURE, "--barcode-dir", self.bdir,
+             "--spoilage-db", self.sp, "--apply"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("Applied daily movement: 3 inventory row(s)", proc.stdout)
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand FROM products WHERE upc='012000161001'").fetchone()[0], 6)
+        c.close()
+        proc = subprocess.run(
+            [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
+             "daily-movement", "--date", "2026-12-26", "--json"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        data = json.loads(proc.stdout[proc.stdout.index("{"):])
+        self.assertEqual(len(data["reports"]), 1)
+        self.assertEqual(len(data["reports"][0]["rows"]), 5)
+
+    def test_spoilage_inventory_check_preserves_daily_markers(self):
+        sibling = os.path.join(os.path.dirname(HERE), "spoilage-tracker")
+        added = sibling not in sys.path
+        if added:
+            sys.path.insert(0, sibling)
+        try:
+            from spoilage_db import SpoilageStore
+        except Exception:
+            if added:
+                sys.path.remove(sibling)
+            self.skipTest("sibling spoilage_db not available")
+        tr.import_daily_movement_file(self.FIXTURE, self.store)
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
+        dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp)
+        store = SpoilageStore(self.sp)
+        try:
+            store.replace_count_lots(
+                "012000161001", "shelf",
+                [{"expiration_date": "2027-02-01", "quantity": 3}])
+            rows = [r for r in store.list_entries() if r["upc"] == "012000161001"]
+            markers = [r for r in rows if r.get("entry_mode") == "spoilage"]
+            self.assertEqual(len(markers), 1)
+            stock = [r for r in rows if r.get("entry_mode") != "spoilage"]
+            shelf_units = sum(max(0, r["quantity"] - r["thrown_away"]) for r in stock
+                              if r.get("location") == "shelf")
+            self.assertEqual(shelf_units, 3)
+        finally:
+            store.close()
+            if added and sibling in sys.path:
+                sys.path.remove(sibling)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+class TestDailyMovementGui(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-dm-gui-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir)
+        self.inv = os.path.join(self.bdir, "grocery.db")
+        c = sqlite3.connect(self.inv)
+        c.executescript("""
+            CREATE TABLE products(upc TEXT PRIMARY KEY, title TEXT, brand TEXT, vendor TEXT,
+              category TEXT, size TEXT, srp REAL, cost REAL, shelf_stock INTEGER,
+              back_stock INTEGER, quantity_on_hand INTEGER, updated_at TEXT,
+              updated_by TEXT, lookup_status TEXT);
+        """)
+        c.execute("INSERT INTO products VALUES('012000161001','Cheerios Original','General Mills',"
+                  "'UNFI','Cereal','12 OZ',5.99,3.25,8,2,10,'','','found')")
+        c.commit(); c.close()
+        self.sp = os.path.join(self.tmp, "spoilage.db")
+        c = sqlite3.connect(self.sp)
+        c.executescript("""
+            CREATE TABLE expirations(id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT NOT NULL,
+              expiration_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
+              source_db TEXT DEFAULT '', recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              client_key TEXT UNIQUE, location TEXT NOT NULL DEFAULT 'backstock',
+              entry_mode TEXT NOT NULL DEFAULT 'delivery', thrown_away INTEGER NOT NULL DEFAULT 0,
+              note TEXT NOT NULL DEFAULT '');
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE sync_deleted(client_key TEXT PRIMARY KEY, cloud_id INTEGER,
+                                      deleted_at TEXT NOT NULL);
+        """)
+        c.commit(); c.close()
+        self.old_env = os.environ.get("SPOILAGE_STORE")
+        os.environ["SPOILAGE_STORE"] = self.sp
+
+    def tearDown(self):
+        if self.old_env is None:
+            os.environ.pop("SPOILAGE_STORE", None)
+        else:
+            os.environ["SPOILAGE_STORE"] = self.old_env
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_tk_daily_movement_preview_and_apply(self):
+        import bridge_app
+        from bridge_app import BridgeApp
+        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "bridge.db"))
+        shown = []
+        old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
+                                      bridge_app.messagebox.showinfo,
+                                      bridge_app.messagebox.showerror)
+        bridge_app.messagebox.askyesno = lambda *a, **k: True
+        bridge_app.messagebox.showinfo = lambda *a, **k: shown.append(("info", a))
+        bridge_app.messagebox.showerror = lambda *a, **k: shown.append(("error", a))
+        try:
+            app.update()
+            app.import_files = [DailyMovementTests.FIXTURE]
+            pv = app.preview_daily_movement()
+            self.assertEqual(pv["totals"]["matched"], 1)
+            self.assertEqual(pv["totals"]["not_found"], 4)
+            self.assertEqual(str(app.daily_apply_btn.cget("state")), "normal")
+            res = app.apply_daily_movement_import(confirm=True)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(self.inv)
+            self.assertEqual(c.execute(
+                "SELECT quantity_on_hand, shelf_stock, back_stock FROM products").fetchone(),
+                (6, 4, 2))
+            c.close()
+        finally:
+            bridge_app.messagebox.askyesno, bridge_app.messagebox.showinfo, bridge_app.messagebox.showerror = (
+                old_yes, old_info, old_err)
+            app.destroy()
+
+
 class TestCoposLookupReadOnly(unittest.TestCase):
     def test_lookup_copos_items_matches_code_and_alt_and_never_writes(self):
         tmp = tempfile.mkdtemp()
@@ -2374,7 +2674,7 @@ class TestFixturePacks(unittest.TestCase):
     def test_manifest_hashes_and_kinds(self):
         import hashlib
         base = os.path.join(HERE, "fixtures")
-        for pack in ("pack-basic", "pack-edge"):
+        for pack in ("pack-basic", "pack-edge", "pack-daily-movement"):
             manifest = json.loads(_read(os.path.join(base, pack, "manifest.json")))
             self.assertTrue(manifest.get("synthetic"))
             for entry in manifest["files"]:

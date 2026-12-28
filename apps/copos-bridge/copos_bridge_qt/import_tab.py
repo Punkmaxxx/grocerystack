@@ -37,6 +37,7 @@ class ImportTab(QWidget):
         self.plan = None
         self._plan_sig = None
         self.counts_comparison = None
+        self.daily_preview = None
         self.setAcceptDrops(True)
         self._build_ui()
 
@@ -160,6 +161,17 @@ class ImportTab(QWidget):
             "Counts: add INYYYYMM.TXT then Compare counts.", "muted", wrap=True)
         counts_row.addWidget(self.counts_status, 1)
         ol.addLayout(counts_row)
+
+        daily_row = QHBoxLayout()
+        daily_row.addWidget(button("Preview daily movement", self.preview_daily_movement))
+        self.daily_apply_btn = button("Apply daily movement", self._apply_daily_clicked, "primary")
+        self.daily_apply_btn.setEnabled(False)
+        daily_row.addWidget(self.daily_apply_btn)
+        self.daily_status = label(
+            "Daily movement: add a CoPOS Option 3.21 report then Preview daily movement.",
+            "muted", wrap=True)
+        daily_row.addWidget(self.daily_status, 1)
+        ol.addLayout(daily_row)
         root.addWidget(options)
 
         # preview panel
@@ -253,8 +265,13 @@ class ImportTab(QWidget):
         self.import_model.set_rows([])
         self.import_status.setText("Scope changed — preview import again")
         self.counts_comparison = None
+        self.daily_preview = None
         if hasattr(self, "counts_status"):
             self.counts_status.setText("Counts: scope changed — Compare counts again.")
+        if hasattr(self, "daily_status"):
+            self.daily_status.setText("Daily movement: scope changed — Preview daily movement again.")
+        if hasattr(self, "daily_apply_btn"):
+            self.daily_apply_btn.setEnabled(False)
 
     # -- file list -------------------------------------------------------
     # -- drag & drop CoPOS files -----------------------------------------
@@ -651,6 +668,140 @@ class ImportTab(QWidget):
 
     def _apply_counts_clicked(self):
         self.apply_counts_import()
+
+    # -- daily sales / spoilage movement (CoPOS Option 3.21) --------------
+    def _spoilage_db_path(self) -> str:
+        return ql.dm.default_spoilage_store_path()
+
+    def _stage_daily_movement_files(self, store):
+        """Import any selected Option 3.21 reports into the staging store."""
+        files = []
+        for path in self.import_files:
+            try:
+                kind = ql.fmt.detect_kind(path)
+            except OSError:
+                continue
+            if kind != "daily_movement":
+                continue
+            res = ql.tr.import_daily_movement_file(path, store)
+            files.append(path)
+            self.app.log(
+                f"{os.path.basename(path)}: daily movement {res['period_start']} → "
+                f"{res['period_end']} ({res['parsed']} row(s), "
+                f"Qty Sold {res['qty_sold']:g}, Qty Spoiled {res['qty_spoiled']:g})")
+        return files
+
+    def preview_daily_movement(self):
+        """Preview Qty Sold / Qty Spoiled effects on local inventory + spoilage."""
+        app = self.app
+        app.barcode_dir = self.current_barcode_dir()
+        self.set_barcode_dir(app.barcode_dir)
+        app.export_tab.set_barcode_dir(app.barcode_dir)
+        store = ql.BridgeStore(app.store_path)
+        try:
+            self._stage_daily_movement_files(store)
+            try:
+                catalog, scope = self._counts_catalog_scope()
+            except Exception as exc:  # noqa: BLE001 - shown in GUI
+                app.log(f"ERROR loading local databases: {exc}")
+                self.daily_status.setText(str(exc))
+                self.daily_apply_btn.setEnabled(False)
+                return {"error": str(exc)}
+            scoped = ql.tr.filter_catalog(catalog, scope) if scope is not None else catalog
+            try:
+                preview = ql.dm.build_daily_movement_preview(
+                    store, scoped, db_slugs=scope,
+                    spoilage_path=self._spoilage_db_path())
+            except Exception as exc:  # noqa: BLE001 - shown in GUI
+                app.log(f"ERROR previewing daily movement: {exc}")
+                self.daily_status.setText(str(exc))
+                self.daily_apply_btn.setEnabled(False)
+                return {"error": str(exc)}
+            self.daily_preview = preview
+            t = preview["totals"]
+            message = (
+                f"Daily movement {preview['period_start']} → {preview['period_end']}: "
+                f"matched {t['matched']}, not found {t['not_found']}, "
+                f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
+                f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}, "
+                f"{len(preview['markers'])} spoilage marker(s) · "
+                f"spoilage DB {'found' if preview['spoilage_available'] else 'MISSING'}")
+            app.log(message)
+            for entry in preview["entries"][:50]:
+                if entry["status"] == "not_found" or not entry.get("local"):
+                    continue
+                loc = entry.get("local") or {}
+                app.log(
+                    f"  {entry['code']}: {loc.get('db', '')} qty "
+                    f"{entry['current_qty']} → {entry['target_qty']} "
+                    f"(sold {entry['delta_sold_units']:+d}, "
+                    f"spoiled {entry['delta_spoiled_units']:+d})"
+                    f"{' [unchanged]' if entry['status'] == 'unchanged' else ''}")
+            self.daily_status.setText(message)
+            self.daily_apply_btn.setEnabled(bool(t["updates"] or preview["markers"]))
+            return preview
+        finally:
+            store.close()
+
+    def apply_daily_movement_import(self, confirm: bool = True):
+        """Apply the previewed daily movement report (backed up)."""
+        app = self.app
+        preview = self.daily_preview or self.preview_daily_movement()
+        if not preview or preview.get("error"):
+            return preview or {"error": "no daily movement preview"}
+        t = preview["totals"]
+        if confirm and app.ask_yes_no(
+            "Confirm daily movement",
+            f"Apply daily movement {preview['period_start']} → {preview['period_end']}?\n\n"
+            f"Subtract {t['stock_sales_units']} sold units and {t['stock_spoiled_units']} "
+            f"spoiled units from {t['updates']} inventory row(s).\n"
+            f"Mark {len(preview['markers'])} item(s) with Qty Spoiled as thrown away in "
+            "Spoilage Tracker (and reconcile tracked lots).\n\n"
+            "A backup of the touched databases is saved first; re-importing the same "
+            "period only applies any changed quantities.",
+        ) is False:
+            app.log("Daily movement apply cancelled.")
+            return {"error": "cancelled"}
+        store = ql.BridgeStore(app.store_path)
+        try:
+            res = ql.dm.apply_daily_movement(
+                preview, store, app.barcode_dir,
+                spoilage_path=self._spoilage_db_path(),
+                source_files=list(self.import_files) or [preview.get("source_file") or ""],
+                actor="CoPOS Bridge")
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            app.log(f"ERROR applying daily movement: {exc}")
+            self.daily_status.setText(str(exc))
+            return {"error": str(exc)}
+        finally:
+            store.close()
+        message = (
+            f"Applied daily movement: {res['updated']} inventory row(s) updated, "
+            f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+            f"{res['spoilage_markers']} marker change(s)")
+        app.log(message)
+        if hasattr(self, "daily_status"):
+            self.daily_status.setText(message)
+        self.daily_preview = None
+        self.daily_apply_btn.setEnabled(False)
+        app.reload_export_preview()
+        return res
+
+    def _apply_daily_clicked(self):
+        try:
+            res = self.apply_daily_movement_import(confirm=True)
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.app.log(f"ERROR applying daily movement: {exc}")
+            self.app.show_error("Daily movement import failed", str(exc))
+            return None
+        if res and "error" not in res:
+            self.app.show_info(
+                "Daily movement applied",
+                f"Inventory rows updated: {res['updated']}\n"
+                f"Spoilage lots reconciled: {res['spoilage_reconciled']}\n"
+                f"Spoilage markers changed: {res['spoilage_markers']}\n"
+                f"Backup: {res['backup_dir']}")
+        return res
 
     # -- source browse helpers -------------------------------------------
     def _browse_barcode_dir(self):

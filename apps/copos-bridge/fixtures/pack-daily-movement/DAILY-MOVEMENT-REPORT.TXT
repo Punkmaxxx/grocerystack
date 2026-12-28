@@ -1,0 +1,24 @@
+Source Daily Sales (Movement) By Item (Option 3.21)
+Created On Sat Dec 26, 2026 at 6:07 PM
+Sorted By Description
+From Date Dec 26, 2026 Sat
+Thru Date Dec 26, 2026 Sat
+For Vendor ALL Vendors 
+For Brand ALL Brands 
+For Category ALL Categories 
+For Dept(s) Grocery,Bulk,Sushi,Refrigerated,Frozen,Produce
+Use: Pre-Discount (Adj Grs-Tax)
+Include Spoilage Figures
+Incl S/O Sales
+#Sold     10.5
+$Sold     50.00
+$Cost     30.00
+$Profit     20.00
+Avg Margin       40.00
+Item Code	Item Description	Brand	Pack Size	Vendor Code	Vendor SKU	Category Code	Department	Item Location	Current Unit SRP	Current Unit Cost	Applied Margin	Avg SRP	Avg Cost	Qty Sold	Qty Sold (While On Sale)	Total SRP	Total COGS	Gross Profit	Gross Profit (Regular)	Gross Profit (On Sale)	Achieved Margin	Member Avg SRP	Member Qty Sold	Member Total SRP	Member Total COGS	Member Gross Profit	Member Achieved Margin	Non-Member Avg SRP	Non-Member Qty Sold	Non-Member Total SRP	Non-Member Total COGS	Non-Member Gross Profit	Non-Member Achieved Margin	Last Sold On	Gen Sale Price	Gen Sale Starts	Gen Sale Ends	M/O Sale Price	M/O Sale Starts	M/O Sale Ends	Qty Low	Qty Spoiled	Qty/Case
+'012000161001	Cheerios Original	General Mills	12 OZ	UNFI	10001	100	1		5.99	3.25	45.74	5.99	3.25	3	1	17.97	9.75	8.22			45.74	5.99	1	5.99	3.25	2.74	45.74	5.99	2	11.98	6.50	5.48	45.74	12/26/2026								1	12
+'400123456003	Kettle Chips Sea Salt	Kettle	8 OZ	UNFI	10002	200	1		4.49	3.01	32.96	4.49	3.01	1		4.49	3.01	1.48			32.96													12/26/2026								2	12
+'036000291452	Snack Bar	Snack Co	1 CT	UNFI	10003	300	1		1.99	0.90	54.77	1.99	0.90	2		3.98	1.80	2.18			54.77													12/26/2026									24
+'999000000004	Unmatched Deli Soup	House	16 OZ	DIRECT		900	9		6.00	2.00	66.67	6.00	2.00	4.5	0.5	27.00	9.00	18.00			66.67													12/26/2026								1	1
+'4011	Bananas CV	Produce	LB	4PRODUCE		6	6		0.69	0.55	20.29	0.69	0.55	0.5		0.35	0.28	0.07			20.00													12/26/2026									40
+Report Totals														 10.5		 50.00	 30.00	 20.00																									

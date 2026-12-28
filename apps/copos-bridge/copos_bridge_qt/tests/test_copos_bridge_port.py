@@ -1208,6 +1208,75 @@ class ImportTabTests(BridgeFixture):
         err = itab.apply_counts_import()
         self.assertIn("error", err)
 
+    def test_daily_movement_preview_and_apply_parity(self):
+        app = self.new_app()
+        itab = app.import_tab
+        fixture = os.path.join(str(REPO_ROOT), "fixtures", "pack-daily-movement", "DAILY-MOVEMENT-REPORT.TXT")
+        sp = os.path.join(self.tmp, "spoilage.db")
+        conn = sqlite3.connect(sp)
+        conn.executescript("""
+            CREATE TABLE expirations(id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT NOT NULL,
+              expiration_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
+              source_db TEXT DEFAULT '', recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              client_key TEXT UNIQUE, location TEXT NOT NULL DEFAULT 'backstock',
+              entry_mode TEXT NOT NULL DEFAULT 'delivery', thrown_away INTEGER NOT NULL DEFAULT 0,
+              note TEXT NOT NULL DEFAULT '');
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE sync_deleted(client_key TEXT PRIMARY KEY, cloud_id INTEGER,
+                                      deleted_at TEXT NOT NULL);
+        """)
+        conn.executemany(
+            """INSERT INTO expirations(upc, expiration_date, quantity, source_db, recorded_at,
+                   updated_at, client_key, location, entry_mode, thrown_away, note)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            [(A_CODE, "2026-12-28", 24, "Chips", "2026-12-26T00:00:00Z",
+              "2026-12-26T00:00:00Z", "qt-lot-a", "shelf", "inventory", 0, ""),
+             (B_CODE, "2027-01-01", 12, "Chips", "2026-12-26T00:00:00Z",
+              "2026-12-26T00:00:00Z", "qt-lot-b", "shelf", "inventory", 0, "")])
+        conn.commit(); conn.close()
+        old_sp = os.environ.get("SPOILAGE_STORE")
+        os.environ["SPOILAGE_STORE"] = sp
+        try:
+            itab.add_import_files([fixture])
+            self.assertIn("daily_movement", itab.file_list.item(0).text())
+            pv = itab.preview_daily_movement()
+            self.assertNotIn("error", pv)
+            self.assertEqual(pv["totals"]["matched"], 2)
+            self.assertEqual(pv["totals"]["not_found"], 3)
+            self.assertEqual(pv["totals"]["stock_sales_units"], 4)
+            self.assertEqual(pv["totals"]["stock_spoiled_units"], 3)
+            self.assertTrue(itab.daily_apply_btn.isEnabled())
+            self.assertIn("Daily movement 2026-12-26", itab.daily_status.text())
+            res = itab.apply_daily_movement_import(confirm=True)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["updated"], 2)
+            self.assertTrue(os.path.isdir(res["backup_dir"]))
+            conn = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            conn.row_factory = sqlite3.Row
+            a_row = dict(conn.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone())
+            b_row = dict(conn.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone())
+            conn.close()
+            self.assertEqual((a_row["quantity_on_hand"], a_row["shelf_stock"], a_row["back_stock"]),
+                             (20, 20, 0))
+            self.assertEqual((b_row["quantity_on_hand"], b_row["shelf_stock"], b_row["back_stock"]),
+                             (9, 9, 0))
+            conn = sqlite3.connect(sp); conn.row_factory = sqlite3.Row
+            marker = conn.execute(
+                "SELECT quantity, thrown_away, entry_mode FROM expirations "
+                "WHERE upc=? AND entry_mode='spoilage'", (A_CODE,)).fetchone()
+            self.assertIsNotNone(marker)
+            self.assertEqual((marker["quantity"], marker["thrown_away"]), (1, 1))
+            conn.close()
+            ledger = ql.bk.BackupLedger(self.bdir)
+            self.assertIn("import-daily-movement", [r.get("kind") for r in ledger.records()])
+            self.assertIsNone(itab.daily_preview)
+            self.assertFalse(itab.daily_apply_btn.isEnabled())
+        finally:
+            if old_sp is None:
+                os.environ.pop("SPOILAGE_STORE", None)
+            else:
+                os.environ["SPOILAGE_STORE"] = old_sp
+
     def test_import_preview_guards_bad_and_unknown_files(self):
         app = self.new_app()
         itab = app.import_tab

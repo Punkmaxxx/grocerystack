@@ -1778,6 +1778,25 @@ def import_movement_file(path: str, store: BridgeStore) -> dict:
     return res
 
 
+def import_daily_movement_file(path: str, store: BridgeStore) -> dict:
+    """Parse + store the CoPOS Option 3.21 daily sales/spoilage report."""
+    parsed = fmt.parse_daily_movement_report(fmt._read_text(path))
+    res = store.upsert_daily_movement(
+        parsed["rows"], parsed["metadata"], parsed.get("totals") or {},
+        source_file=os.path.basename(path))
+    rows = parsed["rows"]
+    return {
+        **res,
+        "parsed": len(rows),
+        "qty_sold": sum(float(r.get("qty_sold") or 0) for r in rows),
+        "qty_spoiled": sum(float(r.get("qty_spoiled") or 0) for r in rows),
+        "from_date": res.get("period_start"),
+        "to_date": res.get("period_end"),
+        "summary": parsed["metadata"].get("summary") or {},
+        "totals": parsed.get("totals") or {},
+    }
+
+
 def import_tlog_file(path: str, store: BridgeStore) -> dict:
     txns = fmt.parse_tlog_file(path)
     res = store.upsert_sales(txns, source_file=os.path.basename(path))
@@ -1807,6 +1826,7 @@ IMPORT_HANDLERS = {
     "pricing": lambda path, store: import_pricing_file(path, store),
     "sale_file": import_sale_file,
     "movement": import_movement_file,
+    "daily_movement": import_daily_movement_file,
     "tlog": import_tlog_file,
     "counts": import_counts_file,
     "location": import_location_file,

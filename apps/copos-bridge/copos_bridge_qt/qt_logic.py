@@ -39,6 +39,7 @@ UPSTREAM = add_repo("copos_bridge", override=os.environ.get("COPOS_BRIDGE_REPO")
 try:  # upstream copies the flat module layout in one folder
     import backups as bk
     import copos_formats as fmt
+    import daily_movement as dm
     import normalize as nz
     import translator as tr
     from store import BridgeStore

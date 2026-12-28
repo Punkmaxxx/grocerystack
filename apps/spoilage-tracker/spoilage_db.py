@@ -43,9 +43,15 @@ RED_FLAG_DAYS = (3, 4)  # days ahead that trigger a sale-planning red flag
 RED_FLAG_UNITS = 12     # minimum units expiring in RED_FLAG_DAYS to flag
 LOCATIONS = ("shelf", "backstock")
 DEFAULT_LOCATION = "backstock"
-ENTRY_MODES = ("delivery", "inventory")
+ENTRY_MODES = ("delivery", "inventory", "spoilage")
 UNKNOWN_EXPIRY_DATE = "9999-12-31"
 INVENTORY_OVERRIDE_NOTE = "Inventory override — verify expiration date"
+
+
+def normalize_entry_mode(value, default="delivery") -> str:
+    """Normalize entry mode (delivery / inventory / spoilage)."""
+    s = str(value or "").strip().lower()
+    return s if s in ENTRY_MODES else default
 
 
 def normalize_location(value, default=DEFAULT_LOCATION) -> str:
@@ -570,6 +576,8 @@ class SpoilageStore:
         out = dict(row)
         if "location" in out:
             out["location"] = normalize_location(out.get("location"))
+        if "entry_mode" in out:
+            out["entry_mode"] = normalize_entry_mode(out.get("entry_mode"))
         return out
 
     @staticmethod
@@ -711,8 +719,7 @@ class SpoilageStore:
                 str(d.get("expiration_date") or ""),
                 str(int(d.get("quantity") or 0)),
                 normalize_location(d.get("location")),
-                ("inventory" if str(d.get("entry_mode") or "").lower() == "inventory"
-                 else "delivery"),
+                normalize_entry_mode(d.get("entry_mode")),
                 str(int(d.get("thrown_away") or 0)),
                 str(d.get("source_db") or ""),
             ]))
@@ -1006,8 +1013,7 @@ class SpoilageStore:
             "quantity": int(cloud.get("quantity") or 0),
             "source_db": str(cloud.get("source_db") or ""),
             "location": normalize_location(cloud.get("location")),
-            "entry_mode": ("inventory" if (cloud.get("entry_mode") or "").lower() == "inventory"
-                           else "delivery"),
+            "entry_mode": normalize_entry_mode(cloud.get("entry_mode")),
             "thrown_away": int(cloud.get("thrown_away") or 0),
             "note": normalize_note(cloud.get("note")),
             "recorded_at": str(cloud.get("recorded_at") or ""),
@@ -1257,9 +1263,11 @@ class SpoilageStore:
         with self._lock:
             rows = self.conn.execute(
                 "SELECT * FROM expirations WHERE upc = ? AND "
+                "COALESCE(entry_mode, 'delivery') != 'spoilage' AND "
                 "(location = ? OR location = '' OR location IS NULL)"
                 if loc == "backstock" else
-                "SELECT * FROM expirations WHERE upc = ? AND location = ?",
+                "SELECT * FROM expirations WHERE upc = ? AND "
+                "COALESCE(entry_mode, 'delivery') != 'spoilage' AND location = ?",
                 (upc, loc)).fetchall()
             before_rows = [self._entry_snapshot(r) for r in rows]
             notes_by_date = {}
@@ -1272,11 +1280,13 @@ class SpoilageStore:
             if loc == "backstock":
                 self.conn.execute(
                     "DELETE FROM expirations WHERE upc = ? AND "
+                    "COALESCE(entry_mode, 'delivery') != 'spoilage' AND "
                     "(location = ? OR location = '' OR location IS NULL)",
                     (upc, loc))
             else:
                 self.conn.execute(
-                    "DELETE FROM expirations WHERE upc = ? AND location = ?",
+                    "DELETE FROM expirations WHERE upc = ? AND "
+                    "COALESCE(entry_mode, 'delivery') != 'spoilage' AND location = ?",
                     (upc, loc))
             for exp, qty in clean:
                 self.conn.execute(
@@ -1288,7 +1298,10 @@ class SpoilageStore:
                      notes_by_date.get(exp, ""),
                      f"desk-{uuid.uuid4().hex}", now, now))
             self._mark_dirty_locked()
-            after_rows = [self._entry_snapshot(r) for r in self._location_rows_locked(upc, loc)]
+            after_rows = [self._entry_snapshot(r)
+                          for r in self._location_rows_locked(upc, loc)
+                          if normalize_entry_mode(r["entry_mode"] if "entry_mode" in r.keys() else "")
+                          != "spoilage"]
             self.conn.commit()
             if history:
                 before_units = sum(int(r.get("quantity") or 0) for r in before_rows if r)
@@ -1330,9 +1343,15 @@ class SpoilageStore:
         with self._lock:
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(expirations)")}
             active_clause = " AND COALESCE(deleted, 0) = 0" if "deleted" in cols else ""
-            rows = self.conn.execute(
+            raw_rows = self.conn.execute(
                 "SELECT * FROM expirations WHERE upc = ?" + active_clause +
                 " ORDER BY expiration_date ASC, id ASC", (code,)).fetchall()
+            # ``entry_mode='spoilage'`` rows are informational thrown-away
+            # markers for CoPOS daily movement; they never carry remaining
+            # stock and must not take part in stock overrides.
+            rows = [r for r in raw_rows
+                    if normalize_entry_mode(r["entry_mode"] if "entry_mode" in r.keys() else "")
+                    != "spoilage"]
             had_rows = bool(rows)
             before_rows = [self._entry_snapshot(r) for r in rows]
             before_totals = self._stock_totals_from_rows(before_rows)
@@ -1444,7 +1463,9 @@ class SpoilageStore:
                 self.conn.commit()
             after_rows = [self._entry_snapshot(r) for r in self.conn.execute(
                 "SELECT * FROM expirations WHERE upc = ?" + active_clause +
-                " ORDER BY expiration_date ASC, id ASC", (code,)).fetchall()]
+                " ORDER BY expiration_date ASC, id ASC", (code,)).fetchall()
+                if normalize_entry_mode(r["entry_mode"] if "entry_mode" in r.keys() else "")
+                != "spoilage"]
             after_totals = self._stock_totals_from_rows(after_rows)
             if changed and history:
                 summary = (
@@ -1518,6 +1539,8 @@ class SpoilageStore:
     def _stock_totals_from_rows(rows) -> dict:
         out = {"shelf": 0, "backstock": 0, "total": 0}
         for row in rows or []:
+            if normalize_entry_mode(row.get("entry_mode")) == "spoilage":
+                continue
             qty = max(0, int(row.get("quantity") or 0)
                       - int(row.get("thrown_away") or 0))
             loc = normalize_location(row.get("location"))
@@ -1540,7 +1563,9 @@ class SpoilageStore:
         back_qty = parse_quantity(backstock)
         now = now_iso()
         with self._lock:
-            rows = self._date_rows_locked(upc, exp)
+            rows = [r for r in self._date_rows_locked(upc, exp)
+                    if normalize_entry_mode(r["entry_mode"] if "entry_mode" in r.keys() else "")
+                    != "spoilage"]
             before_rows = [self._entry_snapshot(r) for r in rows]
             before_totals = self._stock_totals_from_rows(before_rows)
             group_note = combine_notes(r["note"] for r in rows)
@@ -1552,7 +1577,8 @@ class SpoilageStore:
             for row in rows:
                 self._add_tombstone_locked(row)
             self.conn.execute(
-                "DELETE FROM expirations WHERE upc = ? AND expiration_date = ?",
+                "DELETE FROM expirations WHERE upc = ? AND expiration_date = ? "
+                "AND COALESCE(entry_mode, 'delivery') != 'spoilage'",
                 (upc, exp))
             for loc, qty in (("shelf", shelf_qty), ("backstock", back_qty)):
                 if qty <= 0:
@@ -1568,7 +1594,9 @@ class SpoilageStore:
             self._mark_dirty_locked()
             self.conn.commit()
             after_rows = [self._entry_snapshot(r)
-                          for r in self._date_rows_locked(upc, exp)]
+                          for r in self._date_rows_locked(upc, exp)
+                          if normalize_entry_mode(r["entry_mode"] if "entry_mode" in r.keys() else "")
+                          != "spoilage"]
             after_totals = self._stock_totals_from_rows(after_rows)
             if history:
                 target = f"{upc}|{exp}"
@@ -1633,6 +1661,8 @@ class SpoilageStore:
         for r in rows:
             if r["upc"] != upc:
                 continue
+            if normalize_entry_mode(r.get("entry_mode")) == "spoilage":
+                continue
             row_loc = normalize_location(r.get("location"))
             if loc and row_loc != loc:
                 continue
@@ -1646,6 +1676,8 @@ class SpoilageStore:
         out = {"total": 0, "shelf": 0, "backstock": 0}
         for r in self.list_entries():
             if r["upc"] != upc:
+                continue
+            if normalize_entry_mode(r.get("entry_mode")) == "spoilage":
                 continue
             qty = max(0, int(r.get("quantity") or 0)
                       - int(r.get("thrown_away") or 0))
@@ -1675,6 +1707,8 @@ class SpoilageStore:
         rows = self.list_entries()
         units = expiring = expired = due_today = 0
         for r in rows:
+            if normalize_entry_mode(r.get("entry_mode")) == "spoilage":
+                continue
             units += max(0, int(r["quantity"] or 0)
                          - int(r.get("thrown_away") or 0))
             d = days_until(r["expiration_date"], today)

@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backups as bk
 import copos_amend as amend
 import copos_formats as fmt
+import daily_movement as dm
 import translator as tr
 from store import BridgeStore
 
@@ -72,6 +73,7 @@ class BridgeApp(tk.Tk):
         self._scope_updating = False
         self.last_export_manifest: dict | None = None
         self.counts_comparison: dict | None = None
+        self.daily_preview: dict | None = None
         self._export_built = None
         self._setup_style()
         self._build_ui()
@@ -377,6 +379,21 @@ class BridgeApp(tk.Tk):
         self.counts_status = tk.Label(counts_row, text="Counts: add INYYYYMM.TXT then Compare counts.",
                                       bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left")
         self.counts_status.pack(side="left", padx=8)
+
+        self.daily_row = tk.Frame(opts, bg=PANEL)
+        self.daily_row.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Button(self.daily_row, text="Preview daily movement",
+                   command=self.preview_daily_movement).pack(side="left")
+        self.daily_apply_btn = ttk.Button(self.daily_row, text="Apply daily movement",
+                                          style="Accent.TButton",
+                                          command=self._apply_daily_clicked,
+                                          state="disabled")
+        self.daily_apply_btn.pack(side="left", padx=6)
+        self.daily_status = tk.Label(
+            self.daily_row,
+            text="Daily movement: add a CoPOS Option 3.21 report then Preview daily movement.",
+            bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left")
+        self.daily_status.pack(side="left", padx=8)
 
         prev_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         prev_panel.pack(fill="both", expand=True, pady=(0, 6))
@@ -811,8 +828,13 @@ class BridgeApp(tk.Tk):
         self.import_tree.delete(*self.import_tree.get_children())
         self.import_status.configure(text="Scope changed — preview import again")
         self.counts_comparison = None
+        self.daily_preview = None
         if hasattr(self, "counts_status"):
             self.counts_status.configure(text="Counts: scope changed — Compare counts again.")
+        if hasattr(self, "daily_status"):
+            self.daily_status.configure(text="Daily movement: scope changed — Preview daily movement again.")
+        if hasattr(self, "daily_apply_btn"):
+            self.daily_apply_btn.configure(state="disabled")
         self.reload_export_preview()
 
     def selected_database_slugs(self):
@@ -1214,6 +1236,139 @@ class BridgeApp(tk.Tk):
         self.counts_comparison = None
         self.reload_export_preview()
         return res
+
+    def _spoilage_db_path(self) -> str:
+        return dm.default_spoilage_store_path()
+
+    def _stage_daily_movement_files(self, store):
+        files = []
+        for path in self.import_files:
+            try:
+                kind = fmt.detect_kind(path)
+            except OSError:
+                continue
+            if kind != "daily_movement":
+                continue
+            res = tr.import_daily_movement_file(path, store)
+            files.append(path)
+            self.log(f"{os.path.basename(path)}: daily movement {res['period_start']} → "
+                     f"{res['period_end']} ({res['parsed']} row(s), Qty Sold {res['qty_sold']:g}, "
+                     f"Qty Spoiled {res['qty_spoiled']:g})")
+        return files
+
+    def preview_daily_movement(self):
+        """Preview Qty Sold / Qty Spoiled effects on local inventory + spoilage."""
+        self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
+        store = BridgeStore(self.store_path)
+        try:
+            self._stage_daily_movement_files(store)
+            try:
+                catalog, scope = self._counts_catalog_scope()
+            except Exception as exc:  # noqa: BLE001 - shown in GUI
+                self.log(f"ERROR loading local databases: {exc}")
+                if hasattr(self, "daily_status"):
+                    self.daily_status.configure(text=str(exc))
+                if hasattr(self, "daily_apply_btn"):
+                    self.daily_apply_btn.configure(state="disabled")
+                return {"error": str(exc)}
+            scoped = tr.filter_catalog(catalog, scope) if scope is not None else catalog
+            try:
+                preview = dm.build_daily_movement_preview(
+                    store, scoped, db_slugs=scope,
+                    spoilage_path=self._spoilage_db_path())
+            except Exception as exc:  # noqa: BLE001 - shown in GUI
+                self.log(f"ERROR previewing daily movement: {exc}")
+                if hasattr(self, "daily_status"):
+                    self.daily_status.configure(text=str(exc))
+                if hasattr(self, "daily_apply_btn"):
+                    self.daily_apply_btn.configure(state="disabled")
+                return {"error": str(exc)}
+            self.daily_preview = preview
+            t = preview["totals"]
+            msg = (f"Daily movement {preview['period_start']} → {preview['period_end']}: "
+                   f"matched {t['matched']}, not found {t['not_found']}, "
+                   f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
+                   f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}, "
+                   f"{len(preview['markers'])} spoilage marker(s) · spoilage DB "
+                   f"{'found' if preview['spoilage_available'] else 'MISSING'}")
+            self.log(msg)
+            for entry in preview["entries"][:50]:
+                if entry["status"] == "not_found" or not entry.get("local"):
+                    continue
+                loc = entry.get("local") or {}
+                self.log(f"  {entry['code']}: {loc.get('db', '')} qty "
+                         f"{entry['current_qty']} → {entry['target_qty']} "
+                         f"(sold {entry['delta_sold_units']:+d}, "
+                         f"spoiled {entry['delta_spoiled_units']:+d})"
+                         f"{' [unchanged]' if entry['status'] == 'unchanged' else ''}")
+            if hasattr(self, "daily_status"):
+                self.daily_status.configure(text=msg)
+            if hasattr(self, "daily_apply_btn"):
+                self.daily_apply_btn.configure(
+                    state="normal" if (t["updates"] or preview["markers"]) else "disabled")
+            return preview
+        finally:
+            store.close()
+
+    def apply_daily_movement_import(self, confirm: bool = True):
+        """Apply the previewed daily movement report (backed up)."""
+        preview = self.daily_preview or self.preview_daily_movement()
+        if not preview or preview.get("error"):
+            return preview or {"error": "no daily movement preview"}
+        t = preview["totals"]
+        if confirm and not messagebox.askyesno(
+            "Confirm daily movement",
+            f"Apply daily movement {preview['period_start']} → {preview['period_end']}?\n\n"
+            f"Subtract {t['stock_sales_units']} sold units and {t['stock_spoiled_units']} "
+            f"spoiled units from {t['updates']} inventory row(s).\n"
+            f"Mark {len(preview['markers'])} item(s) with Qty Spoiled as thrown away in "
+            "Spoilage Tracker (and reconcile tracked lots).\n\n"
+            "A backup of the touched databases is saved first; re-importing the same "
+            "period only applies any changed quantities.",
+        ):
+            self.log("Daily movement apply cancelled.")
+            return {"error": "cancelled"}
+        self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
+        store = BridgeStore(self.store_path)
+        try:
+            res = dm.apply_daily_movement(
+                preview, store, self.barcode_dir,
+                spoilage_path=self._spoilage_db_path(),
+                source_files=list(self.import_files) or [preview.get("source_file") or ""],
+                actor="CoPOS Bridge")
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.log(f"ERROR applying daily movement: {exc}")
+            if hasattr(self, "daily_status"):
+                self.daily_status.configure(text=str(exc))
+            return {"error": str(exc)}
+        finally:
+            store.close()
+        msg = (f"Applied daily movement: {res['updated']} inventory row(s) updated, "
+               f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+               f"{res['spoilage_markers']} marker change(s)")
+        self.log(msg)
+        if hasattr(self, "daily_status"):
+            self.daily_status.configure(text=msg)
+        if hasattr(self, "daily_apply_btn"):
+            self.daily_apply_btn.configure(state="disabled")
+        self.daily_preview = None
+        self.reload_export_preview()
+        return res
+
+    def _apply_daily_clicked(self):
+        try:
+            res = self.apply_daily_movement_import(confirm=True)
+        except Exception as exc:  # noqa: BLE001 - shown in GUI
+            self.log(f"ERROR applying daily movement: {exc}")
+            messagebox.showerror("Daily movement import failed", str(exc))
+            return
+        if res and "error" not in res:
+            messagebox.showinfo(
+                "Daily movement applied",
+                f"Inventory rows updated: {res['updated']}\n"
+                f"Spoilage lots reconciled: {res['spoilage_reconciled']}\n"
+                f"Spoilage markers changed: {res['spoilage_markers']}\n"
+                f"Backup: {res['backup_dir']}")
 
     def preview_import(self):
         """Import selected files into the staging store and build the merge plan."""

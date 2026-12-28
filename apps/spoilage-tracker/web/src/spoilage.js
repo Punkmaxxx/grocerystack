@@ -116,6 +116,15 @@ export function normalizeLocation(value, fallback = "backstock") {
   throw new Error("Location must be 'shelf' or 'backstock'.");
 }
 
+export function normalizeEntryMode(value, fallback = "delivery") {
+  const s = String(value ?? "").trim().toLowerCase();
+  return ["delivery", "inventory", "spoilage"].includes(s) ? s : fallback;
+}
+
+export function stockLotsOnly(rows) {
+  return (rows || []).filter((r) => normalizeEntryMode(r && r.entry_mode) !== "spoilage");
+}
+
 export function redFlagThreshold(env) {
   const n = Number.parseInt(env && env.RED_FLAG_UNITS != null ? env.RED_FLAG_UNITS : "", 10);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_RED_FLAG_UNITS;
@@ -200,7 +209,7 @@ export function mapEntry(row) {
     size: row.size || "",
     source_db: row.source_db || row.product_source || "",
     location: normalizeLocation(row.location || "backstock"),
-    entry_mode: row.entry_mode || "delivery",
+    entry_mode: normalizeEntryMode(row.entry_mode),
     thrown_away: thrownAway,
     remaining_quantity: Math.max(0, quantity - thrownAway),
     expiration_date: row.expiration_date,
@@ -243,7 +252,8 @@ function entrySnapshot(row) {
     quantity: Number(row.quantity ?? 0),
     source_db: String(row.source_db ?? ""),
     location: normalizeLocation(row.location || "backstock"),
-    entry_mode: row.entry_mode === "inventory" ? "inventory" : "delivery",
+    entry_mode: normalizeEntryMode(row.entry_mode === "inventory" ? "inventory"
+      : (row.entry_mode === "spoilage" ? "spoilage" : row.entry_mode)),
     thrown_away: Number(row.thrown_away ?? 0),
     note: String(row.note ?? ""),
     recorded_at: String(row.recorded_at ?? ""),
@@ -325,7 +335,7 @@ async function dateRowsRaw(env, upc, expirationDate, includeDeleted = false) {
 function rowSignature(rows) {
   return rows.map((r) => [
     String(r.upc ?? ""), String(r.expiration_date ?? ""), Number(r.quantity ?? 0),
-    normalizeLocation(r.location || "backstock"), String(r.entry_mode || "delivery"),
+    normalizeLocation(r.location || "backstock"), normalizeEntryMode(r.entry_mode),
     Number(r.thrown_away ?? 0), String(r.source_db ?? ""), String(r.note ?? ""),
   ].join("|")).sort().join("||");
 }
@@ -489,7 +499,7 @@ export async function handleInventoryCheck(request, env, auth = null) {
   const now = nowIso();
   const rev = await nextRev(env);
   const actor = actorLabel(auth);
-  const beforeRows = await locationRowsRaw(env, upc, location, false);
+  const beforeRows = stockLotsOnly(await locationRowsRaw(env, upc, location, false));
   const notesByDate = new Map();
   for (const row of beforeRows) {
     const key = String(row.expiration_date || "");
@@ -499,6 +509,7 @@ export async function handleInventoryCheck(request, env, auth = null) {
     env.DB.prepare(
       `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
        WHERE upc = ? AND deleted = 0
+         AND COALESCE(entry_mode, 'delivery') != 'spoilage'
          AND (location = ? OR (location = '' AND ? = 'backstock'))`
     ).bind(rev, now, actor, upc, location, location),
   ];
@@ -522,7 +533,7 @@ export async function handleInventoryCheck(request, env, auth = null) {
   ).bind(upc).all();
   const entries = (res.results || []).map(mapEntry);
   const units = lots.reduce((sum, lot) => sum + lot.quantity, 0);
-  const afterRows = await locationRowsRaw(env, upc, location, false);
+  const afterRows = stockLotsOnly(await locationRowsRaw(env, upc, location, false));
   const beforeUnits = beforeRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
   const afterUnits = afterRows.reduce((s, r) => s + Number(r.quantity || 0), 0);
   await recordSpoilageEdit(env, {
@@ -805,8 +816,7 @@ function normalizeSyncFields(raw, today, now) {
   if (raw.quantity !== undefined) fields.quantity = parseQuantity(raw.quantity);
   if (raw.location !== undefined) fields.location = normalizeLocation(raw.location);
   if (raw.entry_mode !== undefined) {
-    const mode = String(raw.entry_mode || "").trim().toLowerCase();
-    fields.entry_mode = mode === "inventory" ? "inventory" : "delivery";
+    fields.entry_mode = normalizeEntryMode(raw.entry_mode);
   }
   if (raw.thrown_away !== undefined) fields.thrown_away = parseQuantity(raw.thrown_away);
   if (raw.source_db !== undefined) fields.source_db = String(raw.source_db ?? "").trim();
@@ -902,7 +912,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
             const upcVal = fields.upc || live.upc;
             if (!upcVal || !expDate) throw new Error("Restored entries need upc and expiration_date.");
             const locVal = fields.location || normalizeLocation(live.location || "backstock");
-            const modeVal = fields.entry_mode || (live.entry_mode === "inventory" ? "inventory" : "delivery");
+            const modeVal = normalizeEntryMode(fields.entry_mode || live.entry_mode);
             const rev = await nextRev(env);
             const now = nowIso();
             const res = await env.DB.prepare(
@@ -1179,7 +1189,8 @@ async function restoreEntrySnapshot(env, snapshot, auth) {
     quantity: Number(snapshot.quantity || 0),
     source_db: String(snapshot.source_db || ""),
     location: normalizeLocation(snapshot.location || "backstock"),
-    entry_mode: snapshot.entry_mode === "inventory" ? "inventory" : "delivery",
+    entry_mode: normalizeEntryMode(snapshot.entry_mode === "inventory" ? "inventory"
+      : (snapshot.entry_mode === "spoilage" ? "spoilage" : snapshot.entry_mode)),
     thrown_away: Number(snapshot.thrown_away || 0),
     note: normalizeNote(snapshot.note || ""),
     recorded_at: String(snapshot.recorded_at || now),
@@ -1342,7 +1353,7 @@ export async function handleAuditStock(request, env, auth = null) {
   const product = await env.DB.prepare(
     "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
   ).bind(upc).first();
-  const beforeRows = await dateRowsRaw(env, upc, expDate, false);
+  const beforeRows = stockLotsOnly(await dateRowsRaw(env, upc, expDate, false));
   const beforeSnaps = beforeRows.map(entrySnapshot);
   const beforeTotals = totalsFromRows(beforeRows);
   const groupNote = combineNotes(beforeRows.map((r) => r.note || ""));
@@ -1358,7 +1369,8 @@ export async function handleAuditStock(request, env, auth = null) {
   const stmts = [
     env.DB.prepare(
       `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
-        WHERE upc = ? AND expiration_date = ? AND deleted = 0`
+        WHERE upc = ? AND expiration_date = ? AND deleted = 0
+          AND COALESCE(entry_mode, 'delivery') != 'spoilage'`
     ).bind(rev, now, actor, upc, expDate),
   ];
   for (const [loc, qty] of [["shelf", shelf], ["backstock", backstock]]) {
@@ -1371,7 +1383,7 @@ export async function handleAuditStock(request, env, auth = null) {
     ).bind(upc, expDate, qty, sourceDb, loc, groupNote, now, now, rev, actor, actor));
   }
   await env.DB.batch(stmts);
-  const afterRows = await dateRowsRaw(env, upc, expDate, false);
+  const afterRows = stockLotsOnly(await dateRowsRaw(env, upc, expDate, false));
   const afterSnaps = afterRows.map(entrySnapshot);
   await recordSpoilageEdit(env, {
     auth, action: "audit-stock", id: targetKey,
@@ -1434,9 +1446,9 @@ export async function handleUndoSpoilage(request, env, auth = null) {
     const afterRows = Array.isArray(after.rows) ? after.rows : [];
     const kindLabel = edit.action === "audit-stock" ? "stock audit" : "inventory check";
     const scopeLabel = expDate ? `expires ${expDate}` : location;
-    const fetchScope = async () => expDate
+    const fetchScope = async () => stockLotsOnly(expDate
       ? await dateRowsRaw(env, upc, expDate, false)
-      : await locationRowsRaw(env, upc, location, false);
+      : await locationRowsRaw(env, upc, location, false));
     const current = await fetchScope();
     if (rowSignature(current) !== rowSignature(afterRows)) {
       return conflict(`Cannot undo this ${kindLabel}: stock for UPC ${upc} (${scopeLabel}) changed afterwards. Undo the newer edit(s) first.`);
@@ -1453,16 +1465,18 @@ export async function handleUndoSpoilage(request, env, auth = null) {
       stmts.push(expDate
         ? env.DB.prepare(
           `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
-            WHERE upc = ? AND expiration_date = ? AND deleted = 0`
+            WHERE upc = ? AND expiration_date = ? AND deleted = 0
+              AND COALESCE(entry_mode, 'delivery') != 'spoilage'`
         ).bind(rev, now, actor, upc, expDate)
         : env.DB.prepare(
           `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
             WHERE upc = ? AND deleted = 0
+              AND COALESCE(entry_mode, 'delivery') != 'spoilage'
               AND (location = ? OR (location = '' AND ? = 'backstock'))`
         ).bind(rev, now, actor, upc, location, location));
       for (const snap of beforeRows) {
         const locVal = normalizeLocation(snap.location || location);
-        const modeVal = snap.entry_mode === "inventory" ? "inventory" : "delivery";
+        const modeVal = normalizeEntryMode(snap.entry_mode);
         const fu = typeof snap.field_updates === "string"
           ? (snap.field_updates || "{}")
           : JSON.stringify(snap.field_updates && typeof snap.field_updates === "object" ? snap.field_updates : {});

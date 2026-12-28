@@ -190,6 +190,79 @@ CREATE TABLE IF NOT EXISTS links (
     match_method TEXT DEFAULT '',
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS daily_movement_reports (
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    totals_json TEXT NOT NULL DEFAULT '{}',
+    source_file TEXT NOT NULL DEFAULT '',
+    imported_at TEXT NOT NULL,
+    PRIMARY KEY (period_start, period_end)
+);
+CREATE TABLE IF NOT EXISTS daily_movement (
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    canonical_key TEXT NOT NULL DEFAULT '',
+    item_code TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    brand TEXT NOT NULL DEFAULT '',
+    pack_size TEXT NOT NULL DEFAULT '',
+    vendor_code TEXT NOT NULL DEFAULT '',
+    vendor_sku TEXT NOT NULL DEFAULT '',
+    category_code TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    item_location TEXT NOT NULL DEFAULT '',
+    current_unit_srp REAL,
+    current_unit_cost REAL,
+    applied_margin REAL,
+    avg_srp REAL,
+    avg_cost REAL,
+    qty_sold REAL NOT NULL DEFAULT 0,
+    qty_sold_on_sale REAL NOT NULL DEFAULT 0,
+    total_srp REAL,
+    total_cogs REAL,
+    gross_profit REAL,
+    gross_profit_regular REAL,
+    gross_profit_on_sale REAL,
+    achieved_margin REAL,
+    member_avg_srp REAL,
+    member_qty_sold REAL,
+    member_total_srp REAL,
+    member_total_cogs REAL,
+    member_gross_profit REAL,
+    member_achieved_margin REAL,
+    non_member_avg_srp REAL,
+    non_member_qty_sold REAL,
+    non_member_total_srp REAL,
+    non_member_total_cogs REAL,
+    non_member_gross_profit REAL,
+    non_member_achieved_margin REAL,
+    last_sold_on TEXT NOT NULL DEFAULT '',
+    gen_sale_price REAL,
+    gen_sale_starts TEXT NOT NULL DEFAULT '',
+    gen_sale_ends TEXT NOT NULL DEFAULT '',
+    mo_sale_price REAL,
+    mo_sale_starts TEXT NOT NULL DEFAULT '',
+    mo_sale_ends TEXT NOT NULL DEFAULT '',
+    qty_low REAL,
+    qty_spoiled REAL NOT NULL DEFAULT 0,
+    qty_case REAL,
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    source_file TEXT NOT NULL DEFAULT '',
+    imported_at TEXT NOT NULL,
+    PRIMARY KEY (period_start, period_end, item_code)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_movement_period ON daily_movement(period_end, period_start);
+CREATE TABLE IF NOT EXISTS daily_movement_applied (
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    upc TEXT NOT NULL,
+    qty_sold_applied REAL NOT NULL DEFAULT 0,
+    qty_spoiled_applied REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (period_start, period_end, target_path, upc)
+);
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at TEXT NOT NULL,
@@ -532,6 +605,180 @@ class BridgeStore:
         return self.conn.execute(
             "SELECT * FROM movement ORDER BY COALESCE(sold_6mo, 0) DESC, item_code"
         ).fetchall()
+
+    # -- daily movement (CoPOS Option 3.21) --------------------------------
+    _DAILY_STRING_FIELDS = (
+        "description", "brand", "pack_size", "vendor_code", "vendor_sku",
+        "category_code", "department", "item_location", "last_sold_on",
+        "gen_sale_starts", "gen_sale_ends", "mo_sale_starts", "mo_sale_ends",
+    )
+    _DAILY_NUMERIC_FIELDS = (
+        "current_unit_srp", "current_unit_cost", "applied_margin", "avg_srp",
+        "avg_cost", "qty_sold", "qty_sold_on_sale", "total_srp", "total_cogs",
+        "gross_profit", "gross_profit_regular", "gross_profit_on_sale",
+        "achieved_margin", "member_avg_srp", "member_qty_sold",
+        "member_total_srp", "member_total_cogs", "member_gross_profit",
+        "member_achieved_margin", "non_member_avg_srp", "non_member_qty_sold",
+        "non_member_total_srp", "non_member_total_cogs",
+        "non_member_gross_profit", "non_member_achieved_margin",
+        "gen_sale_price", "mo_sale_price", "qty_low", "qty_spoiled", "qty_case",
+    )
+
+    def upsert_daily_movement(self, rows: Iterable[dict], metadata: dict,
+                              totals: dict | None = None,
+                              source_file: str = "") -> dict:
+        """Store one parsed daily sales/spoilage report period atomically."""
+        from normalize import canonical_code
+
+        period_start = str((metadata or {}).get("from_date") or "").strip()
+        period_end = str((metadata or {}).get("to_date") or "").strip()
+        if not period_start or not period_end:
+            raise ValueError("Daily movement report metadata needs from_date and to_date.")
+        ts = now_iso()
+        row_list = list(rows or [])
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO daily_movement_reports(
+                       period_start, period_end, metadata_json, totals_json,
+                       source_file, imported_at)
+                   VALUES(?,?,?,?,?,?)
+                   ON CONFLICT(period_start, period_end) DO UPDATE SET
+                       metadata_json=excluded.metadata_json,
+                       totals_json=excluded.totals_json,
+                       source_file=excluded.source_file,
+                       imported_at=excluded.imported_at""",
+                (period_start, period_end, json.dumps(metadata or {}, sort_keys=True),
+                 json.dumps(totals or {}, sort_keys=True), source_file, ts),
+            )
+            # A re-exported report for the same period replaces the whole batch.
+            self.conn.execute(
+                "DELETE FROM daily_movement WHERE period_start=? AND period_end=?",
+                (period_start, period_end),
+            )
+            seen: set[str] = set()
+            inserted = 0
+            for r in row_list:
+                code = str(r.get("code") or r.get("item_code") or "").strip().lstrip("'").strip()
+                if not code or code in seen:
+                    continue
+                seen.add(code)
+                key = canonical_code(code)
+                vals = [period_start, period_end, key, code]
+                for f in self._DAILY_STRING_FIELDS:
+                    vals.append(str(r.get(f) or "").strip())
+                for f in self._DAILY_NUMERIC_FIELDS:
+                    v = r.get(f)
+                    try:
+                        num = float(v) if v not in (None, "") else None
+                    except (TypeError, ValueError):
+                        num = None
+                    if f in ("qty_sold", "qty_sold_on_sale", "qty_spoiled") and num is None:
+                        num = 0.0
+                    vals.append(num)
+                # defaults for qty columns: numeric keys above already carry 0/NULL
+                raw = dict(r)
+                vals.extend([json.dumps(raw, sort_keys=True, default=str), source_file, ts])
+                cols = (
+                    ["period_start", "period_end", "canonical_key", "item_code"]
+                    + list(self._DAILY_STRING_FIELDS)
+                    + list(self._DAILY_NUMERIC_FIELDS)
+                    + ["raw_json", "source_file", "imported_at"]
+                )
+                self.conn.execute(
+                    f"INSERT INTO daily_movement({', '.join(cols)}) "
+                    f"VALUES({', '.join('?' for _ in cols)})", vals)
+                inserted += 1
+        return {"rows": inserted, "period_start": period_start,
+                "period_end": period_end, "source_file": source_file}
+
+    def daily_movement_reports(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM daily_movement_reports ORDER BY period_end DESC, imported_at DESC"
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
+            except ValueError:
+                d["metadata"] = {}
+            try:
+                d["totals"] = json.loads(d.pop("totals_json") or "{}")
+            except ValueError:
+                d["totals"] = {}
+            out.append(d)
+        return out
+
+    def daily_movement_report(self, period_end: str | None = None) -> dict | None:
+        if period_end:
+            rec = self.conn.execute(
+                "SELECT * FROM daily_movement_reports WHERE period_end=? "
+                "ORDER BY imported_at DESC LIMIT 1", (str(period_end).strip(),)).fetchone()
+        else:
+            rec = self.conn.execute(
+                "SELECT * FROM daily_movement_reports "
+                "ORDER BY period_end DESC, imported_at DESC LIMIT 1").fetchone()
+        if rec is None:
+            return None
+        return self._daily_report_payload(str(rec["period_start"]), str(rec["period_end"]))
+
+    def _daily_report_payload(self, period_start: str, period_end: str) -> dict | None:
+        rec = self.conn.execute(
+            "SELECT * FROM daily_movement_reports WHERE period_start=? AND period_end=?",
+            (period_start, period_end)).fetchone()
+        if rec is None:
+            return None
+        d = dict(rec)
+        meta = json.loads(d.get("metadata_json") or "{}")
+        totals = json.loads(d.get("totals_json") or "{}")
+        rows = [dict(r) for r in self.conn.execute(
+            "SELECT * FROM daily_movement WHERE period_start=? AND period_end=? "
+            "ORDER BY description COLLATE NOCASE, item_code",
+            (period_start, period_end)).fetchall()]
+        return {"period_start": period_start, "period_end": period_end,
+                "metadata": meta, "totals": totals, "rows": rows,
+                "source_file": d.get("source_file", ""),
+                "imported_at": d.get("imported_at", "")}
+
+    def daily_movement_rows(self, period_end: str | None = None) -> list[sqlite3.Row]:
+        if period_end:
+            return self.conn.execute(
+                "SELECT * FROM daily_movement WHERE period_end=? ORDER BY description COLLATE NOCASE, item_code",
+                (str(period_end).strip(),)).fetchall()
+        return self.conn.execute(
+            "SELECT * FROM daily_movement ORDER BY period_end DESC, description COLLATE NOCASE, item_code"
+        ).fetchall()
+
+    def applied_daily_movement(self, period_start: str, period_end: str) -> dict[tuple[str, str], dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM daily_movement_applied WHERE period_start=? AND period_end=?",
+            (period_start, period_end)).fetchall()
+        return {(str(r["target_path"]), str(r["upc"])): dict(r) for r in rows}
+
+    def record_daily_movement_applied(self, period_start: str, period_end: str,
+                                      rows: Iterable[dict]) -> int:
+        ts = now_iso()
+        n = 0
+        with self.conn:
+            for r in rows or []:
+                path = str(r.get("target_path") or "")
+                upc = str(r.get("upc") or "")
+                if not path or not upc:
+                    continue
+                self.conn.execute(
+                    """INSERT INTO daily_movement_applied(
+                           period_start, period_end, target_path, upc,
+                           qty_sold_applied, qty_spoiled_applied, updated_at)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(period_start, period_end, target_path, upc) DO UPDATE SET
+                           qty_sold_applied=excluded.qty_sold_applied,
+                           qty_spoiled_applied=excluded.qty_spoiled_applied,
+                           updated_at=excluded.updated_at""",
+                    (period_start, period_end, path, upc,
+                     float(r.get("qty_sold_applied") or 0),
+                     float(r.get("qty_spoiled_applied") or 0), ts))
+                n += 1
+        return n
 
     # -- counts -----------------------------------------------------------
     def upsert_counts(self, rows: Iterable[dict], count_month: str = "",

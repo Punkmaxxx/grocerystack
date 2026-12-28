@@ -170,6 +170,18 @@
         <div class="table-scroll" id="countsTableWrap"></div>
       </div>
 
+      <div id="dailyMovementOptions" class="card panel-card hidden">
+        <div class="panel-title"><h2>4. Apply daily movement (sales &amp; spoilage)</h2></div>
+        <p class="hint">Uses the CoPOS <strong>Source Daily Sales (Movement) By Item (Option 3.21)</strong> report. For matched cloud inventory rows, <strong>Qty Sold</strong> and <strong>Qty Spoiled</strong> are subtracted from on-hand stock (shelf first, then backstock); Qty Spoiled is also recorded as <strong># thrown away</strong> in Spoilage Tracker for every report item (including unmatched deli/service items), and tracked spoilage lots are reconciled to the new stock totals. Daily movement numbers are stored for suite reporting. Re-importing the same report period only applies changed quantities (delta), so a refreshed same-day report is safe.</p>
+        <div class="options-row">
+          <button id="previewDailyBtn" class="btn primary" type="button">Preview daily movement</button>
+          <button id="applyDailyBtn" class="btn primary" type="button" disabled>Apply daily movement to inventory &amp; spoilage</button>
+          <span id="dailyMeta" class="hint"></span>
+        </div>
+        <div id="dailySummary" class="summary-grid"></div>
+        <div class="table-scroll" id="dailyTableWrap"></div>
+      </div>
+
       <div id="passiveImportInfo" class="card panel-card hidden">
         <div class="panel-title"><h2>Parsed file summary</h2></div>
         <div id="passiveInfoBody"></div>

@@ -139,7 +139,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
   item previews/apply; TLOG/sale/movement files show parsed summaries without
   inventory writes.
 - **Amend CoPOS DB** — new third web tab that writes directly to the cloud CoPOS database (`copos-tracker-db` / `COPOS_DB`, `copos_items`) from CoPOS export files: CoPOS 4.1 `.xlsx` / `ITEMS###.TXT` item snapshots, `IPTMP###.TXT` pricing, movement reports and `SA######.TXT` sale files. It auto-detects the kind in the browser, lets you select field groups (product details / pricing & sale prices / movement figures / stock quantities default off), never treats blank cells as wipe values, previews old → new changes per source row, requires an explicit acknowledgement and confirmation, and saves an automatic cloud backup (`copos_amend_backups` + `copos_amend_backup_rows` in `copos-tracker-db`, migration `0018`) before the first write. Backups list + admin-only Restore (with pre-restore safety backup) live under the tab; matching/amdending uses canonical GTIN/PLU candidates and `copos_items.rev` optimistic checks. New item creation is off by default and path-based on `Allow creating new items` with confirmation. The desktop app has the equivalent **Amend CoPOS DB** tab targeting a local CoPOS SQLite DB with automatic BackupLedger snapshots/restore.
-- **Limits** — TLOG/sale/movement files in the Import tab are still parsed for reporting summaries only (use Amend CoPOS DB for applying movement/sale files to the CoPOS database; TLOG remains summary-only in the web bridge); category writes back to inventory, live CoPOS terminal sync and creating a new target DB as non-admin are not supported in the web bridge; the local SQLite/CoPOS-file path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`, `POST /api/copos/bridge/import`, `POST /api/copos/bridge/import/counts`, `POST /api/copos/bridge/amend/preview|backup|apply|finalize|restore`, `GET /api/copos/bridge/amend/backups`. See `spoilage-tracker/web/README.md` → "CoPOS area".
+- **Limits** — TLOG/sale/movement files in the Import tab are still parsed for reporting summaries only (use Amend CoPOS DB for applying movement/sale files to the CoPOS database; TLOG remains summary-only in the web bridge); category writes back to inventory, live CoPOS terminal sync and creating a new target DB as non-admin are not supported in the web bridge; the local SQLite/CoPOS-file path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`, `POST /api/copos/bridge/import`, `POST /api/copos/bridge/import/counts`, `POST /api/copos/bridge/import/daily-movement` (chunked apply; `POST .../daily-movement/preview` for previews), `GET /api/copos/bridge/daily-movement` (stored daily movement numbers/report metadata; `date`/`from`/`to`/`upc`/`limit` filters), `POST /api/copos/bridge/amend/preview|backup|apply|finalize|restore`, `GET /api/copos/bridge/amend/backups`. The web bridge Import tab also offers **Preview daily movement** / **Apply daily movement to inventory & spoilage** for Option 3.21 reports; daily movement is stored in the main D1 (`web/migrations/0021_copos_daily_movement.sql`) and applying subtracts sold+spoiled from cloud inventory and writes `entry_mode='spoilage'` throw-away markers + lot parity in D1 `expirations` (re-imports are delta-idempotent). See `spoilage-tracker/web/README.md` → "CoPOS area".
 
 ## Features
 
@@ -216,6 +216,24 @@ A cloud sibling lives in `spoilage-tracker/web` at
   - `SA######.TXT` sale file → staged sale price/cost/start/end.
   - 18-column **movement report** → staged plus `$Sales last 6 months` /
     last-sold patched onto items.
+  - 44-column **Option 3.21 Daily Sales (Movement) By Item** report (with
+    `Qty Sold`/`Qty Sold (While On Sale)`/`Qty Spoiled`/`Qty/Case` and report
+    metadata/totals) → staged in `daily_movement_reports`/`daily_movement`;
+    the Import tab adds **Preview daily movement** / **Apply daily movement**.
+    Matching uses the same canonical UPC/PLU rules and selected database scope
+    as counts.  Applying writes a BackupLedger snapshot of the touched aisle
+    DBs + local `spoilage.db`, then (1) subtracts `Qty Sold` and `Qty Spoiled`
+    from shelf first then backstock (`quantity_on_hand = shelf + back`),
+    (2) reconciles tracked Spoilage Tracker lots FIFO to the new shelf/back
+    totals, (3) upserts one `entry_mode='spoilage'` throw-away marker per
+    report UPC/period (`quantity == thrown_away`) so daily spoilage appears in
+    the spoilage app (even for unmatched deli/service items), and (4) stores
+    the report + row numbers for suite reporting.  Re-importing the same
+    period is idempotent: only changed cumulative quantities are applied as a
+    delta (a refreshed same-day report never double-subtracts; downward
+    corrections add the difference back).  Legacy Tk UI has matching
+    Preview/Apply rows; CLI is `import-daily-movement FILE... [--apply]`
+    and `daily-movement [--date YYYY-MM-DD] [--json]`.
   - `INYYYYMM.TXT` **inventory counts** (and CoSAT worksheet layout) →
     compare against local QOH (variances/unknowns) and optionally apply.
   - `txMMDDYY.txt` **transaction log (TLOG)** — full 104-field sale header,
@@ -314,6 +332,8 @@ python3 copos_bridge_cli.py backups prune         # keep newest 20 per target
 | `import-tlog FILE...` | Import `txMMDDYY.txt` transaction logs; totals, top items, unmatched codes |
 | `import-counts FILE... [--month YYYY-MM] [--apply]` | Import `INYYYYMM.TXT`, compare with local QOH, optionally set matched local quantities |
 | `counts [--month YYYY-MM] [--apply]` | Re-compare imported counts with local catalog |
+| `import-daily-movement FILE... [--apply] [--spoilage-db PATH] [--date YYYY-MM-DD] [--db-scope DB]` | Parse + stage a CoPOS **Option 3.21 Daily Sales (Movement) By Item** report; without `--apply` only previews matched inventory + spoilage throw-away markers. With `--apply`, backs up then subtracts `Qty Sold` + `Qty Spoiled` from matched inventory rows and records Qty Spoiled as thrown-away markers in the local Spoilage Tracker (reconciling tracked lots). Re-import is delta-idempotent; `SPOILAGE_STORE` or sibling `../spoilage-tracker/spoilage.db` is the default spoilage DB |
+| `daily-movement [--date YYYY-MM-DD] [--upc CODE] [--json]` | Show staged daily movement report totals/metadata/rows (daily numbers for suite reporting) |
 | `import-file FILE... [--kind KIND]` | Import any non-item CoPOS file into staging |
 | `report` | Sales/returns/net/tax/gross-profit summary + top items from TLOG imports |
 | `mapping [--dry-run]` | Add auto-mapped categories for all local categories and save the mapping |
@@ -332,6 +352,7 @@ Run any subcommand with `--help` for details.
 | any `import-*` without `--apply` | staging store only (`copos-bridge.db`) |
 | `import-items --apply` / GUI Apply | matched local `databases/*.db` (fill-empty by default), new rows in `databases/<target>.db`, automatic backups, `links`/`audit_log` in staging store |
 | `counts --apply` | matched local rows' `quantity_on_hand` = counted value, automatic backups |
+| `import-daily-movement FILE --apply` | matched local rows −= `Qty Sold` + `Qty Spoiled` (shelf first, backstock preserved; shelf+back=total), tracked spoilage lots FIFO-reconciled, `entry_mode='spoilage'` throw-away markers for every report UPC with Qty Spoiled; automatic backups of touched aisle DBs + spoilage DB |
 
 ## File layouts supported
 
@@ -475,7 +496,8 @@ For matched rows the plan computes:
 ## Staging store (`copos-bridge.db`)
 
 Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
-`sale_sheet`, `movement`, `counts`, `links`, `audit_log`, `meta`
+`sale_sheet`, `movement`, `daily_movement_reports`, `daily_movement`,
+`daily_movement_applied`, `counts`, `links`, `audit_log`, `meta`
 (see `store.py`). Runtime files are git-ignored: `copos-bridge.db*`,
 `copos-mapping.json`, `copos-out/`, `__pycache__/`.
 
@@ -502,25 +524,26 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | --- | --- |
 | `copos_formats.py` | Tab-delimited codecs for all CoPOS layouts + TLOG field names/parser/writer + file-kind detection |
 | `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
-| `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, counts, sale sheet, links, audit |
+| `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, daily movement reports/rows/applied deltas, counts, sale sheet, links, audit |
+| `daily_movement.py` | Option 3.21 daily movement preview/apply: local inventory sales + spoilage deductions, FIFO lot reconciliation, `entry_mode='spoilage'` thrown-away markers, per-period delta idempotency, BackupLedger snapshot |
 | `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports, read-only per-UPC lookup (`lookup_copos_items`) |
 | `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
 | `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
-| `fixtures/` | Synthetic fixture packs `pack-basic` and `pack-edge` with `manifest.json` hashes/expected kinds |
+| `fixtures/` | Synthetic fixture packs `pack-basic`, `pack-edge`, and `pack-daily-movement` (Option 3.21 daily movement/spoilage report) with `manifest.json` hashes/expected kinds |
 | `bridge_app.py` | GUI launcher: PySide6 (`copos_bridge_qt/`) by default; legacy Tk UI via `--legacy-tk` / `GROCERY_UI=tk` |
 | `copos_bridge_qt/` | PySide6 UI package (Export → CoPOS / Import ← CoPOS / Amend CoPOS DB tabs, dialogs, logic bridge, tests) |
 | `suiteqt/` | Shared PySide6 framework (theme, models, widgets, dialogs, workers, workflow UI, upstream resolver, tests) |
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 50 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
+| `test_copos_bridge.py` | 63 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, daily movement parse/preview/apply/idempotency/parity/CLI/GUI, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 50 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 63 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

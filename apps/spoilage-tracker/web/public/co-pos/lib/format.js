@@ -76,6 +76,43 @@ export const MOVEMENT_COLUMNS = [
   ["sold_6mo", "Sold last 6 months"], ["sold_3mo", "Sold last 3 months"],
   ["sold_30d", "Sold last 30 days"], ["inactive", "Inactive"],
 ];
+// CoPOS Option 3.21 Daily Sales (Movement) By Item report (44 columns).
+export const DAILY_MOVEMENT_COLUMNS = [
+  ["code", "Item Code"], ["description", "Item Description"], ["brand", "Brand"],
+  ["pack_size", "Pack Size"], ["vendor_code", "Vendor Code"], ["vendor_sku", "Vendor SKU"],
+  ["category_code", "Category Code"], ["department", "Department"],
+  ["item_location", "Item Location"], ["current_unit_srp", "Current Unit SRP"],
+  ["current_unit_cost", "Current Unit Cost"], ["applied_margin", "Applied Margin"],
+  ["avg_srp", "Avg SRP"], ["avg_cost", "Avg Cost"], ["qty_sold", "Qty Sold"],
+  ["qty_sold_on_sale", "Qty Sold (While On Sale)"], ["total_srp", "Total SRP"],
+  ["total_cogs", "Total COGS"], ["gross_profit", "Gross Profit"],
+  ["gross_profit_regular", "Gross Profit (Regular)"],
+  ["gross_profit_on_sale", "Gross Profit (On Sale)"], ["achieved_margin", "Achieved Margin"],
+  ["member_avg_srp", "Member Avg SRP"], ["member_qty_sold", "Member Qty Sold"],
+  ["member_total_srp", "Member Total SRP"], ["member_total_cogs", "Member Total COGS"],
+  ["member_gross_profit", "Member Gross Profit"],
+  ["member_achieved_margin", "Member Achieved Margin"],
+  ["non_member_avg_srp", "Non-Member Avg SRP"], ["non_member_qty_sold", "Non-Member Qty Sold"],
+  ["non_member_total_srp", "Non-Member Total SRP"],
+  ["non_member_total_cogs", "Non-Member Total COGS"],
+  ["non_member_gross_profit", "Non-Member Gross Profit"],
+  ["non_member_achieved_margin", "Non-Member Achieved Margin"],
+  ["last_sold_on", "Last Sold On"], ["gen_sale_price", "Gen Sale Price"],
+  ["gen_sale_starts", "Gen Sale Starts"], ["gen_sale_ends", "Gen Sale Ends"],
+  ["mo_sale_price", "M/O Sale Price"], ["mo_sale_starts", "M/O Sale Starts"],
+  ["mo_sale_ends", "M/O Sale Ends"], ["qty_low", "Qty Low"], ["qty_spoiled", "Qty Spoiled"],
+  ["qty_case", "Qty/Case"],
+];
+export const DAILY_MOVEMENT_NUMERIC_KEYS = new Set([
+  "current_unit_srp", "current_unit_cost", "applied_margin", "avg_srp", "avg_cost",
+  "qty_sold", "qty_sold_on_sale", "total_srp", "total_cogs", "gross_profit",
+  "gross_profit_regular", "gross_profit_on_sale", "achieved_margin",
+  "member_avg_srp", "member_qty_sold", "member_total_srp", "member_total_cogs",
+  "member_gross_profit", "member_achieved_margin", "non_member_avg_srp",
+  "non_member_qty_sold", "non_member_total_srp", "non_member_total_cogs",
+  "non_member_gross_profit", "non_member_achieved_margin", "gen_sale_price",
+  "mo_sale_price", "qty_low", "qty_spoiled", "qty_case",
+]);
 export const TLOG_LAYOUTS = {
   SH: ["txn_type", "record_type", "sale_date", "sale_no", "gross_sale", "voided", "total_discount", "basic_member_discount", "worker_member_discount", "senior_discount", "employee_discount", "other_discount", "total_coupons", "manufacturer_coupons", "store_coupons", "total_sale", "sales_tax_total", "sales_tax_high", "sales_tax_low", "net_sale", "taxable_sales", "taxable_high", "taxable_low", "cash_paid_in", "cash_back", "check_paid_in", "credit_card_paid_in", "gift_cert_paid_in", "ebt_paid_in", "fees_paid_in", "charged_to_iou", "sale_time", "items_in_sale", "seconds_to_ring", "register_session", "cashier", "register_no", "member_no", "member_internal", "check_no", "gift_cert_purchased", "deposits_paid_in", "deposits_paid_out", "credit_card_code", "credit_card_internal", "amount_charged_cc", "non_member_surcharge", "iou_paid", "iou_written_off", "iou_credit", "pct_basic_member_discount", "pct_senior_discount", "pct_worker_discount", "pct_employee_discount", "pct_other_discount", "reserved_56", "uncollected_sales_tax", "total_if_tax_collected", "total_if_low_tax", "total_if_high_tax", "tax_exempt_entity", "iou_repaid", "iou_repaid_pointer", "equity_paid_in", "equity_paid_date", "reserved_66", "base_payment", "repeating_fee", "equity_segment", "non_equity_segment", "member_join_flag", "member_join_cashier", "savings_on_sale_items", "special_order_deposit_used", "customer_internal", "special_ordered_items", "cogs", "gross_profit", "void_flag", "voided_by", "special_order_deposit_later", "zip_code", "periodic_discount", "periodic_discount_type", "donated_discount", "donated_discount_bucket", "wic_paid_in", "wic_coupons", "patronage_accrued", "donations_paid", "special_order_balance_used", "special_order_deposit_collected", "special_order_deposit_returned", "bag_charges", "rerun_from_void", "paper_gift_cert_code", "import_flag", "consignee_reimburse", "attached_member_internal", "variable_day_member_flag", "fixed_one_time_discount", "storewide_coupon", "storewide_coupon_type", "delivery_charge"],
   SL: ["txn_type", "record_type", "sale_date", "sale_no", "item_code", "item_internal", "units_of_sale", "department", "category_code", "category_internal", "food_item", "random_weight", "base_price", "price_used", "sale_indicator", "qty_sold", "extension", "sales_tax", "low_rate_tax_ind", "item_coupon_amount", "coupon_type", "variable_coupon_amount", "special_order_no", "special_order_items_received", "special_order_contract_price", "cogs", "gross_profit", "price_override", "price_increment", "bottle_deposit_increment", "wic_coupon_amount", "qty_pack", "singles_price", "line_discount_suppression", "sales_tax_adjustment", "price_overwritten_units"],
@@ -670,12 +707,19 @@ export function detectTextKind(fileName, text) {
   for (const [re, kind] of rowsPat) if (re.test(base)) return kind;
   const lines = String(text ?? "").split(/\r?\n/).filter((l) => l.trim()).slice(0, 20);
   for (const line of lines) {
+    const plain = line.trim().toLowerCase();
+    if (plain.includes("daily sales (movement) by item")) return "daily_movement";
+  }
+  for (const line of lines) {
     const cells = splitTsvLine(line);
     if (cells.length >= 20 && (cells[0] === "S" || cells[0] === "R") && (cells[1] === "H" || cells[1] === "L")) return "tlog";
   }
   for (const line of lines) {
     const cells = splitTsvLine(line).map(normHeaderLabel).map((x) => x.replace(/\s+/g, ""));
     if (!cells.length) continue;
+    if (cells.includes("qtysold") && cells.includes("qtyspoiled")) return "daily_movement";
+    if (cells[0] === "itemcode" && (cells.includes("soldlast6months") || cells.includes("itemmovement"))) return "movement";
+    if (cells.includes("achievedmargin") && cells.includes("soldlast6months")) return "movement";
     if (cells[0] === "upcplu" || cells[0] === "upc") {
       if (cells.includes("itemcategorycode") || cells.includes("department")) return "items";
       if (cells.includes("startdate") || cells.includes("startson")) return "sale_file";

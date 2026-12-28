@@ -19,6 +19,7 @@ header row so the format is self-describing.
 
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import re
 
@@ -154,6 +155,68 @@ MOVEMENT_COLUMNS = [
     ("sold_30d", "Sold last 30 days"),
     ("inactive", "Inactive"),
 ]
+
+# Option 3.21 "Source Daily Sales (Movement) By Item" report (44 columns).
+# Rows cover one sales period and add daily Qty Sold / Qty Spoiled figures to
+# the older 18-column six-month item-movement template above.
+DAILY_MOVEMENT_COLUMNS = [
+    ("code", "Item Code"),
+    ("description", "Item Description"),
+    ("brand", "Brand"),
+    ("pack_size", "Pack Size"),
+    ("vendor_code", "Vendor Code"),
+    ("vendor_sku", "Vendor SKU"),
+    ("category_code", "Category Code"),
+    ("department", "Department"),
+    ("item_location", "Item Location"),
+    ("current_unit_srp", "Current Unit SRP"),
+    ("current_unit_cost", "Current Unit Cost"),
+    ("applied_margin", "Applied Margin"),
+    ("avg_srp", "Avg SRP"),
+    ("avg_cost", "Avg Cost"),
+    ("qty_sold", "Qty Sold"),
+    ("qty_sold_on_sale", "Qty Sold (While On Sale)"),
+    ("total_srp", "Total SRP"),
+    ("total_cogs", "Total COGS"),
+    ("gross_profit", "Gross Profit"),
+    ("gross_profit_regular", "Gross Profit (Regular)"),
+    ("gross_profit_on_sale", "Gross Profit (On Sale)"),
+    ("achieved_margin", "Achieved Margin"),
+    ("member_avg_srp", "Member Avg SRP"),
+    ("member_qty_sold", "Member Qty Sold"),
+    ("member_total_srp", "Member Total SRP"),
+    ("member_total_cogs", "Member Total COGS"),
+    ("member_gross_profit", "Member Gross Profit"),
+    ("member_achieved_margin", "Member Achieved Margin"),
+    ("non_member_avg_srp", "Non-Member Avg SRP"),
+    ("non_member_qty_sold", "Non-Member Qty Sold"),
+    ("non_member_total_srp", "Non-Member Total SRP"),
+    ("non_member_total_cogs", "Non-Member Total COGS"),
+    ("non_member_gross_profit", "Non-Member Gross Profit"),
+    ("non_member_achieved_margin", "Non-Member Achieved Margin"),
+    ("last_sold_on", "Last Sold On"),
+    ("gen_sale_price", "Gen Sale Price"),
+    ("gen_sale_starts", "Gen Sale Starts"),
+    ("gen_sale_ends", "Gen Sale Ends"),
+    ("mo_sale_price", "M/O Sale Price"),
+    ("mo_sale_starts", "M/O Sale Starts"),
+    ("mo_sale_ends", "M/O Sale Ends"),
+    ("qty_low", "Qty Low"),
+    ("qty_spoiled", "Qty Spoiled"),
+    ("qty_case", "Qty/Case"),
+]
+
+DAILY_MOVEMENT_NUMERIC_KEYS = {
+    "current_unit_srp", "current_unit_cost", "applied_margin", "avg_srp",
+    "avg_cost", "qty_sold", "qty_sold_on_sale", "total_srp", "total_cogs",
+    "gross_profit", "gross_profit_regular", "gross_profit_on_sale",
+    "achieved_margin", "member_avg_srp", "member_qty_sold",
+    "member_total_srp", "member_total_cogs", "member_gross_profit",
+    "member_achieved_margin", "non_member_avg_srp", "non_member_qty_sold",
+    "non_member_total_srp", "non_member_total_cogs",
+    "non_member_gross_profit", "non_member_achieved_margin",
+    "gen_sale_price", "mo_sale_price", "qty_low", "qty_spoiled", "qty_case",
+}
 
 LOCATION_COLUMNS = [
     ("code", "Location Code"),
@@ -545,6 +608,156 @@ def parse_movement_text(text: str) -> list[dict]:
     return out
 
 
+def _parse_report_date(raw: str) -> str:
+    """Parse CoPOS report dates like 'Dec 26, 2026' or '12/26/2026' to ISO."""
+    s = re.sub(r"\s+", " ", str(raw or "").strip())
+    if not s:
+        return ""
+    # Drop trailing weekday text (e.g. "Dec 26, 2026 Sat").
+    s = re.sub(r"\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)$", "", s, flags=re.I)
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return _dt.datetime.strptime(s, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return ""
+
+
+def _parse_report_created(raw: str) -> str:
+    """Parse 'Sat Dec 26, 2026 at 6:07 PM' to ISO minute timestamp."""
+    s = re.sub(r"\s+", " ", str(raw or "").strip())
+    for fmt in ("%a %b %d, %Y at %I:%M %p", "%b %d, %Y at %I:%M %p",
+                "%a %b %d, %Y at %H:%M", "%b %d, %Y at %H:%M"):
+        try:
+            return _dt.datetime.strptime(s, fmt).isoformat(timespec="minutes")
+        except ValueError:
+            continue
+    return ""
+
+
+def parse_daily_movement_report(text: str) -> dict:
+    """Parse the CoPOS Option 3.21 Daily Sales (Movement) By Item report.
+
+    Returns ``{"metadata": {...}, "rows": [...], "totals": {...}}``.  The
+    period end date (``thru_date``) is the daily movement date used by the
+    inventory sales deduction and spoilage throw-away marker.
+    """
+    lines = text.splitlines()
+    header_idx = None
+    col_keys: list[str | None] = []
+    header_map = _header_lookup(DAILY_MOVEMENT_COLUMNS)
+    keys = [k for k, _ in DAILY_MOVEMENT_COLUMNS]
+    for i, line in enumerate(lines[:40]):
+        cells = [_norm_label(c) for c in _split_tsv_line(line)]
+        if not cells or cells[0] != "item code":
+            continue
+        if "qty sold" not in cells or "qty spoiled" not in cells:
+            continue
+        header_idx = i
+        col_keys = [header_map.get(cell) for cell in cells]
+        # Preserve duplicate/unknown columns positionally when spec matches.
+        if len(col_keys) < len(keys):
+            col_keys += keys[len(col_keys):]
+        break
+    if header_idx is None:
+        raise ValueError("Daily movement report header (Item Code + Qty Sold + Qty Spoiled) was not found.")
+
+    meta: dict = {
+        "title": "", "created_on": "", "created_on_raw": "", "sorted_by": "",
+        "from_date": "", "to_date": "", "from_date_raw": "", "to_date_raw": "",
+        "vendor_filter": "", "brand_filter": "", "category_filter": "",
+        "departments": "", "basis": "", "include_spoilage_figures": False,
+        "include_sale_sales": False, "summary": {},
+    }
+    for line in lines[:header_idx]:
+        clean = line.strip()
+        low = clean.lower()
+        if low.startswith("source "):
+            meta["title"] = clean
+        elif low.startswith("created on "):
+            meta["created_on_raw"] = clean[len("Created On "):].strip()
+            meta["created_on"] = _parse_report_created(meta["created_on_raw"])
+        elif low.startswith("sorted by "):
+            meta["sorted_by"] = clean[len("Sorted By "):].strip()
+        elif low.startswith("from date "):
+            meta["from_date_raw"] = clean[len("From Date "):].strip()
+            meta["from_date"] = _parse_report_date(meta["from_date_raw"])
+        elif low.startswith("thru date "):
+            meta["to_date_raw"] = clean[len("Thru Date "):].strip()
+            meta["to_date"] = _parse_report_date(meta["to_date_raw"])
+        elif low.startswith("for vendor "):
+            meta["vendor_filter"] = clean[len("For Vendor "):].strip()
+        elif low.startswith("for brand "):
+            meta["brand_filter"] = clean[len("For Brand "):].strip()
+        elif low.startswith("for category "):
+            meta["category_filter"] = clean[len("For Category "):].strip()
+        elif low.startswith("for dept(s) "):
+            meta["departments"] = clean[len("For Dept(s) "):].strip()
+        elif low.startswith("use: "):
+            meta["basis"] = clean[len("Use: "):].strip()
+        elif low == "include spoilage figures":
+            meta["include_spoilage_figures"] = True
+        elif low == "incl s/o sales":
+            meta["include_sale_sales"] = True
+        elif clean.startswith("#Sold") or low.startswith("#sold"):
+            meta["summary"]["qty_sold"] = _to_float(clean.split(None, 1)[-1])
+        elif clean.startswith("$Sold"):
+            meta["summary"]["sales_amount"] = _to_float(clean.split(None, 1)[-1])
+        elif clean.startswith("$Cost"):
+            meta["summary"]["cost_amount"] = _to_float(clean.split(None, 1)[-1])
+        elif clean.startswith("$Profit"):
+            meta["summary"]["profit_amount"] = _to_float(clean.split(None, 1)[-1])
+        elif low.startswith("avg margin"):
+            meta["summary"]["avg_margin"] = _to_float(clean.split(None, 2)[-1])
+
+    rows: list[dict] = []
+    totals: dict = {}
+    string_keys = set(keys) - DAILY_MOVEMENT_NUMERIC_KEYS
+    for line in lines[header_idx + 1:]:
+        if not line.strip():
+            continue
+        cells = _split_tsv_line(line)
+        if not cells or not any(cells):
+            continue
+        if _norm_label(cells[0]).startswith("report totals"):
+            for col, cell in enumerate(cells):
+                key = col_keys[col] if col < len(col_keys) else None
+                if not key:
+                    continue
+                totals[key] = cell if key in string_keys else _to_float(cell)
+            continue
+        row: dict = {}
+        for col, cell in enumerate(cells):
+            key = col_keys[col] if col < len(col_keys) else None
+            if not key:
+                continue
+            if key in DAILY_MOVEMENT_NUMERIC_KEYS:
+                row[key] = _to_float(cell)
+            else:
+                row[key] = cell.strip()
+        code = str(row.get("code") or "").strip().lstrip("'").strip()
+        if not code:
+            continue
+        row["code"] = code
+        row["description"] = str(row.get("description") or "").strip().lstrip("'").strip()
+        row["qty_sold"] = row.get("qty_sold") or 0.0
+        row["qty_spoiled"] = row.get("qty_spoiled") or 0.0
+        for date_key in ("last_sold_on", "gen_sale_starts", "gen_sale_ends",
+                         "mo_sale_starts", "mo_sale_ends"):
+            raw = str(row.get(date_key) or "").strip()
+            if raw:
+                iso = _parse_report_date(raw)
+                if iso:
+                    row[date_key] = iso
+        rows.append(row)
+
+    if not meta.get("from_date") or not meta.get("to_date"):
+        raise ValueError("Daily movement report must include From Date and Thru Date.")
+    if meta["from_date"] > meta["to_date"]:
+        raise ValueError("Daily movement report From Date is after Thru Date.")
+    return {"metadata": meta, "rows": rows, "totals": totals}
+
+
 def parse_locations_text(text: str) -> list[dict]:
     rows = parse_table_text(text, LOCATION_COLUMNS)
     out = []
@@ -764,6 +977,15 @@ def detect_kind(path: str) -> str:
         if not cells:
             continue
         cset = set(cells)
+        # Option 3.21 daily sales/movement report (44 columns) has Qty Sold +
+        # Qty Spoiled, which distinguishes it from both the 18-column
+        # six-month movement report and the older templates.
+        if "qty sold" in cset and "qty spoiled" in cset:
+            return "daily_movement"
+        if "item code" in cells[0:1] and "item description" in cset and "qty sold" in cset:
+            return "daily_movement"
+        if any("daily sales (movement) by item" in c for c in cells):
+            return "daily_movement"
         if "item code" in cells[0:1] and ("sold last 6 months" in cset or "item movement" in cells[0]):
             return "movement"
         if "sold last 6 months" in cset or "achieved margin" in cset:

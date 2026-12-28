@@ -11,10 +11,15 @@ import { actorLabel, logActivity } from "./users.js";
 export const UNKNOWN_EXPIRY_DATE = "9999-12-31";
 export const INVENTORY_OVERRIDE_NOTE = "Inventory override — verify expiration date";
 
+function isStockLot(row) {
+  return String((row && row.entry_mode) || "").trim().toLowerCase() !== "spoilage";
+}
+
 /** Sum remaining (non-thrown) lot units by location for one UPC. */
 export function stockTotalsFromRows(rows) {
   const out = { shelf: 0, backstock: 0, total: 0 };
   for (const row of rows || []) {
+    if (!isStockLot(row)) continue; // informational daily spoilage markers
     const qty = Math.max(0, Number(row.quantity || 0) - Number(row.thrown_away || 0));
     const loc = String(row.location || "").trim().toLowerCase() === "shelf"
       ? "shelf" : "backstock";
@@ -26,7 +31,7 @@ export function stockTotalsFromRows(rows) {
 
 export async function spoilageStockTotals(env, upc) {
   const res = await env.DB.prepare(
-    "SELECT location, quantity, thrown_away FROM expirations WHERE upc = ? AND deleted = 0"
+    "SELECT location, quantity, thrown_away, entry_mode FROM expirations WHERE upc = ? AND deleted = 0"
   ).bind(String(upc || "")).all();
   return stockTotalsFromRows(res.results || []);
 }
@@ -171,7 +176,7 @@ export async function reconcileSpoilageStockFromInventory(env, {
         WHERE upc = ? AND deleted = 0
         ORDER BY expiration_date ASC, id ASC`
     ).bind(code).all();
-    const rows = res.results || [];
+    const rows = (res.results || []).filter(isStockLot);
     if (!rows.length && !create) {
       return {
         ok: true, changed: false, skipped: true, upc: code,
@@ -305,7 +310,7 @@ export async function reconcileSpoilageStockFromInventory(env, {
       `SELECT * FROM expirations WHERE upc = ? AND deleted = 0
         ORDER BY expiration_date ASC, id ASC`
     ).bind(code).all();
-    const afterRows = afterRes.results || [];
+    const afterRows = (afterRes.results || []).filter(isStockLot);
     const totals = stockTotalsFromRows(afterRows);
     let src = source;
     for (const r of afterRows) { if (!src && r.source_db) src = String(r.source_db); }
@@ -335,7 +340,7 @@ export async function handleSpoilageStock(env, url) {
     return apiError("bad_input", "UPC/EAN must contain digits only.", 400);
   }
   const res = await env.DB.prepare(
-    `SELECT location, quantity, thrown_away, source_db
+    `SELECT location, quantity, thrown_away, source_db, entry_mode
        FROM expirations WHERE upc = ? AND deleted = 0`
   ).bind(upc).all();
   const rows = res.results || [];

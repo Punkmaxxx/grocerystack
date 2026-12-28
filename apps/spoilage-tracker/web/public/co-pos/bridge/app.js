@@ -11,6 +11,7 @@ import {
   compareCounts, tlogSummary, resolveFieldSelection, fieldSelectionLabel, FIELD_SPECS,
   ALL_IMPORT_FIELDS,
 } from "../lib/plan.js";
+import { parseDailyMovementReport } from "../lib/daily.js";
 import { parseCoposItemXlsx } from "../lib/xlsx.js";
 import {
   AMEND_GROUPS_INFO, AMEND_KIND_LABELS, SUPPORTED_AMEND_KINDS,
@@ -28,6 +29,7 @@ const state = {
   exportResult: null, previewKey: "categories",
   tab: "export",
   importData: null, importPlan: null, countsPreview: null,
+  dailyPreview: null, dailyDbSlugs: null,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -332,11 +334,18 @@ function clearPlan() {
   if ($("countsSummary")) $("countsSummary").innerHTML = "";
   if ($("countsTableWrap")) $("countsTableWrap").innerHTML = "";
   if ($("countsMeta")) $("countsMeta").textContent = "";
+  state.dailyPreview = null;
+  state.dailyDbSlugs = null;
+  if ($("applyDailyBtn")) $("applyDailyBtn").disabled = true;
+  if ($("dailySummary")) $("dailySummary").innerHTML = "";
+  if ($("dailyTableWrap")) $("dailyTableWrap").innerHTML = "";
+  if ($("dailyMeta")) $("dailyMeta").textContent = "";
 }
 
 function clearImportPanels() {
   $("itemsImportOptions").classList.add("hidden");
   $("countsImportOptions").classList.add("hidden");
+  if ($("dailyMovementOptions")) $("dailyMovementOptions").classList.add("hidden");
   $("passiveImportInfo").classList.add("hidden");
   $("importFileSummary").innerHTML = "";
   $("passiveInfoBody").innerHTML = "";
@@ -419,6 +428,15 @@ async function handleImportFile(file) {
       logLine(`Sale file parsed: ${rows.length} row(s) (reference summary; sale prices can be exported/imported via item files).`);
       renderImportFileSummary();
       notice(`Sale file parsed: ${rows.length} row(s). Reference summary shown below.`);
+    } else if (kind === "daily_movement") {
+      const parsed = parseDailyMovementReport(text);
+      state.importData = {
+        kind: "daily_movement", rows: parsed.rows, metadata: parsed.metadata,
+        totals: parsed.totals, fileName: file.name, rawCount: parsed.rows.length,
+      };
+      logLine(`Daily movement report parsed: ${parsed.rows.length} row(s), period ${parsed.metadata.from_date} → ${parsed.metadata.to_date}, Qty Sold ${parsed.metadata.summary?.qty_sold ?? "?"}, Qty Spoiled ${parsed.rows.reduce((s, r) => s + (Number(r.qty_spoiled) || 0), 0)}.`);
+      renderImportFileSummary();
+      notice(`Daily movement parsed: ${parsed.rows.length} row(s). Preview daily movement before applying.`);
     } else if (kind === "movement") {
       const rows = parseMovementText(text);
       state.importData = { kind: "movement", rows, fileName: file.name, rawCount: rows.length };
@@ -461,6 +479,11 @@ function renderImportFileSummary() {
   } else if (d.kind === "counts") {
     $("countsImportOptions").classList.remove("hidden");
     $("countsMeta").textContent = `${d.rows.length} count row(s) · file month ${d.month || "(current)"}`;
+  } else if (d.kind === "daily_movement") {
+    $("dailyMovementOptions").classList.remove("hidden");
+    const spoiled = d.rows.reduce((s, r) => s + (Number(r.qty_spoiled) || 0), 0);
+    $("dailyMeta").textContent = `${d.rows.length} row(s) · period ${d.metadata.from_date} → ${d.metadata.to_date} · Qty Sold ${d.metadata.summary?.qty_sold ?? "?"} · Qty Spoiled ${spoiled} · choose database scope above, then Preview daily movement`;
+    if (!canWrite()) notice("Daily movement parsed, but your account is read-only — applying is disabled.", true);
   } else if (d.kind === "tlog") {
     $("passiveImportInfo").classList.remove("hidden");
     const sm = d.summary || {};
@@ -608,6 +631,103 @@ async function applyPlan() {
   } finally {
     state.busy = false;
     $("applyPlanBtn").disabled = true;
+  }
+}
+
+async function previewDailyMovement() {
+  const d = state.importData;
+  if (!d || d.kind !== "daily_movement") return;
+  const scope = [...state.selectedDbs];
+  if (!scope.length) { notice("Select at least one database in '2. Databases to update'.", true); return; }
+  if (!canWrite()) { notice("Preview/apply daily movement requires inventory write permission.", true); return; }
+  try {
+    logLine("Previewing daily movement against cloud inventory…");
+    const res = await auth.api("/api/copos/bridge/import/daily-movement/preview", {
+      method: "POST",
+      body: {
+        period_start: d.metadata.from_date, period_end: d.metadata.to_date,
+        metadata: d.metadata, totals: d.totals, rows: d.rows,
+        source_file: d.fileName, db_slugs: scope,
+      },
+    });
+    state.dailyPreview = res;
+    state.dailyDbSlugs = scope;
+    const t = res.totals || {};
+    const markerCount = res.markers.filter((m) => Number(m.spoiled_units) > 0).length;
+    $("dailySummary").innerHTML = [
+      ["Rows", t.rows], ["Matched", t.matched], ["Not found", t.not_found],
+      ["Rows to change", t.updates], ["Already applied", t.unchanged],
+      ["Qty Sold", t.qty_sold], ["Qty Spoiled", t.qty_spoiled],
+      ["Stock sales −", t.stock_sales_units], ["Stock spoilage −", t.stock_spoiled_units],
+      ["Units before → after", `${t.stock_units_before} → ${t.stock_units_after}`],
+      ["Spoilage markers", markerCount],
+    ].map(([k, v]) => `<div class="summary-card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
+    const scopeLabels = scope.map((s) => state.catalog.databases.find((x) => x.slug === s)?.label || s).join(", ");
+    $("dailyMeta").textContent = `${t.rows} row(s) · ${res.period_start} → ${res.period_end} · databases: ${scopeLabels} · ${t.updates} inventory row(s) to change · ${markerCount} spoilage thrown-away marker(s)`;
+    const shown = res.entries.slice(0, 300);
+    $("dailyTableWrap").innerHTML = shown.length ? `<table class="counts-table">
+      <thead><tr><th>Code</th><th>Status</th><th>Local product</th><th>Current</th><th>Target</th><th>Sold</th><th>Spoiled</th><th>DB</th></tr></thead>
+      <tbody>${shown.map((e) => {
+        const status = e.status === "not_found" ? `<span class="status-pill status-unchanged">not found</span>`
+          : e.status === "unchanged" ? `<span class="status-pill status-matched">unchanged</span>`
+            : `<span class="status-pill status-conflict">update</span>`;
+        return `<tr>
+          <td class="mono">${esc(e.code)}</td><td>${status}</td>
+          <td title="${esc(e.title || e.description || "")}">${e.local ? `${esc(e.local.db)} · ${esc(e.local.upc)} — ${esc(e.title || "")}` : "—"}</td>
+          <td>${e.local ? esc(e.current_qty) : "—"}</td>
+          <td>${e.local ? esc(e.target_qty) : "—"}</td>
+          <td>${esc(e.sold_units)}</td><td>${esc(e.spoiled_units)}</td>
+          <td>${e.local ? esc(e.local.db) : "—"}</td>
+        </tr>`;
+      }).join("")}</tbody></table>${res.entries_total > shown.length ? `<div class="wrap-more">Showing first ${shown.length} of ${res.entries_total} rows.</div>` : ""}`
+      : `<div class="wrap-more">No daily movement rows.</div>`;
+    $("applyDailyBtn").disabled = !canWrite() || (!t.updates && !markerCount);
+    notice("Daily movement previewed — review and apply; stock and spoilage update together.");
+    logLine(`Daily movement preview: matched ${t.matched}, not found ${t.not_found}, updates ${t.updates}, unchanged ${t.unchanged}, spoilage markers ${markerCount}.`);
+  } catch (err) {
+    notice(err.message || "Could not preview daily movement.", true);
+    logLine(`ERROR: ${err.message || err}`);
+  }
+}
+
+async function applyDailyMovement() {
+  const d = state.importData;
+  if (!d || d.kind !== "daily_movement" || !state.dailyPreview || !canWrite() || state.busy) return;
+  if (!confirm(`Apply daily movement ${state.dailyPreview.period_start} → ${state.dailyPreview.period_end}?\n\nThis subtracts Qty Sold + Qty Spoiled from matched inventory rows and records Qty Spoiled as thrown away in Spoilage Tracker. Background snapshot/audit trails are saved.`)) return;
+  state.busy = true;
+  $("applyDailyBtn").disabled = true;
+  const rows = d.rows;
+  const markerSet = (state.dailyPreview.markers || []).map((m) => m.upc);
+  let updated = 0, unchanged = 0, notFound = 0, missing = 0, markers = 0, reconciled = 0;
+  try {
+    logLine(`Applying daily movement ${state.dailyPreview.period_start} → ${state.dailyPreview.period_end} in batches…`);
+    for (let i = 0; i < rows.length; i += 100) {
+      const chunk = rows.slice(i, i + 100);
+      const final = i + 100 >= rows.length;
+      const res = await auth.api("/api/copos/bridge/import/daily-movement", {
+        method: "POST",
+        body: {
+          period_start: d.metadata.from_date, period_end: d.metadata.to_date,
+          metadata: d.metadata, totals: d.totals, source_file: d.fileName,
+          rows: chunk, db_slugs: state.dailyDbSlugs || [...state.selectedDbs],
+          final, ...(final ? { marker_set: markerSet } : {}),
+        },
+      });
+      updated += res.updated || 0; unchanged += res.unchanged || 0;
+      notFound += res.not_found || 0; missing += res.missing_local || 0;
+      markers += res.spoilage_markers || 0; reconciled += res.spoilage_reconciled || 0;
+      logLine(`  ${Math.min(i + 100, rows.length)}/${rows.length} — inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, spoilage markers ${markers}`);
+    }
+    logLine(`DONE — daily movement applied: inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, missing local ${missing}, spoilage markers changed ${markers}, lots reconciled ${reconciled}.`);
+    notice(`Daily movement applied: ${updated} inventory row(s) updated, ${markers} spoilage marker change(s), ${reconciled} lot set(s) reconciled.`);
+    state.dailyPreview = null;
+    await loadCatalog(true);
+  } catch (err) {
+    logLine(`ERROR: ${err.message || err}`);
+    notice(err.message || "Daily movement apply failed.", true);
+  } finally {
+    state.busy = false;
+    $("applyDailyBtn").disabled = true;
   }
 }
 
@@ -1112,6 +1232,8 @@ function bindEventsOnce() {
   $("applyPlanBtn").addEventListener("click", applyPlan);
   $("previewCountsBtn").addEventListener("click", previewCounts);
   $("applyCountsBtn").addEventListener("click", applyCounts);
+  if ($("previewDailyBtn")) $("previewDailyBtn").addEventListener("click", previewDailyMovement);
+  if ($("applyDailyBtn")) $("applyDailyBtn").addEventListener("click", applyDailyMovement);
   $("amendFile").addEventListener("change", (ev) => {
     const f = ev.target.files?.[0];
     if (f) {

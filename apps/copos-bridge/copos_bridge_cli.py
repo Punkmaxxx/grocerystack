@@ -17,12 +17,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import backups as bk
 import copos_formats as fmt
+import daily_movement as dm
 import translator as tr
 from store import BridgeStore
 
@@ -37,6 +39,128 @@ def _store(args) -> BridgeStore:
 
 def _barcode_dir(args) -> str:
     return args.barcode_dir or tr.default_barcode_dir()
+
+
+def _spoilage_db(args) -> str:
+    explicit = getattr(args, "spoilage_db", None)
+    if explicit:
+        return os.path.abspath(os.path.expanduser(str(explicit)))
+    env = os.environ.get("SPOILAGE_STORE")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    sibling = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "spoilage-tracker", "spoilage.db")
+    return sibling
+
+
+def cmd_import_daily_movement(args) -> int:
+    """Import + preview/apply CoPOS Option 3.21 daily sales/spoilage reports."""
+    store = _store(args)
+    try:
+        imported = []
+        for path in args.files:
+            res = tr.import_daily_movement_file(path, store)
+            imported.append(res)
+            print(f"{os.path.basename(path)} → daily movement {res['period_start']} → "
+                  f"{res['period_end']}: {res['parsed']} row(s), "
+                  f"Qty Sold {res['qty_sold']:g}, Qty Spoiled {res['qty_spoiled']:g}")
+        bdir = _barcode_dir(args)
+        catalog = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(catalog, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        scoped = tr.filter_catalog(catalog, scope) if scope is not None else catalog
+        preview = dm.build_daily_movement_preview(
+            store, scoped, db_slugs=scope, period_end=getattr(args, "date", None),
+            spoilage_path=_spoilage_db(args))
+        t = preview["totals"]
+        print(f"Daily movement {preview['period_start']} → {preview['period_end']}: "
+              f"rows {t['rows']} · matched {t['matched']} · not found {t['not_found']}")
+        print(f"  Qty Sold {t['qty_sold']:g} (matched {t['matched_qty_sold']:g}) · "
+              f"Qty Spoiled {t['qty_spoiled']:g} (matched {t['matched_qty_spoiled']:g})")
+        print(f"  Inventory: {t['updates']} row(s) to change, {t['unchanged']} already applied · "
+              f"{t['stock_units_before']} → {t['stock_units_after']} units "
+              f"(−{t['stock_sales_units']} sales, −{t['stock_spoiled_units']} spoilage)")
+        print(f"  Spoilage marker(s): {len(preview['markers'])} UPC(s) · "
+              f"db available: {preview['spoilage_available']} ({preview['spoilage_path']})")
+        if args.verbose or not args.apply:
+            for e in preview["entries"][:80]:
+                if e["status"] == "not_found":
+                    continue
+                loc = e.get("local") or {}
+                print(f"  {e['code']:<16} {loc.get('db', ''):<22} "
+                      f"qty {e['current_qty']} → {e['target_qty']} "
+                      f"(sold {e['delta_sold_units']:+d}, spoiled {e['delta_spoiled_units']:+d})"
+                      f"{'  [unchanged]' if e['status'] == 'unchanged' else ''}")
+        result = None
+        if args.apply:
+            result = dm.apply_daily_movement(
+                preview, store, bdir, spoilage_path=_spoilage_db(args),
+                source_files=list(args.files), actor="copos-bridge CLI")
+            print(f"Applied daily movement: {result['updated']} inventory row(s) updated, "
+                  f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+                  f"{result['spoilage_markers']} marker change(s); backup {result['backup_dir']}")
+        if args.json:
+            _print_json({"imported": imported, "preview": preview,
+                         **({"applied": result} if result is not None else {})})
+        return 0
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    finally:
+        store.close()
+
+
+def cmd_daily_movement(args) -> int:
+    """Show staged daily movement numbers (report totals + rows)."""
+    store = _store(args)
+    try:
+        reports = store.daily_movement_reports()
+        date = getattr(args, "date", None)
+        if date:
+            reports = [r for r in reports if r.get("period_end") == date]
+        if not reports:
+            print("No daily movement report staged.")
+            if args.json:
+                _print_json({"reports": [], "rows": []})
+            return 0
+        out = []
+        for rep in reports:
+            payload = store.daily_movement_report(rep["period_end"])
+            if not payload:
+                continue
+            rows = payload["rows"]
+            if getattr(args, "upc", None):
+                rows = [r for r in rows if r["item_code"] == args.upc]
+            out.append({
+                "period_start": payload["period_start"],
+                "period_end": payload["period_end"],
+                "metadata": payload["metadata"],
+                "totals": payload["totals"],
+                "rows": rows,
+            })
+            meta = payload["metadata"]
+            totals = payload["totals"]
+            print(f"Daily movement {payload['period_start']} → {payload['period_end']} "
+                  f"({len(rows)} row(s)) · "
+                  f"Qty Sold {totals.get('qty_sold', 0) or 0:g} · "
+                  f"Qty Spoiled {sum(float(r.get('qty_spoiled') or 0) for r in rows):g} · "
+                  f"$Sold {totals.get('total_srp', 0) or 0:g}")
+            if args.verbose:
+                print(f"  Report created {meta.get('created_on', '')}; filters: "
+                      f"{meta.get('vendor_filter', '')} / {meta.get('brand_filter', '')} / "
+                      f"{meta.get('category_filter', '')} / {meta.get('departments', '')}")
+                for r in rows[:80]:
+                    print(f"  {r['item_code']:<16} {str(r.get('description') or '')[:36]:<36} "
+                          f"sold {float(r.get('qty_sold') or 0):g} "
+                          f"spoiled {float(r.get('qty_spoiled') or 0):g}")
+        if args.json:
+            _print_json({"reports": out})
+        return 0
+    finally:
+        store.close()
 
 
 def cmd_status(args) -> int:
@@ -61,6 +185,8 @@ def cmd_status(args) -> int:
         print(f"  Sales / returns : {summary.get('sales_count', 0)} / {summary.get('return_count', 0)}"
               f" (net total {summary.get('sales_total', 0) - summary.get('returns_total', 0):.2f})")
         print(f"  Movement rows   : {len(store.movement())}")
+        print(f"  Daily movement  : {len(store.daily_movement_rows())} row(s) across "
+              f"{len(store.daily_movement_reports())} report(s)")
         print(f"  Count rows      : {len(store.counts())}")
         print(f"  Links           : {len(store.links())}")
     finally:
@@ -448,6 +574,24 @@ def main(argv=None) -> int:
 
     sp = sub.add_parser("fields", help="list importable fields and CoPOS column headings")
     sp.set_defaults(func=cmd_fields)
+
+    sp = sub.add_parser("import-daily-movement",
+                        help="import CoPOS 3.21 daily sales/spoilage report; apply sales + spoilage to inventory")
+    common(sp)
+    sp.add_argument("files", nargs="+")
+    sp.add_argument("--apply", action="store_true",
+                    help="write changes: subtract Qty Sold + Qty Spoiled from inventory and mark spoilage thrown away")
+    sp.add_argument("--spoilage-db", help="local Spoilage Tracker SQLite path (default SPOILAGE_STORE or ../spoilage-tracker/spoilage.db)")
+    sp.add_argument("--date", help="report period end date YYYY-MM-DD when several reports are staged")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only match/update these inventory database labels or slugs (default all)")
+    sp.set_defaults(func=cmd_import_daily_movement)
+
+    sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
+    common(sp)
+    sp.add_argument("--date", help="period end date YYYY-MM-DD")
+    sp.add_argument("--upc", help="filter rows to one item code/UPC")
+    sp.set_defaults(func=cmd_daily_movement)
 
     sp = sub.add_parser("import-tlog", help="import transaction log files (txMMDDYY.TXT)")
     common(sp)
