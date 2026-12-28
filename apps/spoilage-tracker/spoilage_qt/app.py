@@ -4,7 +4,7 @@
 Reuses the real data layer from ``../spoilage-tracker`` (``spoilage_db``,
 ``inventory_parity``) and mirrors the shipping Tk app's dialogs/workflows:
 
-    • Delivery check-in (scan UPC → date + units + location → save)
+    • Delivery check-in (scan UPC → date + shelf stock + backstock → save)
     • Inventory check wizard (location → total → date lots → confirm)
     • Throw away, edit, delete, details (merged shelf/backstock lots + note)
     • Quick admin stock audit, undo history (last edits), expiring report
@@ -402,7 +402,7 @@ class SpoilageMainWindow(QMainWindow):
         self.enter_btn = QPushButton("Enter")
         self.enter_btn.setObjectName("primary")
         self.enter_btn.clicked.connect(self._manual_add)
-        self.scan_hint = QLabel("Delivery: date + units (adds to stock)")
+        self.scan_hint = QLabel("Delivery: date + shelf / backstock (adds to stock)")
         self.scan_hint.setObjectName("hint")
         for w in (mode_label, self.mode_combo, scan_label, self.scan_edit, self.enter_btn, self.scan_hint):
             sr.addWidget(w)
@@ -1121,9 +1121,9 @@ class SpoilageMainWindow(QMainWindow):
                       "enter total units, then add date + unit lots.")
         else:
             self.scan_mode = "delivery"
-            self.scan_hint.setText("Delivery: date + units (adds to stock)")
+            self.scan_hint.setText("Delivery: date + shelf / backstock (adds to stock)")
             self._log("Mode: Delivery check-in — scan UPC, enter expiration date "
-                      "+ units; stock is added automatically.")
+                      "+ shelf stock + backstock; stock is added automatically.")
 
     # ── service operations (shared by dialogs + tests) ───────────────
     def _product_for_row(self, row: dict) -> dict:
@@ -1148,6 +1148,27 @@ class SpoilageMainWindow(QMainWindow):
         except ValueError as exc:
             return False, str(exc)
         return True, rec
+
+    def save_delivery_entry(self, product: dict, date_iso: str,
+                            shelf: int, backstock: int):
+        try:
+            recs = self.store.add_delivery_entry(
+                product["upc"], date_iso, shelf, backstock,
+                product.get("source", ""))
+        except ValueError as exc:
+            return False, str(exc)
+        if not recs:
+            return False, "No delivery lots were saved."
+        first = recs[0]
+        summary = {
+            "entries": recs, "id": first["id"], "upc": first["upc"],
+            "source_db": first.get("source_db", ""),
+            "expiration_date": first["expiration_date"],
+            "quantity": int(shelf) + int(backstock),
+            "shelf_quantity": int(shelf), "backstock_quantity": int(backstock),
+            "location": f"shelf {int(shelf)} · backstock {int(backstock)}",
+        }
+        return True, summary
 
     def apply_throwaway(self, entry_id: int, units: int):
         try:
@@ -1229,8 +1250,12 @@ class SpoilageMainWindow(QMainWindow):
     def _open_entry_dialog(self, product: dict, entry: dict | None = None):
         stock = self.store.stock_by_location(product["upc"])
 
-        def on_save(date_iso: str, qty: int, location: str):
-            return self.save_entry(product, entry, date_iso, qty, location)
+        if entry is None:
+            def on_save(date_iso: str, shelf: int, backstock: int):
+                return self.save_delivery_entry(product, date_iso, shelf, backstock)
+        else:
+            def on_save(date_iso: str, qty: int, location: str):
+                return self.save_entry(product, entry, date_iso, qty, location)
 
         self.modal_open = True
         try:
@@ -1244,16 +1269,35 @@ class SpoilageMainWindow(QMainWindow):
             sync_upc = saved.get("upc") or product.get("upc") or ""
             sync_source = product.get("source") or saved.get("source_db") or ""
             if entry is None:
-                self._log(
-                    f"Logged: {product.get('title') or product['upc']} — "
-                    f"expires {saved['expiration_date']} · stock {saved['quantity']} · "
-                    f"{saved.get('location', 'backstock')} "
-                    f"[{saved.get('source_db', '')}]")
+                if "shelf_quantity" in saved:
+                    split_bits = []
+                    if int(saved.get("shelf_quantity") or 0):
+                        split_bits.append(f"Shelf {int(saved['shelf_quantity'])}")
+                    if int(saved.get("backstock_quantity") or 0):
+                        split_bits.append(f"Backstock {int(saved['backstock_quantity'])}")
+                    detail = " · ".join(split_bits) or f"stock {saved.get('quantity', 0)}"
+                    self._log(
+                        f"Logged: {product.get('title') or product['upc']} — "
+                        f"expires {saved['expiration_date']} · {detail} "
+                        f"[{saved.get('source_db', '')}]")
+                else:
+                    self._log(
+                        f"Logged: {product.get('title') or product['upc']} — "
+                        f"expires {saved['expiration_date']} · stock {saved['quantity']} · "
+                        f"{saved.get('location', 'backstock')} "
+                        f"[{saved.get('source_db', '')}]")
                 self._log(
                     f"Current stock for {product.get('title') or product['upc']}: "
                     f"{self.store.current_stock(product['upc'])} units")
                 qty = int(saved.get('quantity') or 0)
-                self._toast(f"Saved {qty} {'unit' if qty == 1 else 'units'}", "success")
+                if "shelf_quantity" in saved:
+                    shelf_n = int(saved.get("shelf_quantity") or 0)
+                    back_n = int(saved.get("backstock_quantity") or 0)
+                    self._toast(
+                        f"Saved {qty} {'unit' if qty == 1 else 'units'} "
+                        f"(Shelf {shelf_n} · Backstock {back_n})", "success")
+                else:
+                    self._toast(f"Saved {qty} {'unit' if qty == 1 else 'units'}", "success")
             else:
                 self._log(
                     f"Updated entry #{entry['id']}: "

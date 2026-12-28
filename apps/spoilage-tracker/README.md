@@ -8,10 +8,14 @@ escape hatch sharing the light palette): scan a UPC/EAN
 with a standard wireless barcode reader (HID / keyboard-wedge), it matches the
 product in your reference databases, then works in one of two modes:
 
-1. **Delivery check-in mode** — the usual popup asks for **Expiration date**
-   and **Stock / inventory** (units received), shows the product's **current
-   stock** (total and shelf/backstock split) plus the resulting total, and
-   automatically adds the entered units to stock.
+1. **Delivery check-in mode** — the popup asks for **Expiration date**, **Shelf
+   stock**, and **Backstock** entered together, shows the product's **current
+   stock** (total and shelf/backstock split) plus the resulting shelf/backstock/
+   total after this delivery, and automatically adds the entered shelf and
+   backstock lots (same expiration date) to stock. Blank field counts as 0; at
+   least one must be greater than 0. Works on desktop Qt/Tk, CLI, and both web
+   apps (offline queues the shelf/backstock lots separately). Editing an
+   existing single lot keeps its quantity + location dialog.
 2. **Inventory check mode** — asks first whether this is **shelf stock or
    backstock**, then **how many total units** were counted, then repeatedly
    asks for an expiration date + unit count until all counted units are
@@ -175,9 +179,9 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**53/53**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  spoilage_qt/tests` (**55/55**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6. The
-  existing `test_spoilage.py` (**60/60**, `xvfb-run -a python3 -m unittest
+  existing `test_spoilage.py` (**63/63**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);

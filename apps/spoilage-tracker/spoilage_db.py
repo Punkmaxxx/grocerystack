@@ -12,8 +12,9 @@ stay in absolute parity:
                 recorded_at, updated_at)
 
 Scanning a product in the GUI/CLI matches it against the reference
-catalogue.  Delivery check-in asks for an expiration date and the units
-received; inventory check records a physical count split by shelf/backstock
+catalogue.  Delivery check-in asks for an expiration date plus shelf and
+backstock units received at the same time; inventory check records a physical
+count split by shelf/backstock
 location and expiration-date lots.  Entries are listed by expiration date
 with a status (Expired / Today / Tomorrow / In N days / ...); the report
 covers the coming 7 days (today + next 6) and includes red-flag notices for
@@ -353,6 +354,22 @@ def parse_quantity(value) -> int:
     qty = int(s)
     if qty > 10_000_000:
         raise ValueError("Stock / inventory is too large.")
+    return qty
+
+
+def parse_split_quantity(value, label: str = "Stock / inventory") -> int:
+    """Validate one side of a delivery split: blank/None -> 0, else whole >= 0.
+
+    Raises ValueError with a field-specific message.
+    """
+    s = str(value if value is not None else "").strip()
+    if not s:
+        return 0
+    if not re.fullmatch(r"\d+", s):
+        raise ValueError(f"{label} must be a whole number (0 or more).")
+    qty = int(s)
+    if qty > 10_000_000:
+        raise ValueError(f"{label} is too large.")
     return qty
 
 
@@ -1170,6 +1187,53 @@ class SpoilageStore:
                     None, after, {},
                 )
         return self.get_entry(entry_id) or {}
+
+    def add_delivery_entry(self, upc: str, expiration_date: str,
+                           shelf_quantity, backstock_quantity,
+                           source_db: str = "", today: date | None = None,
+                           note: str = "", history: bool = True) -> list[dict]:
+        """Record one delivery split across shelf and backstock lots.
+
+        Both fields are entered together; blank fields count as 0 and at least
+        one must be greater than zero. One expiration-date lot is created for
+        each location with a positive count, all in the same transaction.
+        """
+        upc = self._check_upc(upc)
+        exp = parse_date_input(expiration_date, today=today)
+        shelf_qty = parse_split_quantity(shelf_quantity, "Shelf stock")
+        back_qty = parse_split_quantity(backstock_quantity, "Backstock")
+        if shelf_qty + back_qty <= 0:
+            raise ValueError(
+                "Enter shelf stock or backstock units (at least one must be more than 0).")
+        clean_note = normalize_note(note)
+        now = now_iso()
+        with self._lock:
+            ids = []
+            for loc, qty in (("shelf", shelf_qty), ("backstock", back_qty)):
+                if qty <= 0:
+                    continue
+                cur = self.conn.execute(
+                    """INSERT INTO expirations
+                       (upc, expiration_date, quantity, source_db, location,
+                        entry_mode, note, client_key, recorded_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?)""",
+                    (upc, exp, qty, (source_db or "").strip(), loc,
+                     clean_note, f"desk-{uuid.uuid4().hex}", now, now))
+                ids.append(cur.lastrowid)
+            self._mark_dirty_locked()
+            self.conn.commit()
+            entries = []
+            for entry_id in ids:
+                after = self._entry_snapshot(self.conn.execute(
+                    "SELECT * FROM expirations WHERE id = ?", (entry_id,)).fetchone())
+                entries.append(after)
+                if history and after is not None:
+                    self._record_history_locked(
+                        "add", entry_id,
+                        self._spoilage_history_summary("add", None, after, {}, entry_id),
+                        None, after, {},
+                    )
+        return [self.get_entry(i) or {} for i in ids]
 
     def update_entry(self, entry_id: int, expiration_date=None,
                      quantity=None, today: date | None = None,

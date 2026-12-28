@@ -257,6 +257,19 @@ test("web styles ship the desktop light/dark palette, menu buttons, chips, dashb
   assert.match(spoCss, /\.dash-card \{/);
 });
 
+test("spoilage delivery modal has separate shelf stock and backstock fields", () => {
+  const html = readFileSync(path.join(ROOT, "public/spoilage/index.html"), "utf8");
+  const appJs = readFileSync(path.join(ROOT, "public/spoilage/app.js"), "utf8");
+  assert.match(html, /id="entryDeliveryFields"[\s\S]*for="entryShelfQty">Shelf stock</);
+  assert.match(html, /id="entryBackQty"[^>]*type="number"/);
+  assert.match(html, /for="entryShelfQty">Shelf stock<\/label>/);
+  assert.match(html, /for="entryBackQty">Backstock<\/label>/);
+  assert.match(html, /id="entryEditFields" class="hidden"/);
+  assert.match(appJs, /offlineDeliverySave/);
+  assert.match(appJs, /shelf, backstock, op_id: opId\(\)/);
+  assert.match(appJs, /after this delivery: Shelf/);
+});
+
 test("mobile card layout constrains long product titles and dialogs within the viewport", () => {
   assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable {\n  width: 100%;\n  max-width: 100%;"));
   assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable tbody td {\n  line-height: 1.2;\n  min-width: 0;\n  max-width: 100%;\n  overflow: hidden !important;"));
@@ -268,6 +281,6 @@ test("mobile card layout constrains long product titles and dialogs within the v
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v64|groceryslim-shell-v13)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v65|groceryslim-shell-v14)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

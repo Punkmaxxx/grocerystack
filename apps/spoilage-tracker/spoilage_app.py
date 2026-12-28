@@ -11,8 +11,9 @@ scanner app's labeled product databases as a read-only *reference catalogue*.
 Scanning/entering a code matches a product already in that reference; when it
 matches, the app works in one of two modes:
 
-    • Delivery check-in — expiration date + units received; the dialog shows
-      the product's current stock and adds the entered units automatically.
+    • Delivery check-in — expiration date + shelf stock + backstock entered
+      together; the dialog shows the product's current stock and adds entered
+      shelf/backstock units automatically.
     • Inventory check — choose shelf vs backstock, enter total units counted,
       then add expiration-date/unit lots until the total is assigned; a final
       "Confirm this is all the stock" dialog confirms the count before that
@@ -50,7 +51,7 @@ from spoilage_db import (APP_NAME, EXPORT_FIELDS, NOTE_MAX_LEN, REPORT_DAYS,
                          expiring_entries, export_rows,
                          filter_entries, group_entries, is_valid_gtin,
                          normalize_code, normalize_location, normalize_note,
-                         parse_date_input, parse_quantity,
+                         parse_date_input, parse_quantity, parse_split_quantity,
                          red_flag_items)
 from spoilage_mail import (DEFAULT_MAIL_CONFIG, DEFAULT_DAILY_TIME,
                            DEFAULT_FREQUENCY, REPORT_FREQUENCY_OPTIONS,
@@ -231,15 +232,17 @@ def _format_logged(ts: str) -> str:
 # ── Expiration entry dialog (the 2-question popup) ───────────────────
 
 class ExpiryDialog(tk.Toplevel):
-    """Modal delivery/expiration popup: date + units + stock summary.
+    """Modal delivery/expiration popup: date + shelf/backstock (or edit lot).
 
-    Used for both a new delivery entry (after a scanned/typed UPC matches a
-    product) and editing an existing entry.  Shows the product's current
-    stock total (shelf/backstock split) and the resulting total after the
-    entered units are added; entering units automatically increases stock.
+    Used for a new delivery entry (after a scanned/typed UPC matches a product)
+    and for editing one existing entry.  New deliveries show two fields —
+    **Shelf stock** and **Backstock** — entered together; editing an existing
+    lot keeps its single quantity + location.  Shows the product's current
+    stock total (shelf/backstock split) and the resulting totals.
 
-    ``on_save(date_iso, quantity, location) -> (ok, payload)``; when ok is
-    False, payload is an error message shown inline.
+    ``on_save(date_iso, shelf, backstock)`` for new deliveries;
+    ``on_save(date_iso, quantity, location)`` when editing.  When ok is False,
+    payload is an error message shown inline.
     """
 
     def __init__(self, parent, product: dict, on_save, entry: dict | None = None,
@@ -253,8 +256,8 @@ class ExpiryDialog(tk.Toplevel):
         editing = entry is not None
 
         title = product.get("title") or "(no title)"
-        self.title(("Edit expiration — " if editing else "Log expiration — ")
-                   + title[:60])
+        self.title((("Edit expiration — " if editing else "Log delivery — ")
+                   + title[:60]))
         self.configure(bg=MAC["card"])
         self.geometry("580x430")
         self.resizable(False, False)
@@ -265,7 +268,7 @@ class ExpiryDialog(tk.Toplevel):
         outer = tk.Frame(self, bg=MAC["card"], padx=22, pady=18)
         outer.pack(fill="both", expand=True)
 
-        tk.Label(outer, text="Edit expiration" if editing else "Log expiration",
+        tk.Label(outer, text="Edit expiration" if editing else "Log delivery",
                  font=(fam, 17, "bold"), fg=MAC["text"], bg=MAC["card"]).pack(anchor="w")
 
         bits = [title]
@@ -295,35 +298,60 @@ class ExpiryDialog(tk.Toplevel):
                  fg=MAC["secondary"], bg=MAC["card"]).grid(
             row=0, column=2, sticky="w", padx=(10, 0))
 
-        tk.Label(form, text="Stock / inventory", font=(fam, 12),
-                 fg=MAC["text"], bg=MAC["card"]).grid(
-            row=1, column=0, sticky="w", padx=(0, 12), pady=7)
-        self.qty_var = tk.StringVar(
-            value=str(entry["quantity"]) if editing else "")
-        self.qty_entry = ttk.Entry(form, textvariable=self.qty_var, width=22)
-        self.qty_entry.grid(row=1, column=1, sticky="ew", pady=7)
-        tk.Label(form, text="units received", font=(fam, 10),
-                 fg=MAC["secondary"], bg=MAC["card"]).grid(
-            row=1, column=2, sticky="w", padx=(10, 0))
+        if editing:
+            tk.Label(form, text="Stock / inventory", font=(fam, 12),
+                     fg=MAC["text"], bg=MAC["card"]).grid(
+                row=1, column=0, sticky="w", padx=(0, 12), pady=7)
+            self.qty_var = tk.StringVar(
+                value=str(entry["quantity"]) if editing else "")
+            self.qty_entry = ttk.Entry(form, textvariable=self.qty_var, width=22)
+            self.qty_entry.grid(row=1, column=1, sticky="ew", pady=7)
+            tk.Label(form, text="units received", font=(fam, 10),
+                     fg=MAC["secondary"], bg=MAC["card"]).grid(
+                row=1, column=2, sticky="w", padx=(10, 0))
 
-        tk.Label(form, text="Location", font=(fam, 12),
-                 fg=MAC["text"], bg=MAC["card"]).grid(
-            row=2, column=0, sticky="w", padx=(0, 12), pady=7)
-        self.location_var = tk.StringVar(
-            value=(entry or {}).get("location", "backstock").capitalize())
-        self.location_combo = ttk.Combobox(
-            form, textvariable=self.location_var, state="readonly", width=20,
-            values=["Backstock", "Shelf"])
-        self.location_combo.grid(row=2, column=1, sticky="ew", pady=7)
-        tk.Label(form, text="where this stock is kept (shelf / backstock)",
-                 font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"]).grid(
-            row=2, column=2, sticky="w", padx=(10, 0))
+            tk.Label(form, text="Location", font=(fam, 12),
+                     fg=MAC["text"], bg=MAC["card"]).grid(
+                row=2, column=0, sticky="w", padx=(0, 12), pady=7)
+            self.location_var = tk.StringVar(
+                value=(entry or {}).get("location", "backstock").capitalize())
+            self.location_combo = ttk.Combobox(
+                form, textvariable=self.location_var, state="readonly", width=20,
+                values=["Backstock", "Shelf"])
+            self.location_combo.grid(row=2, column=1, sticky="ew", pady=7)
+            tk.Label(form, text="where this stock is kept (shelf / backstock)",
+                     font=(fam, 10), fg=MAC["secondary"], bg=MAC["card"]).grid(
+                row=2, column=2, sticky="w", padx=(10, 0))
+        else:
+            tk.Label(form, text="Shelf stock", font=(fam, 12),
+                     fg=MAC["text"], bg=MAC["card"]).grid(
+                row=1, column=0, sticky="w", padx=(0, 12), pady=7)
+            self.shelf_var = tk.StringVar(value="")
+            self.shelf_entry = ttk.Entry(form, textvariable=self.shelf_var, width=22)
+            self.shelf_entry.grid(row=1, column=1, sticky="ew", pady=7)
+            tk.Label(form, text="units going to the shelf", font=(fam, 10),
+                     fg=MAC["secondary"], bg=MAC["card"]).grid(
+                row=1, column=2, sticky="w", padx=(10, 0))
+
+            tk.Label(form, text="Backstock", font=(fam, 12),
+                     fg=MAC["text"], bg=MAC["card"]).grid(
+                row=2, column=0, sticky="w", padx=(0, 12), pady=7)
+            self.back_var = tk.StringVar(value="")
+            self.back_entry = ttk.Entry(form, textvariable=self.back_var, width=22)
+            self.back_entry.grid(row=2, column=1, sticky="ew", pady=7)
+            tk.Label(form, text="units going to backstock", font=(fam, 10),
+                     fg=MAC["secondary"], bg=MAC["card"]).grid(
+                row=2, column=2, sticky="w", padx=(10, 0))
 
         self.stock_var = tk.StringVar(value="")
         tk.Label(outer, textvariable=self.stock_var, font=(fam, 11, "bold"),
                  fg=MAC["text"], bg=MAC["card"], justify="left",
                  wraplength=530, anchor="w").pack(anchor="w", pady=(12, 0))
-        self.qty_var.trace_add("write", lambda *a: self._update_stock_hint())
+        if editing:
+            self.qty_var.trace_add("write", lambda *a: self._update_stock_hint())
+        else:
+            self.shelf_var.trace_add("write", lambda *a: self._update_stock_hint())
+            self.back_var.trace_add("write", lambda *a: self._update_stock_hint())
         self._update_stock_hint()
 
         self.err_var = tk.StringVar(value="")
@@ -347,27 +375,46 @@ class ExpiryDialog(tk.Toplevel):
         total = int(self.stock.get("total") or 0)
         shelf = int(self.stock.get("shelf") or 0)
         back = int(self.stock.get("backstock") or 0)
-        old_qty = int(self.entry.get("quantity") or 0) if self.entry else 0
         base = (f"Current stock: {total} units total "
                 f"(Shelf {shelf} · Backstock {back})")
-        raw = (self.qty_var.get() or "").strip()
-        if raw.isdigit():
-            qty = int(raw)
-            after = max(0, total - old_qty + qty)
-            base += f"  →  after this entry: {after} units"
+        if self.entry is not None:
+            old_qty = int(self.entry.get("quantity") or 0)
+            raw = (self.qty_var.get() or "").strip()
+            if raw.isdigit():
+                qty = int(raw)
+                after = max(0, total - old_qty + qty)
+                base += f"  →  after this entry: {after} units"
+            else:
+                base += "  →  enter units to see the new stock total"
         else:
-            base += "  →  enter units to see the new stock total"
+            raw_s = (self.shelf_var.get() or "").strip()
+            raw_b = (self.back_var.get() or "").strip()
+            if (not raw_s or raw_s.isdigit()) and (not raw_b or raw_b.isdigit()) and (raw_s or raw_b):
+                add_s = int(raw_s or 0)
+                add_b = int(raw_b or 0)
+                base += (f"  →  after this delivery: Shelf {shelf + add_s} · "
+                         f"Backstock {back + add_b} · Total {total + add_s + add_b} units")
+            else:
+                base += "  →  enter shelf / backstock units to see the new stock total"
         self.stock_var.set(base)
 
     def _submit(self, event=None):
         try:
             date_iso = parse_date_input(self.date_var.get())
-            qty = parse_quantity(self.qty_var.get())
-            location = normalize_location(self.location_var.get())
+            if self.entry is None:
+                shelf = parse_split_quantity(self.shelf_var.get(), "Shelf stock")
+                back = parse_split_quantity(self.back_var.get(), "Backstock")
+                if shelf + back <= 0:
+                    raise ValueError(
+                        "Enter shelf stock or backstock units (at least one must be more than 0).")
+                ok, payload = self.on_save(date_iso, shelf, back)
+            else:
+                qty = parse_quantity(self.qty_var.get())
+                location = normalize_location(self.location_var.get())
+                ok, payload = self.on_save(date_iso, qty, location)
         except ValueError as exc:
             self.err_var.set(str(exc))
             return "break"
-        ok, payload = self.on_save(date_iso, qty, location)
         if not ok:
             self.err_var.set(str(payload))
             return "break"
@@ -2120,7 +2167,7 @@ class SpoilageApp:
         self._log(f"{code}  {product.get('title') or '(no title)'}  "
                   f"[{product.get('source', '')}] — "
                   + ("inventory check" if self.scan_mode == "inventory"
-                     else "enter date + stock"))
+                     else "enter date + shelf / backstock"))
         if self.scan_mode == "inventory":
             self._open_inventory_check_dialog(product)
         else:
@@ -2135,9 +2182,9 @@ class SpoilageApp:
                       "enter total units, then add date + unit lots.")
         else:
             self.scan_mode = "delivery"
-            self.scan_hint_var.set("Delivery: date + units (adds to stock)")
+            self.scan_hint_var.set("Delivery: date + shelf / backstock (adds to stock)")
             self._log("Mode: Delivery check-in — scan UPC, enter expiration date "
-                      "+ units; stock is added automatically.")
+                      "+ shelf stock + backstock; stock is added automatically.")
 
     # ------------------------------------------------------------------
     # Entry dialog / edit / delete
@@ -2156,23 +2203,39 @@ class SpoilageApp:
             pass
 
     def _open_entry_dialog(self, product: dict, entry: dict | None = None):
-        """Open the delivery date + units + stock dialog; save to the store."""
+        """Open the delivery dialog (date + shelf/backstock) or edit dialog."""
         stock = self.store.stock_by_location(product["upc"])
 
-        def on_save(date_iso: str, qty: int, location: str):
-            try:
-                if entry is None:
-                    rec = self.store.add_entry(
-                        product["upc"], date_iso, qty,
-                        product.get("source", ""), location=location)
-                else:
+        if entry is None:
+            def on_save(date_iso: str, shelf: int, backstock: int):
+                try:
+                    recs = self.store.add_delivery_entry(
+                        product["upc"], date_iso, shelf, backstock,
+                        product.get("source", ""))
+                except ValueError as exc:
+                    return False, str(exc)
+                if not recs:
+                    return False, "No delivery lots were saved."
+                first = recs[0]
+                return True, {
+                    "entries": recs, "id": first["id"], "upc": first["upc"],
+                    "source_db": first.get("source_db", ""),
+                    "expiration_date": first["expiration_date"],
+                    "quantity": int(shelf) + int(backstock),
+                    "shelf_quantity": int(shelf),
+                    "backstock_quantity": int(backstock),
+                    "location": f"shelf {int(shelf)} · backstock {int(backstock)}",
+                }
+        else:
+            def on_save(date_iso: str, qty: int, location: str):
+                try:
                     rec = self.store.update_entry(
                         entry["id"], date_iso, qty, location=location)
                     if rec is None:
                         return False, "This entry no longer exists."
-            except ValueError as exc:
-                return False, str(exc)
-            return True, rec
+                except ValueError as exc:
+                    return False, str(exc)
+                return True, rec
 
         self._modal_open = True
         dlg = ExpiryDialog(self.root, product, on_save, entry=entry,
@@ -2190,12 +2253,24 @@ class SpoilageApp:
             sync_upc = saved.get("upc") or product.get("upc") or ""
             sync_source = product.get("source") or saved.get("source_db") or ""
             if entry is None:
-                self._log(
-                    f"Logged: {product.get('title') or product['upc']} — "
-                    f"expires {saved['expiration_date']} · "
-                    f"stock {saved['quantity']} · "
-                    f"{saved.get('location', 'backstock')} "
-                    f"[{saved.get('source_db', '')}]")
+                if "shelf_quantity" in saved:
+                    split_bits = []
+                    if int(saved.get("shelf_quantity") or 0):
+                        split_bits.append(f"Shelf {int(saved['shelf_quantity'])}")
+                    if int(saved.get("backstock_quantity") or 0):
+                        split_bits.append(f"Backstock {int(saved['backstock_quantity'])}")
+                    detail = " · ".join(split_bits) or f"stock {saved.get('quantity', 0)}"
+                    self._log(
+                        f"Logged: {product.get('title') or product['upc']} — "
+                        f"expires {saved['expiration_date']} · {detail} "
+                        f"[{saved.get('source_db', '')}]")
+                else:
+                    self._log(
+                        f"Logged: {product.get('title') or product['upc']} — "
+                        f"expires {saved['expiration_date']} · "
+                        f"stock {saved['quantity']} · "
+                        f"{saved.get('location', 'backstock')} "
+                        f"[{saved.get('source_db', '')}]")
                 self._log(
                     f"Current stock for {product.get('title') or product['upc']}: "
                     f"{self.store.current_stock(product['upc'])} units")

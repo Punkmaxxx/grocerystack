@@ -197,40 +197,75 @@ class DialogTests(TempDirCase):
     def test_expiry_dialog_parses_and_submits(self):
         calls = []
 
-        def on_save(d, q, loc):
-            calls.append((d, q, loc))
-            return True, {"expiration_date": d, "quantity": q, "location": loc,
+        def on_save(d, shelf, back):
+            calls.append((d, shelf, back))
+            return True, {"expiration_date": d, "shelf": shelf, "backstock": back,
                           "upc": MILK_UPC}
 
         dlg = ExpiryDialog(None, product_for(MILK_UPC), on_save,
                            stock={"total": 5, "shelf": 3, "backstock": 2})
+        self.assertFalse(hasattr(dlg, "location_combo"))
+        self.assertEqual(dlg.windowTitle().split(" — ")[0], "Log delivery")
         dlg.date_edit.setText("01/15/2027")
-        dlg.qty_edit.setText("7")
-        dlg.location_combo.setCurrentText("Shelf")
-        self.assertIn("after this entry: 12 units", dlg.stock_hint.text())
+        dlg.shelf_edit.setText("4")
+        dlg.back_edit.setText("6")
+        self.assertIn("after this delivery: Shelf 7 · Backstock 8 · Total 15 units",
+                      dlg.stock_hint.text())
         dlg._submit()
-        self.assertEqual(calls, [("2027-01-15", 7, "shelf")])
-        self.assertEqual(dlg.result["quantity"], 7)
+        self.assertEqual(calls, [("2027-01-15", 4, 6)])
+        self.assertEqual((dlg.result["shelf"], dlg.result["backstock"]), (4, 6))
 
     def test_expiry_dialog_validation_and_callback_error(self):
         calls = []
         dlg = ExpiryDialog(None, product_for(MILK_UPC),
-                           lambda d, q, loc: (calls.append(1) or (True, {"ok": True})))
+                           lambda d, s, b: (calls.append((d, s, b)) or (True, {"ok": True})))
         dlg.date_edit.setText("not-a-date")
-        dlg.qty_edit.setText("3")
+        dlg.shelf_edit.setText("4")
+        dlg.back_edit.setText("6")
         dlg._submit()
         self.assertEqual(calls, [])
         self.assertTrue(dlg.err_label.text())
 
-        def failing(d, q, loc):
+        dlg.date_edit.setText("2027-01-15")
+        dlg.shelf_edit.setText("many")
+        dlg._submit()
+        self.assertIn("Shelf stock must be a whole number", dlg.err_label.text())
+        self.assertEqual(calls, [])
+        dlg.shelf_edit.setText("")
+        dlg.back_edit.setText("")
+        dlg._submit()
+        self.assertIn("Enter shelf stock or backstock units", dlg.err_label.text())
+        self.assertEqual(calls, [])
+        dlg.shelf_edit.setText("0")
+        dlg.back_edit.setText("3")
+        dlg._submit()
+        self.assertEqual(calls, [("2027-01-15", 0, 3)])
+
+        def failing(d, s, b):
             return False, "You already logged this one."
 
         dlg2 = ExpiryDialog(None, product_for(MILK_UPC), failing)
         dlg2.date_edit.setText("2027-01-15")
-        dlg2.qty_edit.setText("3")
+        dlg2.shelf_edit.setText("0")
+        dlg2.back_edit.setText("3")
         dlg2._submit()
         self.assertEqual(dlg2.err_label.text(), "You already logged this one.")
         self.assertIsNone(dlg2.result)
+
+    def test_expiry_dialog_edit_keeps_single_qty_location(self):
+        calls = []
+        entry = {"id": 4, "expiration_date": "2027-01-10", "quantity": 5,
+                 "location": "shelf", "upc": MILK_UPC}
+        dlg = ExpiryDialog(None, product_for(MILK_UPC),
+                           lambda d, q, loc: (calls.append((d, q, loc)) or
+                                              (True, {"quantity": q, "location": loc})),
+                           entry=entry, stock={"total": 5, "shelf": 5, "backstock": 0})
+        self.assertFalse(hasattr(dlg, "shelf_edit"))
+        dlg.qty_edit.setText("7")
+        dlg.location_combo.setCurrentText("Backstock")
+        dlg._submit()
+        self.assertEqual(calls, [("2027-01-10", 7, "backstock")])
+        self.assertEqual(dlg.result["location"], "backstock")
 
     def test_throwaway_dialog(self):
         calls = []
@@ -480,6 +515,30 @@ class MainWindowTests(TempDirCase):
         except Exception:
             pass
         super().tearDown()
+
+    def test_save_delivery_entry_dual_split_and_parity(self):
+        win = self.win
+        ok, saved = win.save_delivery_entry(self.prod_milk, "2027-01-10", 4, 6)
+        self.assertTrue(ok)
+        self.assertEqual(len(saved["entries"]), 2)
+        self.assertEqual(saved["quantity"], 10)
+        self.assertEqual((saved["shelf_quantity"], saved["backstock_quantity"]), (4, 6))
+        entries = sorted(win.store.list_entries(), key=lambda e: e["location"])
+        self.assertEqual([(e["location"], e["quantity"], e["entry_mode"]) for e in entries],
+                         [("backstock", 6, "delivery"), ("shelf", 4, "delivery")])
+        self.assertEqual(win.store.stock_by_location(MILK_UPC),
+                         {"total": 10, "shelf": 4, "backstock": 6})
+        res = win._sync_inventory_stock(MILK_UPC, "Dairy", log=True)
+        self.assertTrue(res["updated"])
+        self.assertEqual(ref_stock(self.ref / "dairy.db", MILK_UPC), (4, 6, 10, "Spoilage Tracker"))
+        # zero on one side only creates that location's lot
+        ok2, saved2 = win.save_delivery_entry(self.prod_chips, "2027-02-01", 0, 5)
+        self.assertTrue(ok2)
+        self.assertEqual(len(saved2["entries"]), 1)
+        self.assertEqual(saved2["entries"][0]["location"], "backstock")
+        rows = [e for e in win.store.list_entries() if e["upc"] == CHIPS_UPC]
+        self.assertEqual([(e["location"], e["quantity"]) for e in rows], [("backstock", 5)])
+        self.assertFalse(win.save_delivery_entry(self.prod_chips, "2027-02-01", 0, 0)[0])
 
     def test_initial_window_and_filtering_sorting(self):
         win = self.win

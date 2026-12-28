@@ -395,6 +395,15 @@ export async function handleProductLookup(env, upc) {
   return json({ product: row });
 }
 
+export function parseSplitQuantity(value, label = "Stock / inventory") {
+  const raw = String(value == null ? "" : value).trim();
+  if (raw === "") return 0;
+  if (!/^\d+$/.test(raw)) throw new Error(`${label} must be a whole number (0 or more).`);
+  const qty = Number(raw);
+  if (!Number.isSafeInteger(qty) || qty > 10000000) throw new Error(`${label} is too large.`);
+  return qty;
+}
+
 export async function handleCreateEntry(request, env, auth = null) {
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
@@ -413,6 +422,65 @@ export async function handleCreateEntry(request, env, auth = null) {
     return apiError("not_in_reference", "UPC/EAN is not in the reference database.", 404);
   }
   const today = todayInTZ(env.STORE_TZ);
+  const isSplit = body.shelf !== undefined || body.backstock !== undefined;
+
+  if (isSplit) {
+    let expDate, shelf, backstock, note;
+    try {
+      expDate = normalizeDateInput(body.expiration_date, today);
+      shelf = parseSplitQuantity(body.shelf, "Shelf stock");
+      backstock = parseSplitQuantity(body.backstock, "Backstock");
+      note = normalizeNote(body.note);
+      if (shelf + backstock <= 0) {
+        throw new Error("Enter shelf stock or backstock units (at least one must be more than 0).");
+      }
+    } catch (err) {
+      return apiError("bad_input", err.message, 400);
+    }
+    const now = nowIso();
+    const rev = await nextRev(env);
+    const actor = actorLabel(auth);
+    const parts = [];
+    if (shelf > 0) parts.push({ location: "shelf", quantity: shelf });
+    if (backstock > 0) parts.push({ location: "backstock", quantity: backstock });
+    const stmts = parts.map((part) => env.DB.prepare(
+      `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
+                                entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
+                                rev, deleted, created_by, updated_by)
+       VALUES (?, ?, ?, ?, ?, 'delivery', 0, ?, ?, ?, NULL, ?, 0, ?, ?)`
+    ).bind(upc, expDate, part.quantity, product.source || "", part.location,
+      note, now, now, rev, actor, actor));
+    const results = await env.DB.batch(stmts);
+    const entries = [];
+    for (const res of results) {
+      const id = res.meta?.last_row_id;
+      if (!id) continue;
+      const entry = await getEntry(env, id);
+      if (!entry) continue;
+      entries.push(entry);
+      const rawAfter = await getEntryRaw(env, id, false);
+      await recordSpoilageEdit(env, {
+        auth, action: "add-checkin", id,
+        summary: spoilageSummary("add-checkin", null, rawAfter || entrySnapshot(entry), {}, id),
+        before: null, after: rawAfter || entrySnapshot(entry), changes: {},
+      });
+    }
+    const inventory = await syncInventoryStock(env, upc, product.source || "", auth);
+    const splitBits = [];
+    if (shelf > 0) splitBits.push(`shelf ${shelf}`);
+    if (backstock > 0) splitBits.push(`backstock ${backstock}`);
+    await logActivity(env, auth, "add-checkin", {
+      target: upc, detail: `checked in ${product.title || upc} · expires ${expDate} · ${splitBits.join(" · ")}`
+        + (note ? ` · note: ${note}` : ""),
+    });
+    const resp = {
+      entries, entry: entries[0] || null, inventory,
+      upc, shelf, backstock,
+    };
+    await rememberOp(env, opId, resp);
+    return json(resp, 201);
+  }
+
   let expDate, qty, location, thrownAway, note;
   try {
     expDate = normalizeDateInput(body.expiration_date, today);
@@ -432,8 +500,8 @@ export async function handleCreateEntry(request, env, auth = null) {
     `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
                               entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
                               rev, deleted, created_by, updated_by)
-     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?, NULL, ?, 0, ?, ?)`)
-    .bind(upc, expDate, qty, product.source || "", location, thrownAway,
+     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?, NULL, ?, 0, ?, ?)`
+    ).bind(upc, expDate, qty, product.source || "", location, thrownAway,
       note, now, now, rev, actor, actor).run();
   const id = result.meta?.last_row_id;
   const entry = await getEntry(env, id);

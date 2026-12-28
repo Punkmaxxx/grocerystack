@@ -235,6 +235,33 @@ class TestSpoilageStore(TempDirCase):
         self.assertIsNone(store.get_entry(b["id"]))
         store.close()
 
+    def test_add_delivery_entry_splits_shelf_and_backstock(self):
+        store = self._store()
+        recs = store.add_delivery_entry("036000291452", "2027-01-10", 4, 6,
+                                        "Dairy", today=TODAY)
+        self.assertEqual(len(recs), 2)
+        self.assertEqual([(r["location"], r["quantity"], r["entry_mode"]) for r in recs],
+                         [("shelf", 4, "delivery"), ("backstock", 6, "delivery")])
+        self.assertEqual(store.stock_by_location("036000291452"),
+                         {"total": 10, "shelf": 4, "backstock": 6})
+        before = len(store.recent_edits(20))
+        recs2 = store.add_delivery_entry("036000291452", "2027-01-10", 0, 5,
+                                         "Dairy", today=TODAY)
+        self.assertEqual([(r["location"], r["quantity"]) for r in recs2],
+                         [("backstock", 5)])
+        recs3 = store.add_delivery_entry("036000291452", "2027-01-11", 3, 0,
+                                         "Dairy", today=TODAY)
+        self.assertEqual([(r["location"], r["quantity"]) for r in recs3],
+                         [("shelf", 3)])
+        self.assertEqual(len(store.recent_edits(20)), before + 2)
+        with self.assertRaises(ValueError):
+            store.add_delivery_entry("036000291452", "2027-01-10", 0, 0)
+        with self.assertRaises(ValueError):
+            store.add_delivery_entry("036000291452", "2027-01-10", "many", 1)
+        with self.assertRaises(ValueError):
+            store.add_delivery_entry("036000291452", "not-a-date", 1, 1)
+        store.close()
+
     def test_thrown_away_units_remaining_and_reports(self):
         store = self._store()
         a = store.add_entry("036000291452", TODAY.isoformat(), 10, "Dairy",
@@ -1731,6 +1758,113 @@ class TestDesktopWorkflow(TempDirCase):
         except Exception:
             pass
         super().tearDown()
+
+    def test_delivery_dialog_two_fields_and_scan_wiring(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        make_stock_ref_db(Path(self.ref_dir) / "chips.db", [
+            ("012000161155", "Chips", "Lay's", "Snacks", "8 oz"),
+        ])
+        self.app.catalog.reload()
+        self.app.refresh_list()
+        product = self.app.catalog.lookup("036000291452")
+
+        calls = []
+
+        def on_save(d, shelf, back):
+            calls.append((d, shelf, back))
+            return True, {"shelf": shelf, "backstock": back}
+
+        dlg = self.spoilage_app.ExpiryDialog(
+            self.root, product, on_save,
+            stock={"total": 5, "shelf": 3, "backstock": 2})
+        try:
+            self.root.update()
+            self.assertFalse(hasattr(dlg, "location_combo"))
+            dlg.date_var.set("01/15/2027")
+            dlg.shelf_var.set("4")
+            dlg.back_var.set("6")
+            self.assertIn("after this delivery: Shelf 7 · Backstock 8 · Total 15 units",
+                          dlg.stock_var.get())
+            self.assertEqual(dlg._submit(), "break")
+            self.assertEqual(calls, [("2027-01-15", 4, 6)])
+            self.assertEqual(dlg.result, {"shelf": 4, "backstock": 6})
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+        bad = self.spoilage_app.ExpiryDialog(self.root, product, on_save)
+        try:
+            self.root.update()
+            bad.date_var.set("2027-01-15")
+            bad.shelf_var.set("many")
+            self.assertEqual(bad._submit(), "break")
+            self.assertIn("Shelf stock must be a whole number", bad.err_var.get())
+            bad.shelf_var.set("")
+            bad.back_var.set("")
+            self.assertEqual(bad._submit(), "break")
+            self.assertIn("Enter shelf stock or backstock units", bad.err_var.get())
+            self.assertEqual(len(calls), 1)
+        finally:
+            try:
+                if bad.winfo_exists():
+                    bad.destroy()
+            except Exception:
+                pass
+
+        captured = {}
+        original = self.spoilage_app.ExpiryDialog
+
+        class StubExpiryDialog:
+            def __init__(self, parent, product_arg, on_save_arg, entry=None, stock=None):
+                captured["on_save"] = on_save_arg
+                captured["stock"] = stock
+                self.result = None
+
+            def update_idletasks(self):
+                pass
+
+            def winfo_width(self):
+                return 600
+
+            def winfo_height(self):
+                return 430
+
+            def winfo_rootx(self):
+                return 0
+
+            def winfo_rooty(self):
+                return 0
+
+            def geometry(self, *args, **kwargs):
+                pass
+
+            def grab_set(self):
+                pass
+
+            def wait_window(self):
+                ok, payload = captured["on_save"]("2027-01-10", 4, 6)
+                self.result = payload if ok else None
+
+        self.spoilage_app.ExpiryDialog = StubExpiryDialog
+        try:
+            self.app._open_entry_dialog(product)
+        finally:
+            self.spoilage_app.ExpiryDialog = original
+        self.assertEqual(self.app.store.stock_by_location("036000291452"),
+                         {"total": 10, "shelf": 4, "backstock": 6})
+        con = sqlite3.connect(Path(self.ref_dir) / "dairy.db")
+        try:
+            row = con.execute(
+                "SELECT shelf_stock, back_stock, quantity_on_hand FROM products WHERE upc = ?",
+                ("036000291452",)).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row, (4, 6, 10))
 
     def test_workflow_button_opens_shared_window(self):
         self.assertTrue(hasattr(self.app, "workflow_btn"))

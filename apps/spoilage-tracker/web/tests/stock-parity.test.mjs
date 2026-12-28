@@ -228,6 +228,55 @@ test("inventory check replaces spoilage lots and mirrors the complete shelf/back
   assert.equal(product().quantity_on_hand, 9);
 });
 
+test("dual shelf/backstock delivery creates both lots, records history and syncs stock", async () => {
+  const { env, db, product } = makeD1();
+  const res = await handleCreateEntry(post({
+    upc: "036000291452", expiration_date: "2027-01-15", shelf: 4, backstock: 6,
+    op_id: "dual-add-1",
+  }), env, ADMIN);
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.entries.length, 2);
+  assert.deepEqual(body.entries.map((e) => [e.location, e.quantity]),
+    [["shelf", 4], ["backstock", 6]]);
+  assert.equal(body.entry.id, body.entries[0].id);
+  assert.equal(body.shelf, 4);
+  assert.equal(body.backstock, 6);
+  assert.equal(body.inventory.updated, true);
+  assert.equal(body.inventory.shelf_stock, 4);
+  assert.equal(body.inventory.back_stock, 6);
+  assert.equal(body.inventory.quantity_on_hand, 10);
+  assert.equal(product().quantity_on_hand, 10);
+  const rows = db.prepare(
+    "SELECT location, quantity, entry_mode FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY location"
+  ).all();
+  assert.deepEqual(rows.map((r) => [r.location, r.quantity, r.entry_mode]),
+    [["backstock", 6, "delivery"], ["shelf", 4, "delivery"]]);
+  const hist = db.prepare(
+    "SELECT COUNT(*) AS n FROM edit_history WHERE action='add-checkin'"
+  ).get();
+  assert.equal(hist.n, 2);
+  const acts = db.prepare(
+    "SELECT COUNT(*) AS n FROM activity_log WHERE action='add-checkin'"
+  ).get();
+  assert.equal(acts.n, 1);
+
+  // One-sided entry only creates the location with stock; both zero is rejected.
+  const one = await handleCreateEntry(post({
+    upc: "036000291452", expiration_date: "2027-01-16", shelf: 0, backstock: 2,
+    op_id: "dual-add-2",
+  }), env, ADMIN);
+  assert.equal(one.status, 201);
+  const oneBody = await one.json();
+  assert.equal(oneBody.entries.length, 1);
+  assert.equal(oneBody.entries[0].location, "backstock");
+  const zero = await handleCreateEntry(post({
+    upc: "036000291452", expiration_date: "2027-01-16", shelf: 0, backstock: 0,
+    op_id: "dual-add-3",
+  }), env, ADMIN);
+  assert.equal(zero.status, 400);
+});
+
 test("delivery, edit/throw-away and undo keep both inventories in absolute parity", async () => {
   const { env, db, product } = makeD1();
   const created = await handleCreateEntry(post({

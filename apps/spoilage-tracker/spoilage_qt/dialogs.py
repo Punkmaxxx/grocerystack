@@ -89,7 +89,7 @@ class _BaseDialog(BaseDialog):
 
 # ── Delivery / edit expiration dialog ────────────────────────────────
 class ExpiryDialog(_BaseDialog):
-    """Log/edit one expiration entry: date + units + location + live stock."""
+    """Log a delivery (shelf + backstock) or edit one expiration entry."""
 
     def __init__(self, parent, product: dict, on_save, entry: dict | None = None,
                  stock: dict | None = None):
@@ -100,14 +100,14 @@ class ExpiryDialog(_BaseDialog):
         self.stock = stock or {"total": 0, "shelf": 0, "backstock": 0}
         editing = entry is not None
         title = product.get("title") or "(no title)"
-        self.setWindowTitle(("Edit expiration — " if editing else "Log expiration — ") + title[:60])
-        self.setMinimumWidth(600)
+        self.setWindowTitle((("Edit expiration — " if editing else "Log delivery — ") + title[:60]))
+        self.setMinimumWidth(640)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(22, 18, 22, 18)
         outer.setSpacing(6)
 
-        outer.addWidget(_label("Edit expiration" if editing else "Log expiration", "dialogTitle"))
+        outer.addWidget(_label("Edit expiration" if editing else "Log delivery", "dialogTitle"))
         meta = _label(_product_bits(product, title), "muted", wrap=True)
         meta.setMaximumWidth(550)
         outer.addWidget(meta)
@@ -123,16 +123,26 @@ class ExpiryDialog(_BaseDialog):
 
         self.date_edit = QLineEdit(entry["expiration_date"] if editing else "")
         self.date_edit.setPlaceholderText("YYYY-MM-DD")
-        self.qty_edit = QLineEdit(str(entry["quantity"]) if editing else "")
-        self.location_combo = QComboBox()
-        self.location_combo.addItems(["Backstock", "Shelf"])
-        self.location_combo.setCurrentText(((entry or {}).get("location") or "backstock").capitalize())
-
-        rows = [
-            ("Expiration date", self.date_edit, "YYYY-MM-DD  (or MM/DD/YYYY)"),
-            ("Stock / inventory", self.qty_edit, "units received"),
-            ("Location", self.location_combo, "where this stock is kept (shelf / backstock)"),
-        ]
+        if editing:
+            self.qty_edit = QLineEdit(str(entry["quantity"]))
+            self.location_combo = QComboBox()
+            self.location_combo.addItems(["Backstock", "Shelf"])
+            self.location_combo.setCurrentText(((entry or {}).get("location") or "backstock").capitalize())
+            rows = [
+                ("Expiration date", self.date_edit, "YYYY-MM-DD  (or MM/DD/YYYY)"),
+                ("Stock / inventory", self.qty_edit, "units received"),
+                ("Location", self.location_combo, "where this stock is kept (shelf / backstock)"),
+            ]
+        else:
+            self.shelf_edit = QLineEdit()
+            self.shelf_edit.setPlaceholderText("0")
+            self.back_edit = QLineEdit()
+            self.back_edit.setPlaceholderText("0")
+            rows = [
+                ("Expiration date", self.date_edit, "YYYY-MM-DD  (or MM/DD/YYYY)"),
+                ("Shelf stock", self.shelf_edit, "units going to the shelf"),
+                ("Backstock", self.back_edit, "units going to backstock"),
+            ]
         for i, (label, widget, hint) in enumerate(rows):
             form.addWidget(_label(label), i, 0)
             form.addWidget(widget, i, 1)
@@ -155,15 +165,26 @@ class ExpiryDialog(_BaseDialog):
         outer.addSpacing(8)
         outer.addLayout(btns)
 
-        self.qty_edit.textChanged.connect(lambda _t: self._update_stock_hint())
+        if editing:
+            self.qty_edit.textChanged.connect(lambda _t: self._update_stock_hint())
+            self.qty_edit.returnPressed.connect(self._submit)
+            self._baseline = (self.date_edit.text(), self.qty_edit.text(),
+                              self.location_combo.currentText())
+        else:
+            self.shelf_edit.textChanged.connect(lambda _t: self._update_stock_hint())
+            self.back_edit.textChanged.connect(lambda _t: self._update_stock_hint())
+            self.shelf_edit.returnPressed.connect(self._submit)
+            self.back_edit.returnPressed.connect(self._submit)
+            self._baseline = (self.date_edit.text(), self.shelf_edit.text(),
+                              self.back_edit.text())
         self.date_edit.returnPressed.connect(self._submit)
-        self.qty_edit.returnPressed.connect(self._submit)
         self._update_stock_hint()
-        self._baseline = (self.date_edit.text(), self.qty_edit.text(),
-                          self.location_combo.currentText())
         QTimer.singleShot(20, self.date_edit.setFocus)
 
     def is_dirty(self) -> bool:
+        if self.entry is None:
+            return (self.date_edit.text(), self.shelf_edit.text(),
+                    self.back_edit.text()) != self._baseline
         return (self.date_edit.text(), self.qty_edit.text(),
                 self.location_combo.currentText()) != self._baseline
 
@@ -171,26 +192,45 @@ class ExpiryDialog(_BaseDialog):
         total = int(self.stock.get("total") or 0)
         shelf = int(self.stock.get("shelf") or 0)
         back = int(self.stock.get("backstock") or 0)
-        old_qty = int(self.entry.get("quantity") or 0) if self.entry else 0
         base = f"Current stock: {total} units total (Shelf {shelf} · Backstock {back})"
-        raw = (self.qty_edit.text() or "").strip()
-        if raw.isdigit():
-            qty = int(raw)
-            after = max(0, total - old_qty + qty)
-            base += f"  →  after this entry: {after} units"
+        if self.entry is not None:
+            old_qty = int(self.entry.get("quantity") or 0)
+            raw = (self.qty_edit.text() or "").strip()
+            if raw.isdigit():
+                qty = int(raw)
+                after = max(0, total - old_qty + qty)
+                base += f"  →  after this entry: {after} units"
+            else:
+                base += "  →  enter units to see the new stock total"
         else:
-            base += "  →  enter units to see the new stock total"
+            raw_s = (self.shelf_edit.text() or "").strip()
+            raw_b = (self.back_edit.text() or "").strip()
+            if (not raw_s or raw_s.isdigit()) and (not raw_b or raw_b.isdigit()) and (raw_s or raw_b):
+                add_s = int(raw_s or 0)
+                add_b = int(raw_b or 0)
+                base += (f"  →  after this delivery: Shelf {shelf + add_s} · "
+                         f"Backstock {back + add_b} · Total {total + add_s + add_b} units")
+            else:
+                base += "  →  enter shelf / backstock units to see the new stock total"
         self.stock_hint.setText(base)
 
     def _submit(self):
         try:
             date_iso = sd.parse_date_input(self.date_edit.text())
-            qty = sd.parse_quantity(self.qty_edit.text())
-            location = sd.normalize_location(self.location_combo.currentText())
+            if self.entry is None:
+                shelf = sd.parse_split_quantity(self.shelf_edit.text(), "Shelf stock")
+                back = sd.parse_split_quantity(self.back_edit.text(), "Backstock")
+                if shelf + back <= 0:
+                    raise ValueError(
+                        "Enter shelf stock or backstock units (at least one must be more than 0).")
+                ok, payload = self.on_save(date_iso, shelf, back)
+            else:
+                qty = sd.parse_quantity(self.qty_edit.text())
+                location = sd.normalize_location(self.location_combo.currentText())
+                ok, payload = self.on_save(date_iso, qty, location)
         except ValueError as exc:
             self.err_label.setText(str(exc))
             return
-        ok, payload = self.on_save(date_iso, qty, location)
         if not ok:
             self.err_label.setText(str(payload))
             return

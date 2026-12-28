@@ -195,18 +195,32 @@
           <input id="entryDate" type="date" required>
           <span class="field-hint">YYYY-MM-DD</span>
         </div>
-        <div class="field-row">
-          <label for="entryQty">Stock / inventory</label>
-          <input id="entryQty" type="number" min="0" step="1" inputmode="numeric" required>
-          <span class="field-hint">units received</span>
+        <div id="entryDeliveryFields">
+          <div class="field-row">
+            <label for="entryShelfQty">Shelf stock</label>
+            <input id="entryShelfQty" type="number" min="0" max="10000000" step="1" inputmode="numeric" placeholder="0">
+            <span class="field-hint">units going to the shelf</span>
+          </div>
+          <div class="field-row">
+            <label for="entryBackQty">Backstock</label>
+            <input id="entryBackQty" type="number" min="0" max="10000000" step="1" inputmode="numeric" placeholder="0">
+            <span class="field-hint">units going to backstock</span>
+          </div>
         </div>
-        <div class="field-row">
-          <label for="entryLocation">Location</label>
-          <select id="entryLocation">
-            <option value="backstock">Backstock</option>
-            <option value="shelf">Shelf</option>
-          </select>
-          <span class="field-hint">where this stock is kept</span>
+        <div id="entryEditFields" class="hidden">
+          <div class="field-row">
+            <label for="entryQty">Stock / inventory</label>
+            <input id="entryQty" type="number" min="0" step="1" inputmode="numeric">
+            <span class="field-hint">units received</span>
+          </div>
+          <div class="field-row">
+            <label for="entryLocation">Location</label>
+            <select id="entryLocation">
+              <option value="backstock">Backstock</option>
+              <option value="shelf">Shelf</option>
+            </select>
+            <span class="field-hint">where this stock is kept</span>
+          </div>
         </div>
         <div id="entryStockInfo" class="stock-info"></div>
         <div id="entryError" class="error" role="alert"></div>

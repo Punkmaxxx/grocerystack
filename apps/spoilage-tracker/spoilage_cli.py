@@ -3,8 +3,8 @@
 
 Interactive mode scans a UPC/EAN as a typed line (keyboard-wedge scanners
 send it followed by Enter), matches the code against the barcode-inventory
-reference databases, and then logs a delivery entry (expiration date and
-units received; delivery adds to current stock).
+reference databases, and then logs a delivery entry (expiration date plus
+shelf stock and backstock entered together; delivery adds to current stock).
 
     python3 spoilage_cli.py
     python3 spoilage_cli.py --reference-dir ../barcode-inventory/databases
@@ -35,7 +35,7 @@ from spoilage_db import (EXPORT_FIELDS, REPORT_DAYS, ReferenceCatalog,
                          SpoilageStore, build_entries, daily_report_text,
                          expiring_entries, export_rows, filter_entries,
                          group_entries, is_valid_gtin, normalize_code,
-                         parse_date_input, parse_quantity)
+                         parse_date_input, parse_quantity, parse_split_quantity)
 from spoilage_mail import (daily_email_due, frequency_label,
                            load_mail_config, schedule_due, send_report_email)
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
@@ -336,20 +336,27 @@ def interactive(store, catalog) -> int:
               + (f" [{product['source']}]" if product["source"] else ""))
         try:
             date_raw = input("Expiration date (YYYY-MM-DD): ")
-            qty_raw = input("Stock / inventory: ")
+            shelf_raw = input("Shelf stock: ")
+            back_raw = input("Backstock: ")
         except (EOFError, KeyboardInterrupt):
             print("\nCancelled.")
             continue
         try:
             date_iso = parse_date_input(date_raw)
-            qty = parse_quantity(qty_raw)
-            rec = store.add_entry(code, date_iso, qty,
-                                  product.get("source", ""))
+            shelf = parse_split_quantity(shelf_raw, "Shelf stock")
+            backstock = parse_split_quantity(back_raw, "Backstock")
+            if shelf + backstock <= 0:
+                raise ValueError(
+                    "Enter shelf stock or backstock units (at least one must be more than 0).")
+            recs = store.add_delivery_entry(code, date_iso, shelf, backstock,
+                                            product.get("source", ""))
         except ValueError as exc:
             print(f"Not logged: {exc}")
             continue
-        print(f"Logged entry #{rec['id']}: {product['title'] or code} — "
-              f"expires {rec['expiration_date']} · stock {rec['quantity']}")
+        split = " · ".join(
+            f"{r['location']} {r['quantity']}" for r in recs)
+        print(f"Logged {len(recs)} lot(s): {product['title'] or code} — "
+              f"expires {date_iso} · {split}")
 
 
 def main(argv=None) -> int:

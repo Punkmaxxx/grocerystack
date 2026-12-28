@@ -1462,15 +1462,36 @@ function effectivePermissions() {
     return out;
   }
 
+  function parseDeliveryQuantity(value, label) {
+    const raw = String(value == null ? "" : value).trim();
+    if (raw === "") return 0;
+    if (!/^\d+$/.test(raw)) throw new Error(`${label} must be a whole number (0 or more).`);
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n > 10000000) throw new Error(`${label} is too large.`);
+    return n;
+  }
+
   function updateEntryStockInfo() {
     if (!state.product || !el.entryStockInfo) return;
     const st = stockSummary(state.product.upc);
-    const oldQty = state.editing ? Number(state.editing.quantity || 0) : 0;
-    const raw = el.entryQty ? String(el.entryQty.value || "").trim() : "";
-    let hint = "  →  enter units to see the new stock total";
-    if (/^\d+$/.test(raw)) {
-      const after = Math.max(0, st.total - oldQty + Number(raw));
-      hint = `  →  after this entry: ${after} units`;
+    if (state.editing) {
+      const oldQty = Number(state.editing.quantity || 0);
+      const raw = el.entryQty ? String(el.entryQty.value || "").trim() : "";
+      let hint = "  →  enter units to see the new stock total";
+      if (/^\d+$/.test(raw)) {
+        const after = Math.max(0, st.total - oldQty + Number(raw));
+        hint = `  →  after this entry: ${after} units`;
+      }
+      el.entryStockInfo.textContent = `Current stock: ${st.total} units total (Shelf ${st.shelf} · Backstock ${st.backstock})${hint}`;
+      return;
+    }
+    const rawS = el.entryShelfQty ? String(el.entryShelfQty.value || "").trim() : "";
+    const rawB = el.entryBackQty ? String(el.entryBackQty.value || "").trim() : "";
+    let hint = "  →  enter shelf / backstock units to see the new stock total";
+    if ((!rawS || /^\d+$/.test(rawS)) && (!rawB || /^\d+$/.test(rawB)) && (rawS || rawB)) {
+      const addS = Number(rawS || 0);
+      const addB = Number(rawB || 0);
+      hint = `  →  after this delivery: Shelf ${st.shelf + addS} · Backstock ${st.backstock + addB} · Total ${st.total + addS + addB} units`;
     }
     el.entryStockInfo.textContent = `Current stock: ${st.total} units total (Shelf ${st.shelf} · Backstock ${st.backstock})${hint}`;
   }
@@ -1735,7 +1756,9 @@ function effectivePermissions() {
     state.product = product;
     state.editing = entry || null;
     el.entrySaveBtn.disabled = false;
-    el.entryModalTitle.textContent = entry ? "Edit expiration" : "Log expiration (delivery)";
+    el.entryModalTitle.textContent = entry ? "Edit expiration" : "Log delivery";
+    if (el.entryDeliveryFields) el.entryDeliveryFields.classList.toggle("hidden", Boolean(entry));
+    if (el.entryEditFields) el.entryEditFields.classList.toggle("hidden", !entry);
     const bits = [product.title || "(no title)"];
     for (const k of ["brand", "category", "size", "source"]) {
       if (product[k]) bits.push(String(product[k]));
@@ -1743,7 +1766,9 @@ function effectivePermissions() {
     el.entryProduct.textContent = bits.join(" · ");
     el.entryUpc.textContent = `UPC/EAN  ${product.upc || ""}`;
     el.entryDate.value = entry ? entry.expiration_date : "";
-    el.entryQty.value = entry ? String(entry.quantity) : "";
+    if (el.entryShelfQty) el.entryShelfQty.value = "";
+    if (el.entryBackQty) el.entryBackQty.value = "";
+    if (el.entryQty) el.entryQty.value = entry ? String(entry.quantity) : "";
     if (el.entryLocation) el.entryLocation.value = entry ? (entry.location || "backstock") : "backstock";
     el.entryError.textContent = "";
     updateEntryStockInfo();
@@ -2325,6 +2350,38 @@ function effectivePermissions() {
     notice(`Saved offline — ${product.title || product.upc} queued for sync.`);
   }
 
+  function offlineDeliverySave(date, shelf, backstock) {
+    const product = state.product;
+    const now = new Date().toISOString();
+    const parts = [];
+    if (shelf > 0) parts.push({ location: "shelf", quantity: shelf });
+    if (backstock > 0) parts.push({ location: "backstock", quantity: backstock });
+    const tempIds = [];
+    for (const part of parts) {
+      const tempId = -(Math.floor(Math.random() * 900000000) + 1000);
+      queueOp("POST", "/api/expirations", {
+        upc: product.upc, expiration_date: date, quantity: part.quantity,
+        location: part.location, temp_id: tempId,
+      });
+      state.entries.push({
+        id: tempId, upc: product.upc,
+        title: product.title || "", brand: product.brand || "",
+        category: product.category || "", size: product.size || "",
+        source_db: product.source || "",
+        location: part.location, entry_mode: "delivery",
+        expiration_date: date, quantity: part.quantity, note: "",
+        recorded_at: now, updated_at: now,
+      });
+      tempIds.push(tempId);
+    }
+    state.selectedId = tempIds[0] || null;
+    closeModal();
+    cacheState();
+    render();
+    notice(`Saved offline — ${product.title || product.upc} ` +
+      `(Shelf ${shelf} · Backstock ${backstock}) queued for sync.`);
+  }
+
   async function onSubmitEntry(ev) {
     ev.preventDefault();
     const perms = effectivePermissions();
@@ -2333,15 +2390,37 @@ function effectivePermissions() {
       return;
     }
     const date = el.entryDate.value;
-    const qtyStr = el.entryQty.value.trim();
     if (!date) { el.entryError.textContent = "Enter the expiration date."; return; }
-    if (!/^\d+$/.test(qtyStr)) {
-      el.entryError.textContent = "Stock / inventory must be a whole number (0 or more).";
-      return;
+    let qty = 0;
+    let location = "backstock";
+    let shelf = 0;
+    let backstock = 0;
+    if (state.editing) {
+      const qtyStr = el.entryQty.value.trim();
+      if (!/^\d+$/.test(qtyStr)) {
+        el.entryError.textContent = "Stock / inventory must be a whole number (0 or more).";
+        return;
+      }
+      qty = Number(qtyStr);
+      if (!Number.isSafeInteger(qty) || qty > 10000000) {
+        el.entryError.textContent = "Stock / inventory is too large.";
+        return;
+      }
+      location = el.entryLocation && el.entryLocation.value === "shelf" ? "shelf" : "backstock";
+    } else {
+      try {
+        shelf = parseDeliveryQuantity(el.entryShelfQty && el.entryShelfQty.value, "Shelf stock");
+        backstock = parseDeliveryQuantity(el.entryBackQty && el.entryBackQty.value, "Backstock");
+      } catch (err) {
+        el.entryError.textContent = (err && err.message) || "Invalid shelf / backstock units.";
+        return;
+      }
+      if (shelf + backstock <= 0) {
+        el.entryError.textContent =
+          "Enter shelf stock or backstock units (at least one must be more than 0).";
+        return;
+      }
     }
-    const qty = Number(qtyStr);
-    if (!Number.isSafeInteger(qty)) { el.entryError.textContent = "Stock / inventory is too large."; return; }
-    const location = el.entryLocation && el.entryLocation.value === "shelf" ? "shelf" : "backstock";
     el.entrySaveBtn.disabled = true;
     const applySaved = async (entry, message) => {
       state.selectedId = entry ? entry.id : null;
@@ -2436,16 +2515,24 @@ function effectivePermissions() {
         const res = await api("/api/expirations", {
           method: "POST",
           body: {
-            upc: product.upc, expiration_date: date, quantity: qty,
-            location, op_id: opId(),
+            upc: product.upc, expiration_date: date,
+            shelf, backstock, op_id: opId(),
           },
         });
+        const entries = Array.isArray(res.entries)
+          ? res.entries : (res.entry ? [res.entry] : []);
+        const primary = entries[0] || res.entry || null;
         const title = product.title || product.upc;
-        await applySaved(res.entry, `Logged: ${title} — expires ${date} · stock ${qty} · ${location} [${product.source || ""}]`);
+        const splitBits = [];
+        if (shelf > 0) splitBits.push(`Shelf ${shelf}`);
+        if (backstock > 0) splitBits.push(`Backstock ${backstock}`);
+        await applySaved(primary, `Logged: ${title} — expires ${date} · ` +
+          `${splitBits.join(" · ")} [${product.source || ""}]`);
       }
     } catch (err) {
       if (err && err.offline) {
-        offlineEntrySave(date, qty, location);
+        if (state.editing) offlineEntrySave(date, qty, location);
+        else offlineDeliverySave(date, shelf, backstock);
         return;
       }
       el.entryError.textContent = err.message || "Could not save the entry.";
@@ -3118,7 +3205,9 @@ function effectivePermissions() {
     el.recipientsBtn.addEventListener("click", openRecipientsModal);
     el.modeDeliveryBtn.addEventListener("click", () => setScanMode("delivery"));
     el.modeInventoryBtn.addEventListener("click", () => setScanMode("inventory"));
-    el.entryQty.addEventListener("input", updateEntryStockInfo);
+    if (el.entryQty) el.entryQty.addEventListener("input", updateEntryStockInfo);
+    if (el.entryShelfQty) el.entryShelfQty.addEventListener("input", updateEntryStockInfo);
+    if (el.entryBackQty) el.entryBackQty.addEventListener("input", updateEntryStockInfo);
 
     el.checkShelfBtn.addEventListener("click", () => checkChooseLocation("shelf"));
     el.checkBackBtn.addEventListener("click", () => checkChooseLocation("backstock"));
@@ -3244,7 +3333,8 @@ function effectivePermissions() {
       "searchInput", "notice", "entriesTable", "headRow",
       "entriesBody", "emptyState", "entryModal", "entryModalTitle",
       "entryProduct", "entryUpc", "entryForm", "entryDate", "entryQty",
-      "entryLocation", "entryStockInfo",
+      "entryLocation", "entryStockInfo", "entryShelfQty", "entryBackQty",
+      "entryDeliveryFields", "entryEditFields",
       "entryError", "entryCancelBtn", "entrySaveBtn",
       "throwModal", "throwTitle", "throwEntryInfo", "throwInput", "throwHint",
       "throwError", "throwCancelBtn", "throwSaveBtn", "reportModal",
