@@ -165,6 +165,7 @@
       </div>
     </section>
     <div id="redFlagBanner" class="red-flag-banner hidden"></div>
+    <div id="shortDateBanner" class="short-date-banner hidden" aria-live="polite"></div>
 
     <div class="table-wrap card">
       <table id="entriesTable">
@@ -229,6 +230,19 @@
           <button type="submit" id="entrySaveBtn" class="btn primary">Save entry</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Short-dated delivery warning modal (delivery check-in) -->
+  <div id="shortDateModal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="shortDateTitle" aria-describedby="shortDateText">
+    <div class="modal-card card short-date-card">
+      <h2 id="shortDateTitle">SHORT-DATED DELIVERY WARNING</h2>
+      <p id="shortDateText" class="short-date-text">YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT.</p>
+      <p class="short-date-sub">YOU CAN STILL CHECK IN THIS INVENTORY. AN URGENT TASK WILL BE CREATED FOR ADMIN USERS TO CONTACT THE VENDOR FOR CREDIT.</p>
+      <div class="modal-buttons">
+        <button id="shortDateCancelBtn" class="btn" type="button">Cancel</button>
+        <button id="shortDateContinueBtn" class="btn short-date-btn" type="button">Continue check-in</button>
+      </div>
     </div>
   </div>
 

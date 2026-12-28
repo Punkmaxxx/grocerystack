@@ -52,7 +52,8 @@ from spoilage_db import (APP_NAME, EXPORT_FIELDS, NOTE_MAX_LEN, REPORT_DAYS,
                          filter_entries, group_entries, is_valid_gtin,
                          normalize_code, normalize_location, normalize_note,
                          parse_date_input, parse_quantity, parse_split_quantity,
-                         red_flag_items)
+                         red_flag_items, short_date_items, is_short_dated,
+                         SHORT_DATE_WARNING, SHORT_DATE_TASK_TITLE)
 from spoilage_mail import (DEFAULT_MAIL_CONFIG, DEFAULT_DAILY_TIME,
                            DEFAULT_FREQUENCY, REPORT_FREQUENCY_OPTIONS,
                            daily_email_due, frequency_label, load_mail_config,
@@ -62,6 +63,7 @@ from spoilage_mail import (DEFAULT_MAIL_CONFIG, DEFAULT_DAILY_TIME,
 import workflow_client
 import workflow_ui
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
+                         create_short_date_task_cloud, build_short_date_task_payload,
                          fetch_report_settings_cloud, load_sync_config,
                          mark_report_sent_cloud, resolve_cloud,
                          save_report_settings_cloud, sync_now)
@@ -230,6 +232,70 @@ def _format_logged(ts: str) -> str:
 
 
 # ── Expiration entry dialog (the 2-question popup) ───────────────────
+
+def confirm_short_date(parent=None) -> bool:
+    """Show the red short-dated delivery warning; True = continue check-in."""
+    dlg = ShortDateWarningDialog(parent)
+    if parent is not None:
+        try:
+            dlg.transient(parent)
+            dlg.grab_set()
+        except Exception:
+            pass
+    dlg.wait_window()
+    return bool(dlg.result)
+
+
+class ShortDateWarningDialog(tk.Toplevel):
+    """Red warning shown before saving a delivery expiring in <=8 days."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.result = False
+        self.title("SHORT-DATED DELIVERY WARNING")
+        self.configure(bg="#FEE2E2", highlightthickness=3, highlightbackground="#DC2626",
+                       highlightcolor="#DC2626")
+        self.resizable(False, False)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        fam = font_family("font")
+        outer = tk.Frame(self, bg="#FEE2E2", padx=22, pady=18)
+        outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="SHORT-DATED DELIVERY WARNING",
+                 font=(fam, 16, "bold"), fg="#991B1B", bg="#FEE2E2",
+                 justify="left", anchor="w").pack(anchor="w")
+        tk.Label(outer, text=SHORT_DATE_WARNING, font=(fam, 12, "bold"),
+                 fg="#991B1B", bg="#FEE2E2", justify="left", wraplength=500,
+                 anchor="w").pack(anchor="w", pady=(10, 0))
+        tk.Label(outer, text=("YOU CAN STILL CHECK IN THIS INVENTORY. AN URGENT TASK "
+                              "WILL BE CREATED FOR ADMIN USERS TO CONTACT THE VENDOR "
+                              "FOR CREDIT."),
+                 font=(fam, 10, "bold"), fg="#7F1D1D", bg="#FEE2E2",
+                 justify="left", wraplength=500, anchor="w").pack(anchor="w", pady=(8, 0))
+        btns = tk.Frame(outer, bg="#FEE2E2")
+        btns.pack(fill="x", pady=(14, 0))
+        cont = tk.Button(btns, text="Continue check-in", command=self._continue,
+                         font=(fam, 11, "bold"), bg="#B91C1C", fg="white",
+                         activebackground="#991B1B", activeforeground="white",
+                         relief="flat", borderwidth=0, padx=14, pady=4,
+                         cursor="hand2")
+        cont.pack(side="right")
+        cancel = tk.Button(btns, text="Cancel", command=self._cancel,
+                           font=(fam, 11), bg="#FEE2E2", fg="#991B1B",
+                           activebackground="#FECACA", relief="flat",
+                           borderwidth=0, padx=12, pady=4, cursor="hand2")
+        cancel.pack(side="right", padx=(0, 8))
+        self.bind("<Escape>", lambda e: self._cancel())
+        self.bind("<Return>", lambda e: self._continue())
+        self.after(20, cont.focus_set)
+
+    def _continue(self):
+        self.result = True
+        self.destroy()
+
+    def _cancel(self):
+        self.result = False
+        self.destroy()
+
 
 class ExpiryDialog(tk.Toplevel):
     """Modal delivery/expiration popup: date + shelf/backstock (or edit lot).
@@ -407,6 +473,8 @@ class ExpiryDialog(tk.Toplevel):
                 if shelf + back <= 0:
                     raise ValueError(
                         "Enter shelf stock or backstock units (at least one must be more than 0).")
+                if is_short_dated(date_iso) and not confirm_short_date(self):
+                    return "break"
                 ok, payload = self.on_save(date_iso, shelf, back)
             else:
                 qty = parse_quantity(self.qty_var.get())
@@ -1725,6 +1793,12 @@ class SpoilageApp:
         self.red_flag_var = tk.StringVar(value="")
         tk.Label(right, textvariable=self.red_flag_var, font=(fam, 11, "bold"),
                  fg="#991B1B", bg=MAC["bg"], justify="right").pack(anchor="e")
+        self.short_date_var = tk.StringVar(value="")
+        self.short_date_label = tk.Label(
+            right, textvariable=self.short_date_var, font=(fam, 11, "bold"),
+            fg="#991B1B", bg="#FEE2E2", justify="right", padx=6, pady=3)
+        self.short_date_label.pack(anchor="e", pady=(3, 0))
+        self.short_date_label.pack_forget()
         self.workflow_badge_var = tk.StringVar(value="")
         tk.Label(right, textvariable=self.workflow_badge_var, font=(fam, 10),
                  fg=MAC["secondary"], bg=MAC["bg"], justify="right").pack(anchor="e")
@@ -2026,6 +2100,27 @@ class SpoilageApp:
                 f"{top['units']} units expiring in 3–4 days{more}")
         else:
             self.red_flag_var.set("")
+        short_items = short_date_items(rows, today=date.today())
+        if short_items:
+            top = short_items[0]
+            more = f" (+{len(short_items) - 1} more)" if len(short_items) > 1 else ""
+            days = sorted(top.get("days") or [])
+            when = ""
+            if days:
+                if days[0] < 0:
+                    when = f"expired {abs(days[0])} day(s) ago"
+                elif days[0] == 0:
+                    when = "expires today"
+                else:
+                    when = f"expires in {days[0]} day(s)"
+            self.short_date_var.set(
+                f"🚩 SHORT-DATED DELIVERY: {top['title'] or top['upc']} — "
+                f"{top['units']} units{(' · ' + when) if when else ''}{more} "
+                "— CONTACT VENDOR FOR CREDIT")
+            self.short_date_label.pack(anchor="e", pady=(3, 0))
+        else:
+            self.short_date_var.set("")
+            self.short_date_label.pack_forget()
         self.update_stats()
 
     # ------------------------------------------------------------------
@@ -2202,6 +2297,40 @@ class SpoilageApp:
         except Exception:
             pass
 
+    def _create_short_date_task(self, product: dict, saved: dict):
+        info = {
+            "upc": product.get("upc") or saved.get("upc") or "",
+            "title": product.get("title") or product.get("upc") or "",
+            "expiration_date": saved.get("expiration_date") or "",
+            "quantity": int(saved.get("quantity") or 0),
+            "shelf": int(saved.get("shelf_quantity") or 0),
+            "backstock": int(saved.get("backstock_quantity") or 0),
+            "source_db": product.get("source") or saved.get("source_db") or "",
+            "note": "",
+        }
+        try:
+            task = create_short_date_task_cloud(info, config=load_sync_config())
+            if task:
+                self._log(f"Urgent short-dated task created: "
+                          f"{task.get('title', SHORT_DATE_TASK_TITLE)}"
+                          + (f" [aisle {task.get('db_slug')}]" if task.get("db_slug") else ""))
+            return task
+        except Exception as exc:
+            try:
+                if getattr(self.workflow_client, "signed_in", False):
+                    users = self.workflow_client.directory() or []
+                    admins = [u for u in users
+                              if str((u or {}).get("role") or "").lower() == "admin"]
+                    payload = build_short_date_task_payload(info, admins)
+                    resp = self.workflow_client.create_task(payload)
+                    task = resp.get("task") if isinstance(resp, dict) else None
+                    if task:
+                        return task
+            except Exception:
+                pass
+            self._log(f"Short-dated task warning: {exc}")
+            return None
+
     def _open_entry_dialog(self, product: dict, entry: dict | None = None):
         """Open the delivery dialog (date + shelf/backstock) or edit dialog."""
         stock = self.store.stock_by_location(product["upc"])
@@ -2282,6 +2411,11 @@ class SpoilageApp:
                     f"stock {saved['quantity']} · "
                     f"{saved.get('location', 'backstock')}")
             self._sync_inventory_stock(sync_upc, sync_source, log=True)
+            if entry is None and (
+                any(int(e.get("short_dated") or 0) for e in (saved.get("entries") or []))
+                or is_short_dated(saved.get("expiration_date") or "")
+            ):
+                self._create_short_date_task(product, saved)
             self.refresh_list(prefer_id=saved["id"])
             self._maybe_sync_auto()
         else:

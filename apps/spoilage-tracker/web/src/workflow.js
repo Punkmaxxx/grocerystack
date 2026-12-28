@@ -97,13 +97,93 @@ export async function resolveWorkflowUser(env, auth) {
       if (row && Number(row.active ?? 1) === 1) return row;
     }
     if (auth.via === "token" && auth.username) {
-      return await env.DB.prepare(
+      const row = await env.DB.prepare(
         `SELECT id, username, display_name, role, email, aisles_restricted, notify_email, active
            FROM users WHERE (lower(username) = lower(?) OR lower(display_name) = lower(?)) AND active = 1`
       ).bind(auth.username, auth.username).first();
+      if (row) return row;
+      // Machine/desktop sync token without a matching user row: allow the
+      // service actor to create/read workflow items (e.g. short-date tasks).
+      return {
+        id: 0, username: String(auth.username).trim(),
+        display_name: String(auth.display_name || auth.username).trim(),
+        role: "admin", email: "", aisles_restricted: 0, notify_email: 0, active: 1,
+      };
     }
   } catch (_) { /* migration/test double */ }
   return null;
+}
+
+const SHORT_DATE_TASK_TITLE = "Contact vendor for credit, investigate short-dated products";
+
+export async function createShortDateTask(env, auth, info = {}) {
+  if (!env || !env.DB) return null;
+  try {
+    const me = await resolveWorkflowUser(env, auth) || {
+      id: 0, username: clean(auth?.username || "system", 80),
+      display_name: clean(auth?.display_name || auth?.username || "System", 120),
+    };
+    const adminRes = await env.DB.prepare(
+      `SELECT id, username, display_name, email, notify_email
+         FROM users WHERE role = 'admin' AND active = 1 ORDER BY id`
+    ).all();
+    const admins = adminRes.results || [];
+    const primary = admins[0] || null;
+    const now = nowIso();
+    const dbSlug = clean(info.db_slug, 120);
+    const aisleLabel = clean(info.aisle_label || info.source_db || dbSlug, 120);
+    const title = clean(SHORT_DATE_TASK_TITLE, 200);
+    const quantity = Number(info.quantity || 0);
+    const splitBits = [];
+    if (Number(info.shelf || 0) > 0) splitBits.push(`shelf ${Number(info.shelf)}`);
+    if (Number(info.backstock || 0) > 0) splitBits.push(`backstock ${Number(info.backstock)}`);
+    const lines = [
+      `Short-dated delivery checked in: ${clean(info.title || info.upc || "product", 240)}`
+        + (info.upc ? ` (UPC ${clean(info.upc, 80)})` : ""),
+      `Aisle: ${aisleLabel || "unknown"}${dbSlug ? ` (${dbSlug})` : ""}`,
+      `Expires ${clean(info.expiration_date || "", 20)} · ${quantity} unit(s)`
+        + (splitBits.length ? ` (${splitBits.join(" · ")})` : ""),
+    ];
+    if (info.note) lines.push(`Note: ${cleanMultiline(info.note, 500)}`);
+    if (admins.length) {
+      lines.push(`Admin users included: ${admins.map((a) => `@${a.username}`).join(" ")}`);
+    } else {
+      lines.push("Admin users included: no active admin accounts found");
+    }
+    const description = cleanMultiline(lines.join("\n"), 4000);
+    const res = await env.DB.prepare(
+      `INSERT INTO workflow_tasks
+         (title, description, task_type, status, priority, assignee_user_id, assignee_username,
+          assignee_name, db_slug, upc, due_date, created_by_id, created_by, created_by_name,
+          created_at, updated_at, rev)
+       VALUES (?, ?, 'receiving', 'open', 'urgent', ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 1)`
+    ).bind(
+      title, description, primary ? Number(primary.id) : 0,
+      primary ? String(primary.username || "") : "",
+      primary ? String(primary.display_name || primary.username || "") : "",
+      dbSlug, clean(info.upc, 80), Number(me.id || 0), me.username || "",
+      me.display_name || me.username || "", now, now,
+    ).run();
+    const taskId = Number(res.meta?.last_row_id || 0);
+    if (!taskId) return null;
+    for (const admin of admins) {
+      await notifyUser(env, {
+        userId: Number(admin.id), kind: "task_assigned",
+        title: `Urgent short-dated task: ${title}`,
+        body: description, taskId, dbSlug, upc: clean(info.upc, 80),
+        actorName: me.display_name || me.username || "System",
+        dedupeKey: `short-date-task:${taskId}:${admin.id}`, sendEmail: true,
+      });
+    }
+    await logActivity(env, auth, "task-create", {
+      db_slug: dbSlug, target: String(taskId),
+      detail: `created urgent short-dated task "${title}"` +
+        (primary ? ` for admins (${admins.map((a) => a.username).join(", ")})` : ""),
+    });
+    return await getTask(env, taskId);
+  } catch (_) {
+    return null;
+  }
 }
 
 function senderFromEnv(env) {
@@ -607,6 +687,22 @@ export async function handleWorkflowTasks(request, env, auth, url) {
         taskId: task.id, dbSlug: task.db_slug, upc: task.upc, actorName: me.display_name || me.username,
         sendEmail: true, dedupeKey: `task-assigned:${task.id}:${now}`,
       });
+    }
+    if (task) {
+      const mentioned = await resolveMentions(env, `${task.title}\n${task.description}`);
+      for (const user of mentioned) {
+        if (Number(user.id) === Number(task.assignee_user_id || 0)) continue;
+        await notifyUser(env, {
+          userId: Number(user.id), kind: "mention",
+          title: `Mentioned in task: ${task.title}`,
+          body: `${me.display_name || me.username} mentioned you in a ${task.task_type} task` +
+            (task.db_slug ? ` for aisle ${task.db_slug}` : "") +
+            (task.description ? `\n\n${task.description}` : ""),
+          taskId: task.id, dbSlug: task.db_slug, upc: task.upc,
+          actorName: me.display_name || me.username, sendEmail: true,
+          dedupeKey: `task-mention:${task.id}:${user.id}`,
+        });
+      }
     }
     await logActivity(env, auth, "task-create", {
       db_slug: task?.db_slug || "", target: String(taskId),

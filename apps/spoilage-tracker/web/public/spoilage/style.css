@@ -244,6 +244,28 @@ label { font-size: 13px; color: var(--text); }
   line-height: 1.45;
 }
 .red-flag-banner ul, .report-flags ul { margin: 4px 0 0; padding-left: 20px; font-weight: 500; }
+.short-date-banner {
+  background: #fecaca;
+  border: 2px solid #dc2626;
+  color: #7f1d1d;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 4px 0 10px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.short-date-banner ul { margin: 4px 0 0; padding-left: 20px; font-weight: 600; }
+.short-date-card {
+  background: #fee2e2;
+  border: 3px solid #dc2626;
+  color: #7f1d1d;
+}
+.short-date-card h2 { color: #991b1b; margin: 0 0 10px; font-size: 20px; }
+.short-date-text { color: #991b1b; font-weight: 800; font-size: 15px; line-height: 1.5; margin: 0 0 10px; }
+.short-date-sub { color: #7f1d1d; font-size: 13px; font-weight: 600; margin: 0 0 12px; }
+.short-date-btn { background: #b91c1c; border-color: #991b1b; color: #fff; }
+.short-date-btn:hover { background: #991b1b; }
 .report-flags {
   background: #fee2e2;
   border: 1px solid #ef4444;
@@ -610,8 +632,13 @@ body.modal-open { overflow: hidden; }
 :root[data-theme="dark"] .modal-card { background: var(--card); color: var(--text); }
 :root[data-theme="dark"] .offline-banner,
 :root[data-theme="dark"] .red-flag-banner,
+:root[data-theme="dark"] .short-date-banner,
+:root[data-theme="dark"] .short-date-card,
 :root[data-theme="dark"] .report-flags { background: var(--banner-bg); color: var(--banner-fg); border-color: var(--banner-border); }
-:root[data-theme="dark"] .red-flag-banner strong { color: var(--banner-fg); }
+:root[data-theme="dark"] .red-flag-banner strong,
+:root[data-theme="dark"] .short-date-banner strong,
+:root[data-theme="dark"] .short-date-card h2,
+:root[data-theme="dark"] .short-date-text { color: var(--banner-fg); }
 :root[data-theme="dark"] thead th { background: var(--sidebar); color: var(--text); }
 :root[data-theme="dark"] tbody tr:nth-child(odd) td { background: var(--row-odd); }
 :root[data-theme="dark"] tbody tr:hover td { background: var(--row-hover); }

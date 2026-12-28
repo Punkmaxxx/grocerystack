@@ -25,11 +25,12 @@ export const FIELD_LABELS = {
   location: "Location",
   thrown_away: "Thrown away",
   note: "Note",
+  short_dated: "Short-dated delivery",
 };
 
 const PRICE_FIELDS = new Set(["srp", "cost"]);
 const QTY_FIELDS = new Set(["shelf_stock", "back_stock", "quantity_on_hand", "quantity", "thrown_away"]);
-const FLAG_FIELDS = new Set(["discontinued", "manually_populated"]);
+const FLAG_FIELDS = new Set(["discontinued", "manually_populated", "short_dated"]);
 
 function normalizeFlag(value) {
   if (value === true || value === 1 || value === "1") return 1;

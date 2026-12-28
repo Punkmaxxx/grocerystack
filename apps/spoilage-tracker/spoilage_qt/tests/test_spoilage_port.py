@@ -42,6 +42,7 @@ from dialogs import (
     InventoryCheckDialog,
     RecipientsDialog,
     ReportDialog,
+    ShortDateWarningDialog,
     StockAuditDialog,
     ThrowawayDialog,
     UndoHistoryDialog,
@@ -251,6 +252,43 @@ class DialogTests(TempDirCase):
         dlg2._submit()
         self.assertEqual(dlg2.err_label.text(), "You already logged this one.")
         self.assertIsNone(dlg2.result)
+
+    def test_short_date_warning_dialog_and_confirm_gate(self):
+        from PySide6.QtWidgets import QLabel
+        warn = ShortDateWarningDialog()
+        labels = [w.text() for w in warn.findChildren(QLabel)]
+        self.assertIn(sd.SHORT_DATE_WARNING, labels)
+        self.assertIn("#FEE2E2", warn.styleSheet())
+        self.assertIn("#DC2626", warn.styleSheet())
+        self.assertEqual(warn.windowTitle(), "SHORT-DATED DELIVERY WARNING")
+        warn.close()
+
+        calls = []
+        short_date = (TODAY + timedelta(days=8)).isoformat()
+        dlg = ExpiryDialog(None, product_for(MILK_UPC),
+                           lambda d, s, b: (calls.append((d, s, b)) or (True, {"ok": True})))
+        dlg.date_edit.setText(short_date)
+        dlg.shelf_edit.setText("2")
+        dlg.back_edit.setText("1")
+        with patch("dialogs.confirm_short_date", return_value=False) as confirm:
+            dlg._submit()
+            self.assertEqual(confirm.call_count, 1)
+            self.assertEqual(calls, [])
+            self.assertIsNone(dlg.result)
+        with patch("dialogs.confirm_short_date", return_value=True):
+            dlg._submit()
+            self.assertEqual(calls, [(short_date, 2, 1)])
+        # 9 days out does not show the warning
+        calls.clear()
+        dlg9 = ExpiryDialog(None, product_for(MILK_UPC),
+                            lambda d, s, b: (calls.append((d, s, b)) or (True, {"ok": True})))
+        dlg9.date_edit.setText((TODAY + timedelta(days=9)).isoformat())
+        dlg9.shelf_edit.setText("1")
+        dlg9.back_edit.setText("0")
+        with patch("dialogs.confirm_short_date") as confirm:
+            dlg9._submit()
+            confirm.assert_not_called()
+            self.assertEqual(len(calls), 1)
 
     def test_expiry_dialog_edit_keeps_single_qty_location(self):
         calls = []
@@ -539,6 +577,53 @@ class MainWindowTests(TempDirCase):
         rows = [e for e in win.store.list_entries() if e["upc"] == CHIPS_UPC]
         self.assertEqual([(e["location"], e["quantity"]) for e in rows], [("backstock", 5)])
         self.assertFalse(win.save_delivery_entry(self.prod_chips, "2027-02-01", 0, 0)[0])
+
+    def test_short_date_flag_label_and_task_hook(self):
+        win = self.win
+        short_date = (TODAY + timedelta(days=2)).isoformat()
+        ok, saved = win.save_delivery_entry(self.prod_milk, short_date, 2, 1)
+        self.assertTrue(ok)
+        self.assertTrue(all(int(e.get("short_dated") or 0) for e in saved["entries"]))
+        win.refresh_list()
+        self.assertFalse(win.short_date_label.isHidden())
+        self.assertIn("SHORT-DATED DELIVERY", win.short_date_label.text())
+        self.assertIn("CONTACT VENDOR FOR CREDIT", win.short_date_label.text())
+
+        with patch.object(ss, "load_sync_config", return_value=ss.SyncConfig(enabled=False)), \
+                patch.object(ss, "create_short_date_task_cloud",
+                             return_value={"title": sd.SHORT_DATE_TASK_TITLE, "db_slug": "dairy"}) as create:
+            logs = []
+            win._log = logs.append
+            task = win._create_short_date_task(self.prod_milk, saved)
+        self.assertEqual(task["db_slug"], "dairy")
+        info = create.call_args.args[0]
+        self.assertEqual(info["upc"], MILK_UPC)
+        self.assertEqual(info["expiration_date"], short_date)
+        self.assertEqual((info["shelf"], info["backstock"], info["quantity"]), (2, 1, 3))
+        self.assertEqual(info["source_db"], "Dairy")
+        self.assertTrue(any("Urgent short-dated task created" in m for m in logs))
+
+        # _open_entry_dialog triggers the task hook when the saved entry is short-dated.
+        called = []
+
+        class FakeExpiry:
+            def __init__(self, parent, product, on_save, entry=None, stock=None):
+                self.result = {"entries": [{"short_dated": 1}], "id": 99,
+                               "upc": MILK_UPC, "source_db": "Dairy",
+                               "expiration_date": short_date, "quantity": 3,
+                               "shelf_quantity": 2, "backstock_quantity": 1}
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+        orig_task = win._create_short_date_task
+        win._create_short_date_task = lambda product, saved_arg: called.append((product, saved_arg))
+        with patch.object(app_module, "ExpiryDialog", FakeExpiry):
+            try:
+                win._open_entry_dialog(self.prod_milk)
+            finally:
+                win._create_short_date_task = orig_task
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][1]["expiration_date"], short_date)
 
     def test_initial_window_and_filtering_sorting(self):
         win = self.win

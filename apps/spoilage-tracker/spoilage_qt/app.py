@@ -311,6 +311,17 @@ class SpoilageMainWindow(QMainWindow):
         status_row.addWidget(self.red_flag_label)
         status_row.addStretch(1)
         outer.addLayout(status_row)
+        short_row = QHBoxLayout()
+        short_row.setContentsMargins(0, 0, 0, 0)
+        short_row.setSpacing(8)
+        self.short_date_label = QLabel("")
+        self.short_date_label.setStyleSheet(
+            "color: #991B1B; background: #FEE2E2; border: 1px solid #DC2626;"
+            " border-radius: 6px; padding: 3px 8px; font-weight: 700;")
+        self.short_date_label.setVisible(False)
+        short_row.addWidget(self.short_date_label)
+        short_row.addStretch(1)
+        outer.addLayout(short_row)
 
         # Compact toolbar: reference picker + grouped dropdown actions
         bar1 = QWidget()
@@ -996,6 +1007,26 @@ class SpoilageMainWindow(QMainWindow):
                 f"{top['units']} units expiring in 3–4 days{more}")
         else:
             self.red_flag_label.setText("")
+        short_items = sd.short_date_items(rows, today=date.today())
+        if short_items:
+            top = short_items[0]
+            more = f" (+{len(short_items) - 1} more)" if len(short_items) > 1 else ""
+            days = sorted(top.get("days") or [])
+            when = ""
+            if days:
+                if days[0] < 0:
+                    when = f"expired {abs(days[0])} day(s) ago"
+                elif days[0] == 0:
+                    when = "expires today"
+                else:
+                    when = f"expires in {days[0]} day(s)"
+            self.short_date_label.setText(
+                f"🚩 SHORT-DATED DELIVERY: {top['title'] or top['upc']} — "
+                f"{top['units']} units{(' · ' + when) if when else ''}{more} — CONTACT VENDOR FOR CREDIT")
+            self.short_date_label.setVisible(True)
+        else:
+            self.short_date_label.setText("")
+            self.short_date_label.setVisible(False)
         self.update_stats()
 
     def _autosize_columns(self) -> None:
@@ -1247,6 +1278,40 @@ class SpoilageMainWindow(QMainWindow):
             self._sync_inventory_stock(code, product.get("source") or "", log=log)
 
     # ── entry dialog (delivery / edit) ───────────────────────────────
+    def _create_short_date_task(self, product: dict, saved: dict) -> dict | None:
+        info = {
+            "upc": product.get("upc") or saved.get("upc") or "",
+            "title": product.get("title") or product.get("upc") or "",
+            "expiration_date": saved.get("expiration_date") or "",
+            "quantity": int(saved.get("quantity") or 0),
+            "shelf": int(saved.get("shelf_quantity") or 0),
+            "backstock": int(saved.get("backstock_quantity") or 0),
+            "source_db": product.get("source") or saved.get("source_db") or "",
+            "note": "",
+        }
+        try:
+            task = ss.create_short_date_task_cloud(info, config=ss.load_sync_config())
+            if task:
+                self._log(f"Urgent short-dated task created: {task.get('title', sd.SHORT_DATE_TASK_TITLE)}"
+                          + (f" [aisle {task.get('db_slug')}]" if task.get("db_slug") else ""))
+            return task
+        except Exception as exc:
+            # Fallback for a signed-in desktop workflow session.
+            try:
+                if getattr(self.workflow_client, "signed_in", False):
+                    users = self.workflow_client.directory() or []
+                    admins = [u for u in users
+                              if str((u or {}).get("role") or "").lower() == "admin"]
+                    payload = ss.build_short_date_task_payload(info, admins)
+                    resp = self.workflow_client.create_task(payload)
+                    task = resp.get("task") if isinstance(resp, dict) else None
+                    if task:
+                        return task
+            except Exception:
+                pass
+            self._log(f"Short-dated task warning: {exc}")
+            return None
+
     def _open_entry_dialog(self, product: dict, entry: dict | None = None):
         stock = self.store.stock_by_location(product["upc"])
 
@@ -1306,6 +1371,11 @@ class SpoilageMainWindow(QMainWindow):
                     f"{saved.get('location', 'backstock')}")
                 self._toast("Entry updated", "success")
             self._sync_inventory_stock(sync_upc, sync_source, log=True)
+            if entry is None and (
+                any(int(e.get("short_dated") or 0) for e in (saved.get("entries") or []))
+                or sd.is_short_dated(saved.get("expiration_date") or "")
+            ):
+                self._create_short_date_task(product, saved)
             self.refresh_list(prefer_id=saved["id"])
             self._maybe_sync_auto()
         else:

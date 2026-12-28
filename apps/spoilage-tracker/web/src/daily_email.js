@@ -24,6 +24,7 @@
 import { json, apiError, timingSafeEqual, todayInTZ, readJson, nowIso, addDaysIso } from "./util.js";
 import {
   queryReport, redFlagItems, redFlagLines, redFlagThreshold, DEFAULT_REPORT_DAYS,
+  shortDateFlagItems,
 } from "./spoilage.js";
 import { logActivity, actorLabel } from "./users.js";
 
@@ -287,11 +288,35 @@ function dayStatusLabel(offset) {
   return `In ${offset} days`;
 }
 
-export function buildReportText(entries, today, daysAhead, redFlags = null, threshold = null) {
+function shortDateLines(flags) {
+  return (flags || []).map((f) => {
+    const title = f.title || "(unknown product)";
+    const dates = (f.dates || []).join(", ");
+    const days = (f.days || []).slice().sort((a, b) => a - b);
+    let when = "";
+    if (days.length) {
+      if (days[0] < 0) when = `expired ${Math.abs(days[0])} days ago`;
+      else if (days[0] === 0) when = "expires today";
+      else when = `expires in ${days[0]} day(s)`;
+    }
+    let line = `🚩 SHORT-DATED DELIVERY — contact vendor for credit: ${title} — ${f.units} units`
+      + (when ? ` (${when})` : "") + ` — UPC ${f.upc}`;
+    if (dates) line += ` (${dates})`;
+    return line;
+  });
+}
+
+export function buildReportText(entries, today, daysAhead, redFlags = null, threshold = null,
+                                shortFlags = null) {
   const flags = redFlags || redFlagItems(entries, today, threshold == null ? undefined : threshold);
+  const shortItems = shortFlags || shortDateFlagItems(entries, today);
   const lines = [`Spoilage report — ${today}`, ""];
   if (flags.length) {
     lines.push(...redFlagLines(flags));
+    lines.push("");
+  }
+  if (shortItems.length) {
+    lines.push(...shortDateLines(shortItems));
     lines.push("");
   }
   for (let offset = 0; offset <= daysAhead; offset += 1) {
@@ -314,8 +339,10 @@ export function buildReportText(entries, today, daysAhead, redFlags = null, thre
   return lines.join("\n").replace(/\s+$/, "") + "\n";
 }
 
-export function buildReportHtml(entries, today, daysAhead, redFlags = null, threshold = null) {
+export function buildReportHtml(entries, today, daysAhead, redFlags = null, threshold = null,
+                                shortFlags = null) {
   const flags = redFlags || redFlagItems(entries, today, threshold == null ? undefined : threshold);
+  const shortItems = shortFlags || shortDateFlagItems(entries, today);
   const weekDays = daysAhead + 1;
   const lastDay = addDaysIso(today, daysAhead);
   const parts = [
@@ -355,6 +382,14 @@ export function buildReportHtml(entries, today, daysAhead, redFlags = null, thre
       if (dates) line += ` (${escHtml(dates)})`;
       if (extra) line += ` · ${extra}`;
       parts.push(`<li>${line}</li>`);
+    }
+    parts.push("</ul></div>");
+  }
+  if (shortItems.length) {
+    parts.push("<div class='flag' style='background-color:#fecaca;border:2px solid #dc2626;color:#991b1b'>"
+      + "<strong>🚩 SHORT-DATED DELIVERY — contact vendor for credit</strong><ul>");
+    for (const f of shortItems) {
+      parts.push(`<li>${escHtml(shortDateLines([f])[0].replace(/^🚩 SHORT-DATED DELIVERY — contact vendor for credit: /, ""))}</li>`);
     }
     parts.push("</ul></div>");
   }
@@ -460,12 +495,14 @@ export function renderDailyReport(env, entries, today, daysAhead) {
   const prefix = String(env.DAILY_EMAIL_SUBJECT_PREFIX || DEFAULT_PREFIX).trim() || DEFAULT_PREFIX;
   const threshold = redFlagThreshold(env);
   const redFlags = redFlagItems(entries, today, threshold);
+  const shortFlags = shortDateFlagItems(entries, today);
   return {
     subject: buildReportSubject(prefix, today, entries.length),
-    text: buildReportText(entries, today, daysAhead, redFlags),
-    html: buildReportHtml(entries, today, daysAhead, redFlags),
+    text: buildReportText(entries, today, daysAhead, redFlags, null, shortFlags),
+    html: buildReportHtml(entries, today, daysAhead, redFlags, null, shortFlags),
     count: entries.length,
     red_flags: redFlags,
+    short_date_flags: shortFlags,
     red_flag_units: threshold,
   };
 }

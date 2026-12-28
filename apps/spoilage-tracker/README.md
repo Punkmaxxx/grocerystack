@@ -15,7 +15,14 @@ product in your reference databases, then works in one of two modes:
    backstock lots (same expiration date) to stock. Blank field counts as 0; at
    least one must be greater than 0. Works on desktop Qt/Tk, CLI, and both web
    apps (offline queues the shelf/backstock lots separately). Editing an
-   existing single lot keeps its quantity + location dialog.
+   existing single lot keeps its quantity + location dialog. If the expiration
+   date is **8 days or fewer away**, saving shows a red **all-CAPS warning**:
+   “YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER
+   AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT.” — the
+   check-in still saves, the lot is flagged in a **separate short-date red-flag
+   section**, and an **urgent receiving task** “Contact vendor for credit,
+   investigate short-dated products” is created with all active admin users
+   included and the product's aisle database attached.
 2. **Inventory check mode** — asks first whether this is **shelf stock or
    backstock**, then **how many total units** were counted, then repeatedly
    asks for an expiration date + unit count until all counted units are
@@ -179,9 +186,9 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**55/55**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  spoilage_qt/tests` (**57/57**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6. The
-  existing `test_spoilage.py` (**63/63**, `xvfb-run -a python3 -m unittest
+  existing `test_spoilage.py` (**66/66**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
@@ -1129,13 +1136,13 @@ name in barcode-inventory shows up here automatically.
 | `web/public/camera-scan.js` | Shared mobile camera scanner overlay: mobile detection, `getUserMedia`, viewfinder + torch/flip, native BarcodeDetector + ZXing WASM fallback, permission recovery |
 | `web/public/camera-scan.css` | Camera overlay + mobile-only app redesign (scan card, card tables, bottom action bar, bottom-sheet modals, safe areas) |
 | `web/public/vendor/` | Self-hosted barcode-detector IIFE + `zxing_reader.wasm` (+ third-party licenses) |
-| `web/tests/` | Node test suite (`npm test`, 111 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries/schedule due-gates + handler delivery tests, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
+| `web/tests/` | Node test suite (`npm test`, 144 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries/schedule due-gates + handler delivery tests, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
 | `HANDOFF.md` | Handoff notes: cloud architecture, deploy/run, offline/sync, pitfalls, next steps |
 
 ## Tests
 
 ```bash
-xvfb-run -a python3 -m unittest test_spoilage -v   # 55 tests (including Xvfb workflow GUI tests; skips GUI without DISPLAY)
+xvfb-run -a python3 -m unittest test_spoilage -v   # 66 tests (including Xvfb workflow GUI tests; skips GUI without DISPLAY)
 cd web && npm test                     # 105 Node tests (all web suites incl. merge/notes/audit stock, bridge, price batches, category changes, workflow)
 ```
 

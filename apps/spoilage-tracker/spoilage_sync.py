@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -183,7 +184,7 @@ SIBLING_CLOUD_CONFIGS = (
     BASE_DIR / "cloud-sync.json",
 )
 SYNC_DATA_FIELDS = ("expiration_date", "quantity", "location", "entry_mode",
-                    "thrown_away", "source_db", "note")
+                    "thrown_away", "source_db", "note", "short_dated")
 
 
 def resolve_cloud(cfg: SyncConfig, env=None, allow_sibling: bool = True):
@@ -274,6 +275,116 @@ def _post_cloud_sync(url: str, token: str, payload: dict,
         raise SyncError(f"Cloud sync unavailable: {exc.reason}")
     except Exception as exc:
         raise SyncError(f"Cloud sync failed: {exc}")
+
+
+SHORT_DATE_TASK_TITLE = "Contact vendor for credit, investigate short-dated products"
+
+
+def _cloud_workflow_request(url: str, token: str, method: str = "GET",
+                            payload: dict | None = None,
+                            actor: str = "Desktop app", device: str = "Desktop app",
+                            timeout: float = 20) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "User-Agent": "SpoilageTracker/1.0",
+        "X-Actor": actor,
+        "X-Device": device,
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", "replace") or "{}")
+            detail = parsed.get("message") or parsed.get("error") or ""
+        except Exception:
+            detail = ""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        raise SyncError(f"Workflow task HTTP {exc.code}" + (f": {detail}" if detail else ""),
+                        code=exc.code)
+    except urllib.error.URLError as exc:
+        raise SyncError(f"Workflow task endpoint unavailable: {exc.reason}")
+    except Exception as exc:
+        raise SyncError(f"Workflow task request failed: {exc}")
+
+
+def short_date_aisle_slug(source_db: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", str(source_db or "").strip().lower()).strip("-")
+    return s
+
+
+def build_short_date_task_payload(info: dict, admin_users: list[dict] | None = None) -> dict:
+    admins = [u for u in (admin_users or []) if str(u.get("role") or "").lower() == "admin"]
+    primary = admins[0] if admins else None
+    source = str(info.get("source_db") or "").strip()
+    db_slug = short_date_aisle_slug(source)
+    qty = int(info.get("quantity") or 0)
+    shelf = int(info.get("shelf") or 0)
+    backstock = int(info.get("backstock") or 0)
+    split_bits = []
+    if shelf > 0:
+        split_bits.append(f"shelf {shelf}")
+    if backstock > 0:
+        split_bits.append(f"backstock {backstock}")
+    lines = [
+        f"Short-dated delivery checked in: {info.get('title') or info.get('upc') or 'product'}"
+        + (f" (UPC {info.get('upc')})" if info.get("upc") else ""),
+        f"Aisle: {source or 'unknown'}" + (f" ({db_slug})" if db_slug else ""),
+        f"Expires {info.get('expiration_date') or ''} · {qty} unit(s)"
+        + (f" ({' · '.join(split_bits)})" if split_bits else ""),
+    ]
+    if info.get("note"):
+        lines.append(f"Note: {info.get('note')}")
+    if admins:
+        lines.append("Admin users included: " + " ".join(f"@{u.get('username')}" for u in admins))
+    else:
+        lines.append("Admin users included: no active admin accounts found")
+    payload = {
+        "title": SHORT_DATE_TASK_TITLE,
+        "description": "\n".join(lines),
+        "task_type": "receiving",
+        "priority": "urgent",
+        "db_slug": db_slug,
+        "upc": str(info.get("upc") or ""),
+    }
+    if primary:
+        payload["assignee_username"] = str(primary.get("username") or "")
+    return payload
+
+
+def create_short_date_task_cloud(info: dict, config: SyncConfig | None = None,
+                                 poster=None, timeout: float = 20) -> dict | None:
+    """Create the urgent short-dated task with all active admin users included."""
+    cfg = config or load_sync_config()
+    if not cloud_configured(cfg):
+        raise SyncError("Cloud sync is not configured for workflow tasks.")
+    web_url, token, actor, device = resolve_cloud(cfg)
+    base = web_url.rstrip("/")
+
+    def call(url, method="GET", payload=None):
+        if poster is not None:
+            return poster(url, method, payload, token, actor, device, timeout)
+        return _cloud_workflow_request(url, token, method, payload, actor, device, timeout)
+
+    directory = call(base + "/api/workflow/directory", "GET", None)
+    users = directory.get("users") if isinstance(directory, dict) else []
+    admins = [u for u in (users or []) if str(u.get("role") or "").lower() == "admin"]
+    payload = build_short_date_task_payload(info, admins)
+    resp = call(base + "/api/workflow/tasks", "POST", payload)
+    if isinstance(resp, dict):
+        return resp.get("task") or resp
+    return resp
 
 
 def _cloud_report_request(url: str, token: str, method: str = "GET",
@@ -430,6 +541,7 @@ def cloud_sync_now(config: SyncConfig | None = None,
                 "thrown_away": int(row.get("thrown_away") or 0),
                 "source_db": str(row.get("source_db") or ""),
                 "note": str(row.get("note") or ""),
+                "short_dated": int(row.get("short_dated") or 0),
                 "recorded_at": str(row.get("recorded_at") or ""),
                 "updated_at": str(row.get("updated_at") or ""),
             }

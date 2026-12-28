@@ -42,6 +42,12 @@ REPORT_DAYS = 6      # whole coming week: today + next 6 days (7-day window)
 SOON_DAYS = 2        # entries this close (inclusive of today) are color-coded
 RED_FLAG_DAYS = (3, 4)  # days ahead that trigger a sale-planning red flag
 RED_FLAG_UNITS = 12     # minimum units expiring in RED_FLAG_DAYS to flag
+SHORT_DATE_DAYS = 8     # deliveries expiring this many days (or fewer) are short-dated
+SHORT_DATE_WARNING = (
+    "YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER "
+    "AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT."
+)
+SHORT_DATE_TASK_TITLE = "Contact vendor for credit, investigate short-dated products"
 LOCATIONS = ("shelf", "backstock")
 DEFAULT_LOCATION = "backstock"
 ENTRY_MODES = ("delivery", "inventory", "spoilage")
@@ -397,6 +403,15 @@ def days_until(expiration_date: str, today: date | None = None) -> int:
     return (date.fromisoformat(expiration_date) - today).days
 
 
+def is_short_dated(expiration_date: str, today: date | None = None,
+                   days: int = SHORT_DATE_DAYS) -> bool:
+    """True when the expiration date is <= ``days`` days away (or already past)."""
+    try:
+        return days_until(expiration_date, today) <= int(days)
+    except (TypeError, ValueError):
+        return False
+
+
 def expiry_status(expiration_date: str,
                   today: date | None = None) -> tuple[str, str]:
     """Return (label, level) for one expiration date.
@@ -433,6 +448,7 @@ CREATE TABLE IF NOT EXISTS expirations (
     entry_mode      TEXT NOT NULL DEFAULT 'delivery',  -- delivery | inventory
     thrown_away     INTEGER NOT NULL DEFAULT 0, -- units thrown away/spoiled
     note            TEXT NOT NULL DEFAULT '',   -- shared worker/manager note
+    short_dated     INTEGER NOT NULL DEFAULT 0, -- delivery received <=8 days before expiry
     recorded_at     TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     client_key      TEXT,                       -- stable id for desktop<->D1 sync
@@ -535,6 +551,7 @@ class SpoilageStore:
             ("entry_mode", "TEXT NOT NULL DEFAULT 'delivery'"),
             ("thrown_away", "INTEGER NOT NULL DEFAULT 0"),
             ("note", "TEXT NOT NULL DEFAULT ''"),
+            ("short_dated", "INTEGER NOT NULL DEFAULT 0"),
             ("client_key", "TEXT"),
             ("cloud_id", "INTEGER"),
             ("cloud_rev", "INTEGER NOT NULL DEFAULT 0"),
@@ -1033,6 +1050,7 @@ class SpoilageStore:
             "entry_mode": normalize_entry_mode(cloud.get("entry_mode")),
             "thrown_away": int(cloud.get("thrown_away") or 0),
             "note": normalize_note(cloud.get("note")),
+            "short_dated": int(cloud.get("short_dated") or 0),
             "recorded_at": str(cloud.get("recorded_at") or ""),
             "updated_at": str(cloud.get("updated_at") or ""),
         }
@@ -1046,6 +1064,7 @@ class SpoilageStore:
             "thrown_away": fields["thrown_away"],
             "source_db": fields["source_db"],
             "note": fields["note"],
+            "short_dated": fields["short_dated"],
         }, sort_keys=True)
         now_local = now_iso()
         with self._lock:
@@ -1068,25 +1087,25 @@ class SpoilageStore:
                 changed = any(
                     (normalize_location(row[f] if f != "source_db" else row[f])
                      if f == "location" else
-                     (int(row[f] or 0) if f in ("quantity", "thrown_away")
-                      else str(row[f] or "")))
-                    != (fields[f] if f != "location" else normalize_location(fields[f]))
-                    for f in ("upc", "expiration_date", "quantity", "source_db",
-                              "location", "entry_mode", "thrown_away", "note")
+                     (int(row[f] or 0) if f in ("quantity", "thrown_away", "short_dated")
+                     else str(row[f] or "")))
+                       != (fields[f] if f != "location" else normalize_location(fields[f]))
+                     for f in ("upc", "expiration_date", "quantity", "source_db",
+                               "location", "entry_mode", "thrown_away", "note", "short_dated")
                 )
                 new_key = client_key or (row["client_key"] or f"cloud:{cloud_id}")
                 self.conn.execute(
                     """UPDATE expirations SET
                            upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
                            location = ?, entry_mode = ?, thrown_away = ?, note = ?,
-                           recorded_at = ?, updated_at = ?,
+                           short_dated = ?, recorded_at = ?, updated_at = ?,
                            client_key = ?, cloud_id = ?, cloud_rev = ?,
                            cloud_synced_at = ?, cloud_synced_local_at = ?,
                            cloud_base_json = ?, cloud_restore_pending = 0
                        WHERE id = ?""",
                     (fields["upc"], fields["expiration_date"], fields["quantity"],
                      fields["source_db"], fields["location"], fields["entry_mode"],
-                     fields["thrown_away"], fields["note"],
+                     fields["thrown_away"], fields["note"], fields["short_dated"],
                      fields["recorded_at"], fields["updated_at"],
                      new_key, cloud_id if cloud_id > 0 else row["cloud_id"],
                      cloud_rev, fields["updated_at"] or now_local, now_local,
@@ -1097,13 +1116,13 @@ class SpoilageStore:
             cur = self.conn.execute(
                 """INSERT INTO expirations
                    (upc, expiration_date, quantity, source_db, location,
-                    entry_mode, thrown_away, note, recorded_at, updated_at,
+                    entry_mode, thrown_away, note, short_dated, recorded_at, updated_at,
                     client_key, cloud_id, cloud_rev, cloud_synced_at,
                     cloud_synced_local_at, cloud_base_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (fields["upc"], fields["expiration_date"], fields["quantity"],
                  fields["source_db"], fields["location"], fields["entry_mode"],
-                 fields["thrown_away"], fields["note"],
+                 fields["thrown_away"], fields["note"], fields["short_dated"],
                  fields["recorded_at"] or now_local,
                  fields["updated_at"] or now_local, new_key,
                  cloud_id if cloud_id > 0 else None, cloud_rev,
@@ -1167,14 +1186,16 @@ class SpoilageStore:
         if mode not in ENTRY_MODES:
             mode = "delivery"
         now = now_iso()
+        short_flag = 1 if (mode == "delivery" and is_short_dated(exp, today=today)) else 0
         with self._lock:
             cur = self.conn.execute(
                 """INSERT INTO expirations
                    (upc, expiration_date, quantity, source_db, location,
-                    entry_mode, note, client_key, recorded_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    entry_mode, thrown_away, note, short_dated, client_key,
+                    recorded_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
                 (upc, exp, qty, (source_db or "").strip(), loc, mode,
-                 clean_note, f"desk-{uuid.uuid4().hex}", now, now))
+                 clean_note, short_flag, f"desk-{uuid.uuid4().hex}", now, now))
             self._mark_dirty_locked()
             self.conn.commit()
             entry_id = cur.lastrowid
@@ -1206,6 +1227,7 @@ class SpoilageStore:
             raise ValueError(
                 "Enter shelf stock or backstock units (at least one must be more than 0).")
         clean_note = normalize_note(note)
+        short_flag = 1 if is_short_dated(exp, today=today) else 0
         now = now_iso()
         with self._lock:
             ids = []
@@ -1215,10 +1237,11 @@ class SpoilageStore:
                 cur = self.conn.execute(
                     """INSERT INTO expirations
                        (upc, expiration_date, quantity, source_db, location,
-                        entry_mode, note, client_key, recorded_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?)""",
+                        entry_mode, thrown_away, note, short_dated, client_key,
+                        recorded_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, 'delivery', 0, ?, ?, ?, ?, ?)""",
                     (upc, exp, qty, (source_db or "").strip(), loc,
-                     clean_note, f"desk-{uuid.uuid4().hex}", now, now))
+                     clean_note, short_flag, f"desk-{uuid.uuid4().hex}", now, now))
                 ids.append(cur.lastrowid)
             self._mark_dirty_locked()
             self.conn.commit()
@@ -1851,6 +1874,7 @@ def enrich_entry(row: dict, catalog: ReferenceCatalog | None,
         "location": normalize_location(row.get("location")),
         "entry_mode": row.get("entry_mode") or "delivery",
         "thrown_away": thrown_away,
+        "short_dated": int(row.get("short_dated") or 0),
         "remaining_quantity": remaining,
         "expiration_date": row["expiration_date"],
         "quantity": quantity,
@@ -1898,6 +1922,7 @@ def group_entries(rows: list[dict]) -> list[dict]:
                 "shelf_quantity": 0, "shelf_thrown": 0, "shelf_remaining": 0,
                 "backstock_quantity": 0, "backstock_thrown": 0, "backstock_remaining": 0,
                 "quantity": 0, "thrown_away": 0, "remaining_quantity": 0,
+                "short_dated": int(row.get("short_dated") or 0),
                 "recorded_at": "", "updated_at": "",
                 "_note_parts": [],
             }
@@ -1911,6 +1936,8 @@ def group_entries(rows: list[dict]) -> list[dict]:
             g["recorded_at"] = row["recorded_at"]
         if row.get("updated_at") and str(row["updated_at"]) > str(g.get("updated_at") or ""):
             g["updated_at"] = row["updated_at"]
+        if int(row.get("short_dated") or 0):
+            g["short_dated"] = 1
         qty = int(row.get("quantity") or 0)
         thrown = int(row.get("thrown_away") or 0)
         remaining = max(0, int(row.get("remaining_quantity", qty - thrown) or 0))
@@ -2049,10 +2076,93 @@ def red_flag_lines(flags: list[dict]) -> list[str]:
     return lines
 
 
+def short_date_items(entries: list[dict], today: date | None = None) -> list[dict]:
+    """Aggregate active short-dated delivery lots (flagged at check-in)."""
+    today = today or date.today()
+    grouped: dict[str, dict] = {}
+    for e in entries or []:
+        if not int(e.get("short_dated") or 0):
+            continue
+        if normalize_entry_mode(e.get("entry_mode")) == "spoilage":
+            continue
+        qty = (int(e.get("remaining_quantity") or 0)
+               if e.get("remaining_quantity") is not None
+               else max(0, int(e.get("quantity") or 0)
+                        - int(e.get("thrown_away") or 0)))
+        if qty <= 0:
+            continue
+        upc = str(e.get("upc") or "")
+        if not upc:
+            continue
+        days = e.get("days_until")
+        if days is None:
+            try:
+                days = days_until(e.get("expiration_date", ""), today)
+            except ValueError:
+                days = 0
+        item = grouped.setdefault(upc, {
+            "upc": upc,
+            "title": e.get("title") or "",
+            "brand": e.get("brand") or "",
+            "source_db": e.get("source_db") or "",
+            "units": 0,
+            "dates": set(),
+            "days": set(),
+        })
+        if not item["title"] and e.get("title"):
+            item["title"] = e["title"]
+        if not item["brand"] and e.get("brand"):
+            item["brand"] = e["brand"]
+        if not item["source_db"] and e.get("source_db"):
+            item["source_db"] = e["source_db"]
+        item["units"] += qty
+        if e.get("expiration_date"):
+            item["dates"].add(e["expiration_date"])
+        item["days"].add(int(days))
+    out = []
+    for item in grouped.values():
+        item["dates"] = sorted(item["dates"])
+        item["days"] = sorted(item["days"])
+        out.append(item)
+    out.sort(key=lambda it: (it["dates"][0] if it["dates"] else "9999-99-99",
+                             (it["title"] or "").lower(), it["upc"]))
+    return out
+
+
+def short_date_lines(items: list[dict]) -> list[str]:
+    """Human-readable short-dated delivery notices for text reports."""
+    lines = []
+    for f in items:
+        title = f.get("title") or "(unknown product)"
+        dates = ", ".join(f.get("dates") or [])
+        days = sorted(f.get("days") or [])
+        when = ""
+        if days:
+            if days[0] < 0:
+                when = f"expired {abs(days[0])} days ago"
+            elif days[0] == 0:
+                when = "expires today"
+            else:
+                when = f"expires in {days[0]} day(s)"
+        extra = [str(x) for x in (f.get("brand"), f.get("source_db")) if x]
+        line = (f"🚩 SHORT-DATED DELIVERY — contact vendor for credit: {title} — "
+                f"{f['units']} units")
+        if when:
+            line += f" ({when})"
+        line += f" — UPC {f['upc']}"
+        if dates:
+            line += f" ({dates})"
+        if extra:
+            line += " · " + " · ".join(extra)
+        lines.append(line)
+    return lines
+
+
 def daily_report_text(entries: list[dict], today: date | None = None,
                       days_ahead: int = REPORT_DAYS,
                       red_flags: list[dict] | None = None,
-                      threshold: int | None = None) -> str:
+                      threshold: int | None = None,
+                      short_flags: list[dict] | None = None) -> str:
     """Plain-text daily report: 7-day week by default + red-flag notices."""
     today = today or date.today()
     lines = [f"Spoilage report — {today.isoformat()}", ""]
@@ -2060,6 +2170,11 @@ def daily_report_text(entries: list[dict], today: date | None = None,
         entries, today=today, threshold=threshold)
     if flags:
         lines.extend(red_flag_lines(flags))
+        lines.append("")
+    short_items = (short_flags if short_flags is not None
+                   else short_date_items(entries, today=today))
+    if short_items:
+        lines.extend(short_date_lines(short_items))
         lines.append("")
     for offset in range(0, days_ahead + 1):
         day = (today + timedelta(days=offset)).isoformat()

@@ -262,6 +262,34 @@ class TestSpoilageStore(TempDirCase):
             store.add_delivery_entry("036000291452", "not-a-date", 1, 1)
         store.close()
 
+    def test_short_date_flags_and_report_line(self):
+        self.assertEqual(
+            sd.SHORT_DATE_WARNING,
+            "YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER "
+            "AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT.")
+        self.assertTrue(sd.is_short_dated((TODAY + timedelta(days=8)).isoformat(), today=TODAY))
+        self.assertFalse(sd.is_short_dated((TODAY + timedelta(days=9)).isoformat(), today=TODAY))
+        self.assertTrue(sd.is_short_dated((TODAY - timedelta(days=2)).isoformat(), today=TODAY))
+        store = self._store()
+        early = store.add_delivery_entry("036000291452", (TODAY + timedelta(days=8)).isoformat(),
+                                         2, 3, "Dairy", today=TODAY)
+        self.assertTrue(all(int(r["short_dated"]) == 1 for r in early))
+        later = store.add_delivery_entry("036000291452", (TODAY + timedelta(days=9)).isoformat(),
+                                         1, 0, "Dairy", today=TODAY)
+        self.assertTrue(all(int(r["short_dated"]) == 0 for r in later))
+        rows = [sd.enrich_entry(r, None, TODAY) for r in store.list_entries()]
+        grouped = sd.group_entries(rows)
+        items = sd.short_date_items(grouped, today=TODAY)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["upc"], "036000291452")
+        self.assertEqual(items[0]["units"], 5)
+        lines = sd.short_date_lines(items)
+        self.assertIn("SHORT-DATED DELIVERY", lines[0])
+        self.assertIn("contact vendor for credit", lines[0])
+        report = sd.daily_report_text(rows, today=TODAY)
+        self.assertIn("🚩 SHORT-DATED DELIVERY", report)
+        store.close()
+
     def test_thrown_away_units_remaining_and_reports(self):
         store = self._store()
         a = store.add_entry("036000291452", TODAY.isoformat(), 10, "Dairy",
@@ -1171,6 +1199,7 @@ class TestSync(TempDirCase):
                 "quantity": int(row["quantity"]), "source_db": row["source_db"],
                 "location": row["location"], "entry_mode": row["entry_mode"],
                 "thrown_away": int(row.get("thrown_away") or 0),
+                "short_dated": int(row.get("short_dated") or 0),
                 "remaining_quantity": int(row["quantity"]) - int(row.get("thrown_away") or 0),
                 "recorded_at": row["recorded_at"], "updated_at": "2026-12-18T06:00:00Z",
                 "rev": 5, "title": "x", "brand": "", "category": "", "size": "",
@@ -1183,6 +1212,7 @@ class TestSync(TempDirCase):
                      "expiration_date": (TODAY + timedelta(days=2)).isoformat(),
                      "quantity": 7, "source_db": "Dairy", "location": "shelf",
                      "entry_mode": "delivery", "thrown_away": 0,
+                     "short_dated": 0,
                      "remaining_quantity": 7, "recorded_at": "2026-12-18T01:00:00Z",
                      "updated_at": "2026-12-18T01:00:00Z", "rev": 8,
                      "title": "Eggs", "brand": "", "category": "", "size": "",
@@ -1619,6 +1649,48 @@ class TestUndoHistory(TempDirCase):
         self.assertEqual(self.store.get_entry(eid)["cloud_restore_pending"], 0)
 
 
+    def test_create_short_date_task_cloud_payload_uses_all_admins_and_aisle(self):
+        cfg = ss.SyncConfig(enabled=True, repo="o/r", web_url="https://example.test",
+                            web_token="tok", actor="Desktop", device="Front PC")
+        calls = []
+
+        def poster(url, method, payload, token, actor, device, timeout):
+            calls.append((url, method, payload, token, actor, device, timeout))
+            if url.endswith("/api/workflow/directory"):
+                return {"users": [
+                    {"id": 1, "username": "alice", "display_name": "Alice", "role": "admin"},
+                    {"id": 2, "username": "bob", "display_name": "Bob", "role": "admin"},
+                    {"id": 3, "username": "staff", "display_name": "Staff", "role": "staff"},
+                ]}
+            return {"ok": True, "task": {"id": 9, "title": payload["title"],
+                                         "db_slug": payload["db_slug"], "priority": payload["priority"]}}
+
+        task = ss.create_short_date_task_cloud({
+            "upc": "036000291452", "title": "Whole Milk",
+            "expiration_date": "2026-12-20", "quantity": 5,
+            "shelf": 2, "backstock": 3, "source_db": "Dairy", "note": "",
+        }, config=cfg, poster=poster)
+        self.assertEqual(task["id"], 9)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][0].endswith("/api/workflow/directory"))
+        self.assertEqual(calls[0][1], "GET")
+        self.assertTrue(calls[1][0].endswith("/api/workflow/tasks"))
+        self.assertEqual(calls[1][1], "POST")
+        self.assertEqual(calls[1][3], "tok")
+        payload = calls[1][2]
+        self.assertEqual(payload["title"],
+                         "Contact vendor for credit, investigate short-dated products")
+        self.assertEqual(payload["task_type"], "receiving")
+        self.assertEqual(payload["priority"], "urgent")
+        self.assertEqual(payload["db_slug"], "dairy")
+        self.assertEqual(payload["upc"], "036000291452")
+        self.assertEqual(payload["assignee_username"], "alice")
+        self.assertIn("Aisle: Dairy (dairy)", payload["description"])
+        self.assertIn("@alice", payload["description"])
+        self.assertIn("@bob", payload["description"])
+        self.assertNotIn("@staff", payload["description"])
+
+
 class _FakeWorkflowClient:
     def __init__(self, identity=None):
         self.identity = identity
@@ -1865,6 +1937,95 @@ class TestDesktopWorkflow(TempDirCase):
         finally:
             con.close()
         self.assertEqual(row, (4, 6, 10))
+
+    def test_short_date_warning_dialog_and_delivery_hook(self):
+        make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
+            ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
+        ])
+        self.app.catalog.reload()
+        self.app.refresh_list()
+        product = self.app.catalog.lookup("036000291452")
+        short_date = (date.today() + timedelta(days=2)).isoformat()
+
+        # dialog shows the exact all-CAPS red warning text and can continue
+        warn = self.spoilage_app.ShortDateWarningDialog(self.root)
+        try:
+            self.root.update()
+            labels = [w.cget("text") for w in warn.winfo_children()[0].winfo_children()
+                      if isinstance(w, self.tk.Label)]
+            self.assertIn(sd.SHORT_DATE_WARNING, labels)
+            self.assertEqual(warn.cget("highlightbackground"), "#DC2626")
+            warn._continue()
+            self.assertTrue(warn.result)
+        except Exception:
+            try:
+                warn.destroy()
+            except Exception:
+                pass
+            raise
+
+        calls = []
+
+        def on_save(d, shelf, back):
+            calls.append((d, shelf, back))
+            return True, {"entries": [{"short_dated": 1}], "id": 1}
+
+        dlg = self.spoilage_app.ExpiryDialog(self.root, product, on_save)
+        try:
+            self.root.update()
+            dlg.date_var.set(short_date)
+            dlg.shelf_var.set("1")
+            dlg.back_var.set("0")
+            with patch.object(self.spoilage_app, "confirm_short_date", return_value=False) as confirm:
+                self.assertEqual(dlg._submit(), "break")
+                self.assertEqual(confirm.call_count, 1)
+                self.assertEqual(calls, [])
+                self.assertIsNone(dlg.result)
+            with patch.object(self.spoilage_app, "confirm_short_date", return_value=True):
+                self.assertEqual(dlg._submit(), "break")
+                self.assertEqual(calls, [(short_date, 1, 0)])
+        finally:
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+
+        # Saving a short-dated delivery creates the admin task hook and shows
+        # the separate short-date red-flag section.
+        captured_task = []
+        original = self.spoilage_app.ExpiryDialog
+
+        class StubExpiryDialog:
+            def __init__(self, parent, product_arg, on_save_arg, entry=None, stock=None):
+                self.on_save = on_save_arg
+                self.result = None
+            def winfo_width(self): return 600
+            def winfo_height(self): return 430
+            def winfo_rootx(self): return 0
+            def winfo_rooty(self): return 0
+            def geometry(self, *args, **kwargs): pass
+            def grab_set(self): pass
+            def wait_window(self):
+                ok, payload = self.on_save(short_date, 2, 1)
+                self.result = payload if ok else None
+
+        orig_task = self.app._create_short_date_task
+        self.app._create_short_date_task = lambda prod, saved: captured_task.append((prod, saved))
+        self.spoilage_app.ExpiryDialog = StubExpiryDialog
+        try:
+            self.app._open_entry_dialog(product)
+        finally:
+            self.spoilage_app.ExpiryDialog = original
+            self.app._create_short_date_task = orig_task
+        self.root.update()
+        self.assertEqual(len(captured_task), 1)
+        self.assertEqual(captured_task[0][1]["expiration_date"], short_date)
+        rows = [sd.enrich_entry(r, self.app.catalog, date.today())
+                for r in self.app.store.list_entries()]
+        self.assertEqual(len(sd.short_date_items(sd.group_entries(rows), today=date.today())), 1)
+        self.assertIn("SHORT-DATED DELIVERY", self.app.short_date_var.get())
+        self.assertIn("CONTACT VENDOR FOR CREDIT", self.app.short_date_var.get())
 
     def test_workflow_button_opens_shared_window(self):
         self.assertTrue(hasattr(self.app, "workflow_btn"))

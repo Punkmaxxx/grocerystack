@@ -62,6 +62,7 @@
   let undoSelectedIds = new Set();
   let undoBusy = false;
   let undoActor = "";
+  let shortDateResolver = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -466,6 +467,80 @@ function effectivePermissions() {
       || String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase())
       || a.upc.localeCompare(b.upc));
     return out;
+  }
+
+  function shortDateItems(entries, today) {
+    const t = today || state.today || new Date().toISOString().slice(0, 10);
+    const grouped = new Map();
+    for (const e of entries || []) {
+      if (!Number(e.short_dated || 0)) continue;
+      if (String(e.entry_mode || "") === "spoilage") continue;
+      const qty = Math.max(0, Number(e.quantity || 0) - Number(e.thrown_away || 0));
+      if (qty <= 0) continue;
+      const upc = String(e.upc || "");
+      if (!upc) continue;
+      const offset = daysUntil(e.expiration_date, t);
+      let item = grouped.get(upc);
+      if (!item) {
+        item = { upc, title: e.title || "", brand: e.brand || "", source_db: e.source_db || "",
+          units: 0, dates: new Set(), days: new Set() };
+        grouped.set(upc, item);
+      }
+      if (!item.title && e.title) item.title = e.title;
+      if (!item.brand && e.brand) item.brand = e.brand;
+      if (!item.source_db && e.source_db) item.source_db = e.source_db;
+      item.units += qty;
+      if (e.expiration_date) item.dates.add(e.expiration_date);
+      item.days.add(offset);
+    }
+    const out = [];
+    for (const item of grouped.values()) {
+      out.push({ ...item, dates: [...item.dates].sort(), days: [...item.days].sort((a, b) => a - b) });
+    }
+    out.sort((a, b) => String(a.dates[0] || "").localeCompare(String(b.dates[0] || ""))
+      || String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase())
+      || a.upc.localeCompare(b.upc));
+    return out;
+  }
+
+  function shortDateDescription(f) {
+    const dates = (f.dates || []).join(", ");
+    const days = f.days || [];
+    let when = "";
+    if (days.length) {
+      if (days[0] < 0) when = `expired ${Math.abs(days[0])} days ago`;
+      else if (days[0] === 0) when = "expires today";
+      else when = `expires in ${days[0]} day(s)`;
+    }
+    const extra = [f.brand, f.source_db].filter(Boolean).join(" · ");
+    let line = `${f.title || "(unknown product)"} — ${f.units} units${when ? ` (${when})` : ""} — UPC ${f.upc}`;
+    if (dates) line += ` (${dates})`;
+    if (extra) line += ` · ${extra}`;
+    return line;
+  }
+
+  function isShortDatedDate(date) {
+    const exp = String(date || "").trim();
+    const today = state.today || new Date().toISOString().slice(0, 10);
+    if (!exp) return false;
+    return exp <= addDays(today, 8);
+  }
+
+  function promptShortDateWarning() {
+    if (!el.shortDateModal) return Promise.resolve(true);
+    showModal(el.shortDateModal);
+    if (el.shortDateContinueBtn) setTimeout(() => el.shortDateContinueBtn.focus(), 20);
+    return new Promise((resolve) => { shortDateResolver = resolve; });
+  }
+
+  function resolveShortDateWarning(ok) {
+    if (el.shortDateModal) el.shortDateModal.classList.add("hidden");
+    if (!document.querySelector(".modal:not(.hidden)")) {
+      document.body.classList.remove("modal-open");
+    }
+    const fn = shortDateResolver;
+    shortDateResolver = null;
+    if (fn) fn(Boolean(ok));
   }
 
   function redFlagDescription(f) {
@@ -915,6 +990,28 @@ function effectivePermissions() {
     el.redFlagBanner.classList.remove("hidden");
   }
 
+  function updateShortDateBanner() {
+    if (!el.shortDateBanner) return;
+    const items = shortDateItems(state.entries, state.today);
+    if (!items.length) {
+      el.shortDateBanner.classList.add("hidden");
+      el.shortDateBanner.textContent = "";
+      return;
+    }
+    el.shortDateBanner.textContent = "";
+    const head = document.createElement("strong");
+    head.textContent = "🚩 SHORT-DATED DELIVERIES — CONTACT VENDOR FOR CREDIT";
+    el.shortDateBanner.appendChild(head);
+    const list = document.createElement("ul");
+    for (const f of items) {
+      const li = document.createElement("li");
+      li.textContent = shortDateDescription(f);
+      list.appendChild(li);
+    }
+    el.shortDateBanner.appendChild(list);
+    el.shortDateBanner.classList.remove("hidden");
+  }
+
   function applySelectionClasses() {
     const selected = new Set([...state.selectedIds].map(Number));
     if (state.selectedId != null) selected.add(Number(state.selectedId));
@@ -1067,6 +1164,7 @@ function effectivePermissions() {
     renderTable(filteredGroups());
     updateStats();
     updateRedFlags();
+    updateShortDateBanner();
     renderDashboard();
     syncQuickFilterChips();
     updateActionButtons();
@@ -1284,9 +1382,10 @@ function effectivePermissions() {
   }
 
   function closeModal() {
+    if (shortDateResolver) resolveShortDateWarning(false);
     [el.entryModal, el.reportModal, el.passwordModal, el.checkModal,
       el.recipientsModal, el.throwModal, el.undoModal, el.detailsModal,
-      el.auditModal].forEach((modal) => {
+      el.auditModal, el.shortDateModal].forEach((modal) => {
       if (modal) modal.classList.add("hidden");
     });
     undoBusy = false;
@@ -2336,6 +2435,7 @@ function effectivePermissions() {
       source_db: product.source || "",
       location: loc, entry_mode: "delivery",
       expiration_date: date, quantity: qty, note: "",
+      short_dated: isShortDatedDate(date) ? 1 : 0,
       recorded_at: now, updated_at: now,
     };
     queueOp("POST", "/api/expirations", {
@@ -2370,6 +2470,7 @@ function effectivePermissions() {
         source_db: product.source || "",
         location: part.location, entry_mode: "delivery",
         expiration_date: date, quantity: part.quantity, note: "",
+        short_dated: isShortDatedDate(date) ? 1 : 0,
         recorded_at: now, updated_at: now,
       });
       tempIds.push(tempId);
@@ -2420,6 +2521,10 @@ function effectivePermissions() {
           "Enter shelf stock or backstock units (at least one must be more than 0).";
         return;
       }
+    }
+    if (!state.editing && isShortDatedDate(date)) {
+      const proceed = await promptShortDateWarning();
+      if (!proceed) return;
     }
     el.entrySaveBtn.disabled = true;
     const applySaved = async (entry, message) => {
@@ -2777,12 +2882,18 @@ function effectivePermissions() {
   // -----------------------------------------------------------------------
   // Expiring report
   // -----------------------------------------------------------------------
-  function buildReportText(entries, today, daysAhead, redFlags) {
+  function buildReportText(entries, today, daysAhead, redFlags, shortFlags) {
     const flags = Array.isArray(redFlags) ? redFlags : redFlagItems(entries, today, redFlagThreshold());
+    const shortItems = Array.isArray(shortFlags) ? shortFlags : shortDateItems(entries, today);
     const lines = [`Spoilage report — ${today}`, ""];
     if (flags.length) {
       lines.push("🚩 RED FLAG — plan a sale: large quantities expiring in 3–4 days");
       for (const f of flags) lines.push(`  🚩 ${redFlagDescription(f)}`);
+      lines.push("");
+    }
+    if (shortItems.length) {
+      lines.push("🚩 SHORT-DATED DELIVERY — contact vendor for credit");
+      for (const f of shortItems) lines.push(`  🚩 ${shortDateDescription(f)}`);
       lines.push("");
     }
     for (let offset = 0; offset <= daysAhead; offset++) {
@@ -2811,23 +2922,39 @@ function effectivePermissions() {
     return lines.join("\n").trimEnd() + "\n";
   }
 
-  function renderReportFlags(flags) {
+  function renderReportFlags(flags, shortFlags) {
     if (!el.reportFlags) return;
     el.reportFlags.textContent = "";
-    if (!flags || !flags.length) {
+    const shortItems = Array.isArray(shortFlags) ? shortFlags : [];
+    if ((!flags || !flags.length) && !shortItems.length) {
       el.reportFlags.classList.add("hidden");
       return;
     }
-    const head = document.createElement("strong");
-    head.textContent = "🚩 RED FLAG — plan a sale (large quantities expiring in 3–4 days)";
-    el.reportFlags.appendChild(head);
-    const list = document.createElement("ul");
-    for (const f of flags) {
-      const li = document.createElement("li");
-      li.textContent = redFlagDescription(f);
-      list.appendChild(li);
+    if (flags && flags.length) {
+      const head = document.createElement("strong");
+      head.textContent = "🚩 RED FLAG — plan a sale (large quantities expiring in 3–4 days)";
+      el.reportFlags.appendChild(head);
+      const list = document.createElement("ul");
+      for (const f of flags) {
+        const li = document.createElement("li");
+        li.textContent = redFlagDescription(f);
+        list.appendChild(li);
+      }
+      el.reportFlags.appendChild(list);
     }
-    el.reportFlags.appendChild(list);
+    if (shortItems.length) {
+      const head2 = document.createElement("strong");
+      head2.style.marginTop = "8px";
+      head2.textContent = "🚩 SHORT-DATED DELIVERY — contact vendor for credit";
+      el.reportFlags.appendChild(head2);
+      const list2 = document.createElement("ul");
+      for (const f of shortItems) {
+        const li = document.createElement("li");
+        li.textContent = shortDateDescription(f);
+        list2.appendChild(li);
+      }
+      el.reportFlags.appendChild(list2);
+    }
     el.reportFlags.classList.remove("hidden");
   }
 
@@ -2839,12 +2966,15 @@ function effectivePermissions() {
       const flags = Array.isArray(data.red_flags)
         ? data.red_flags
         : redFlagItems(entries, data.today, data.red_flag_units ?? redFlagThreshold());
-      state.reportText = buildReportText(entries, data.today, data.days ?? days, flags);
+      const shortFlags = Array.isArray(data.short_date_flags)
+        ? data.short_date_flags
+        : shortDateItems(entries, data.today);
+      state.reportText = buildReportText(entries, data.today, data.days ?? days, flags, shortFlags);
       el.reportSubtitle.textContent =
         `${data.count ?? entries.length} item(s) expiring in the coming week ` +
         `(${(data.days ?? days) + 1} days) — ${data.today}`;
       el.reportText.textContent = state.reportText;
-      renderReportFlags(flags);
+      renderReportFlags(flags, shortFlags);
       state.modal = "report";
       showModal(el.reportModal);
       el.reportCopyBtn.focus();
@@ -2857,11 +2987,12 @@ function effectivePermissions() {
           return d >= 0 && d <= days && remaining > 0;
         });
         const flags = redFlagItems(entries, state.today, redFlagThreshold());
-        state.reportText = buildReportText(entries, state.today, days, flags);
+        const shortFlags = shortDateItems(entries, state.today);
+        state.reportText = buildReportText(entries, state.today, days, flags, shortFlags);
         el.reportSubtitle.textContent =
           `${entries.length} item(s) expiring in the coming week (${days + 1} days) — ${state.today} (local backup)`;
         el.reportText.textContent = state.reportText;
-        renderReportFlags(flags);
+        renderReportFlags(flags, shortFlags);
         state.modal = "report";
         showModal(el.reportModal);
         el.reportCopyBtn.focus();
@@ -3249,6 +3380,17 @@ function effectivePermissions() {
 
     el.entryForm.addEventListener("submit", onSubmitEntry);
     el.entryCancelBtn.addEventListener("click", closeModal);
+    if (el.shortDateCancelBtn) {
+      el.shortDateCancelBtn.addEventListener("click", () => resolveShortDateWarning(false));
+    }
+    if (el.shortDateContinueBtn) {
+      el.shortDateContinueBtn.addEventListener("click", () => resolveShortDateWarning(true));
+    }
+    if (el.shortDateModal) {
+      el.shortDateModal.addEventListener("click", (ev) => {
+        if (ev.target === el.shortDateModal) resolveShortDateWarning(false);
+      });
+    }
     el.reportCloseBtn.addEventListener("click", closeModal);
     el.reportCopyBtn.addEventListener("click", copyReport);
 
@@ -3261,6 +3403,10 @@ function effectivePermissions() {
     let keyBuf = [];
     let keyTimes = [];
     document.addEventListener("keydown", (ev) => {
+      if (shortDateResolver) {
+        if (ev.key === "Escape") resolveShortDateWarning(false);
+        return;
+      }
       if (state.modal) {
         if (ev.key === "Escape") {
           if (state.modal === "conflict") { /* must choose keep or force */ }
@@ -3336,6 +3482,8 @@ function effectivePermissions() {
       "entryLocation", "entryStockInfo", "entryShelfQty", "entryBackQty",
       "entryDeliveryFields", "entryEditFields",
       "entryError", "entryCancelBtn", "entrySaveBtn",
+      "shortDateBanner", "shortDateModal", "shortDateTitle", "shortDateText",
+      "shortDateCancelBtn", "shortDateContinueBtn",
       "throwModal", "throwTitle", "throwEntryInfo", "throwInput", "throwHint",
       "throwError", "throwCancelBtn", "throwSaveBtn", "reportModal",
       "reportTitle", "reportSubtitle", "reportFlags", "reportText", "reportCopyBtn",

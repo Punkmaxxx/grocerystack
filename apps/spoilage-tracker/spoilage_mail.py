@@ -35,7 +35,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from spoilage_db import (BASE_DIR, REPORT_DAYS, daily_report_text,
-                         red_flag_items)
+                         red_flag_items, short_date_items, short_date_lines)
 
 def default_mail_config() -> Path:
     env = os.environ.get("SPOILAGE_MAIL_CONFIG")
@@ -344,6 +344,30 @@ def daily_report_html(entries: list[dict], today: date | None = None,
                 line += f" ({html.escape(dates)})"
             if extra:
                 line += f" · {extra}"
+            parts.append(f"<li>{line}</li>")
+        parts.append("</ul></div>")
+    short_items = short_date_items(entries, today=today)
+    if short_items:
+        parts.append("<div class='flag' style='background-color:#fecaca;"
+                     "border:2px solid #dc2626;color:#991b1b'>"
+                     "<strong>🚩 SHORT-DATED DELIVERY — contact vendor for credit</strong><ul>")
+        for f in short_items:
+            title = html.escape(f.get("title") or "(unknown product)")
+            dates = ", ".join(f.get("dates") or [])
+            days = sorted(f.get("days") or [])
+            when = ""
+            if days:
+                if days[0] < 0:
+                    when = f"expired {abs(days[0])} days ago"
+                elif days[0] == 0:
+                    when = "expires today"
+                else:
+                    when = f"expires in {days[0]} day(s)"
+            line = (f"{title} — <b>{int(f.get('units') or 0)} units</b>"
+                    + (f" ({html.escape(when)})" if when else "")
+                    + f" — UPC {html.escape(str(f.get('upc') or ''))}")
+            if dates:
+                line += f" ({html.escape(dates)})"
             parts.append(f"<li>{line}</li>")
         parts.append("</ul></div>")
     for offset in range(0, days_ahead + 1):

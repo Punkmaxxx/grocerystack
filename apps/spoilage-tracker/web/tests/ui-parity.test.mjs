@@ -270,6 +270,22 @@ test("spoilage delivery modal has separate shelf stock and backstock fields", ()
   assert.match(appJs, /after this delivery: Shelf/);
 });
 
+test("spoilage short-dated delivery shows an all-CAPS red warning, separate red-flag section and report lines", () => {
+  const html = readFileSync(path.join(ROOT, "public/spoilage/index.html"), "utf8");
+  const appJs = readFileSync(path.join(ROOT, "public/spoilage/app.js"), "utf8");
+  const css = readFileSync(path.join(ROOT, "public/spoilage/style.css"), "utf8");
+  assert.match(html, /id="shortDateBanner"/);
+  assert.match(html, /id="shortDateModal"[^>]*role="alertdialog"/);
+  assert.match(html, /YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR\. PLEASE CONTACT YOUR MANAGER AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT\./);
+  assert.match(html, /id="shortDateContinueBtn"[^>]*>Continue check-in/);
+  assert.match(css, /\.short-date-card\s*\{[\s\S]*?border:\s*3px solid #dc2626/);
+  assert.match(appJs, /function shortDateItems/);
+  assert.match(appJs, /function promptShortDateWarning/);
+  assert.match(appJs, /SHORT-DATED DELIVERIES — CONTACT VENDOR FOR CREDIT/);
+  assert.match(appJs, /return exp <= addDays\(today, 8\)/);
+  assert.match(appJs, /SHORT-DATED DELIVERY — contact vendor for credit/);
+});
+
 test("mobile card layout constrains long product titles and dialogs within the viewport", () => {
   assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable {\n  width: 100%;\n  max-width: 100%;"));
   assert.ok(mobileCss.includes("body.is-mobile.inventory-app #entriesTable tbody td {\n  line-height: 1.2;\n  min-width: 0;\n  max-width: 100%;\n  overflow: hidden !important;"));
@@ -281,6 +297,6 @@ test("mobile card layout constrains long product titles and dialogs within the v
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v65|groceryslim-shell-v14)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v66|groceryslim-shell-v15)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

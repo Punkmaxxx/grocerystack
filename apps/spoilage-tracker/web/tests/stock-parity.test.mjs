@@ -9,8 +9,9 @@ import {
 import { handleUpdateProduct } from "../src/inventory_products.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
-  handleSyncSpoilage, handleSetEntryNote, handleAuditStock,
+  handleSyncSpoilage, handleSetEntryNote, handleAuditStock, handleReport,
 } from "../src/spoilage.js";
+import { todayInTZ, addDaysIso } from "../src/util.js";
 
 const ADMIN = {
   id: 1, username: "admin", display_name: "Admin", role: "admin",
@@ -43,7 +44,32 @@ function makeD1() {
       entry_mode TEXT NOT NULL DEFAULT 'delivery',
       thrown_away INTEGER NOT NULL DEFAULT 0,
       note TEXT NOT NULL DEFAULT '',
+      short_dated INTEGER NOT NULL DEFAULT 0,
       field_updates TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, display_name TEXT, role TEXT,
+      active INTEGER DEFAULT 1, legacy INTEGER DEFAULT 0, must_change_password INTEGER DEFAULT 0,
+      password_hash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_iterations INTEGER DEFAULT 100000,
+      email TEXT DEFAULT '', aisles_restricted INTEGER DEFAULT 0, notify_email INTEGER DEFAULT 1,
+      created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', last_login_at TEXT DEFAULT ''
+    );
+    CREATE TABLE workflow_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT DEFAULT '',
+      task_type TEXT DEFAULT 'custom', status TEXT DEFAULT 'open', priority TEXT DEFAULT 'normal',
+      assignee_user_id INTEGER DEFAULT 0, assignee_username TEXT DEFAULT '', assignee_name TEXT DEFAULT '',
+      db_slug TEXT DEFAULT '', upc TEXT DEFAULT '', due_date TEXT DEFAULT '',
+      created_by_id INTEGER DEFAULT 0, created_by TEXT DEFAULT '', created_by_name TEXT DEFAULT '',
+      claimed_at TEXT DEFAULT '', claimed_by TEXT DEFAULT '', completed_at TEXT DEFAULT '',
+      completed_by TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+      rev INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0
+    );
+    CREATE TABLE workflow_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER DEFAULT 0, username TEXT DEFAULT '',
+      kind TEXT DEFAULT 'activity', title TEXT DEFAULT '', body TEXT DEFAULT '',
+      task_id INTEGER DEFAULT 0, note_id INTEGER DEFAULT 0, db_slug TEXT DEFAULT '', upc TEXT DEFAULT '',
+      actor_name TEXT DEFAULT '', created_at TEXT DEFAULT '', read_at TEXT DEFAULT '',
+      emailed_at TEXT DEFAULT '', dedupe_key TEXT DEFAULT ''
     );
     CREATE TABLE inventory_databases (
       slug TEXT PRIMARY KEY, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +126,9 @@ function makeD1() {
     );
   `);
   db.exec(`
+    INSERT INTO users (id, username, display_name, role, active, must_change_password, email, aisles_restricted, notify_email, created_at, updated_at)
+    VALUES (1, 'admin1', 'Admin One', 'admin', 1, 0, 'admin1@example.test', 0, 1, '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z'),
+           (2, 'admin2', 'Admin Two', 'admin', 1, 0, 'admin2@example.test', 0, 1, '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z');
     INSERT INTO inventory_databases (slug, label, sort_order, created_at, updated_at, rev, deleted)
     VALUES ('dairy', 'Dairy', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, 0);
     INSERT INTO inventory_products
@@ -275,6 +304,60 @@ test("dual shelf/backstock delivery creates both lots, records history and syncs
     op_id: "dual-add-3",
   }), env, ADMIN);
   assert.equal(zero.status, 400);
+});
+
+test("short-dated delivery flags the row, red-flag report and urgent admin task", async () => {
+  const { env, db } = makeD1();
+  const today = todayInTZ("America/New_York");
+  const exp = addDaysIso(today, 8);
+  let res = await handleCreateEntry(post({
+    upc: "036000291452", expiration_date: exp, shelf: 2, backstock: 1,
+    op_id: "short-date-1",
+  }), env, ADMIN);
+  assert.equal(res.status, 201);
+  let body = await res.json();
+  assert.equal(body.short_dated, true);
+  assert.equal(body.entries.every((e) => Number(e.short_dated) === 1), true);
+  assert.ok(body.task);
+  assert.equal(body.task.title, "Contact vendor for credit, investigate short-dated products");
+  assert.equal(body.task.priority, "urgent");
+  assert.equal(body.task.task_type, "receiving");
+  assert.equal(body.task.db_slug, "dairy");
+  assert.equal(body.task.upc, "036000291452");
+  assert.match(body.task.description, /@admin1/);
+  assert.match(body.task.description, /@admin2/);
+  assert.match(body.task.description, /Aisle: Dairy \(dairy\)/);
+  const taskRow = db.prepare("SELECT * FROM workflow_tasks").get();
+  assert.equal(taskRow.title, "Contact vendor for credit, investigate short-dated products");
+  assert.equal(taskRow.priority, "urgent");
+  assert.equal(taskRow.db_slug, "dairy");
+  assert.equal(taskRow.assignee_username, "admin1");
+  const notes = db.prepare(
+    "SELECT user_id, kind FROM workflow_notifications ORDER BY user_id"
+  ).all();
+  assert.deepEqual(notes.map((n) => [n.user_id, n.kind]),
+    [[1, "task_assigned"], [2, "task_assigned"]]);
+
+  const report = await (await handleReport(env, new URL("https://x.test/api/report?days=10"))).json();
+  assert.equal(report.short_date_flags.length, 1);
+  assert.equal(report.short_date_flags[0].upc, "036000291452");
+  assert.equal(report.short_date_flags[0].units, 3);
+  assert.deepEqual(report.short_date_flags[0].dates, [exp]);
+
+  // 9 days out is not short-dated: no flag and no extra task.
+  res = await handleCreateEntry(post({
+    upc: "036000291452", expiration_date: addDaysIso(today, 9), shelf: 1, backstock: 0,
+    op_id: "short-date-2",
+  }), env, ADMIN);
+  assert.equal(res.status, 201);
+  body = await res.json();
+  assert.ok(!body.short_dated);
+  assert.ok(!body.task);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM workflow_tasks").get().n, 1);
+  const latest = db.prepare(
+    "SELECT short_dated FROM expirations ORDER BY id DESC LIMIT 1"
+  ).get();
+  assert.equal(latest.short_dated, 0);
 });
 
 test("delivery, edit/throw-away and undo keep both inventories in absolute parity", async () => {

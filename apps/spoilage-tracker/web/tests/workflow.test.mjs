@@ -204,6 +204,34 @@ test("tasks: manager creates/assigns, staff claims/completes, notes with @mentio
   assert.equal((await jbody(res)).unread_count, 0);
 });
 
+test("machine token task creation resolves service actor and notifies mentioned admins", async () => {
+  const d1 = makeD1(); schema(d1);
+  d1.exec(`INSERT INTO users (id,username,display_name,role,active,must_change_password,email,aisles_restricted,notify_email,created_at,updated_at)
+    VALUES (5,'admin2','Admin Two','admin',1,0,'admin2@example.test',0,1,'2026-12-20T10:00:00Z','2026-12-20T10:00:00Z')`);
+  const env = { DB: d1 };
+  const tokenAuth = {
+    id: 0, username: "Main Desktop", display_name: "Main Desktop", role: "admin",
+    via: "token", permissions: permissionsFor("admin"),
+  };
+  let res = await handleWorkflowTasks(req("POST", "/api/workflow/tasks", {
+    title: "Contact vendor for credit, investigate short-dated products",
+    description: "Short-dated delivery\nAisle: Dairy (dairy)\nAdmin users included: @admin1 @admin2",
+    task_type: "receiving", priority: "urgent", db_slug: "dairy",
+    upc: "036000291452", assignee_username: "admin1",
+  }), env, tokenAuth, new URL("https://example.test/api/workflow/tasks"));
+  assert.equal(res.status, 201);
+  const data = await jbody(res);
+  assert.equal(data.task.priority, "urgent");
+  assert.equal(data.task.db_slug, "dairy");
+  assert.equal(data.task.assignee_username, "admin1");
+  assert.equal(data.task.created_by_name, "Main Desktop");
+  const notifRes = await d1.prepare(
+    "SELECT user_id, kind FROM workflow_notifications WHERE task_id = ? ORDER BY user_id"
+  ).bind(data.task.id).all();
+  const rows = (notifRes.results || []).map((r) => [Number(r.user_id), r.kind]);
+  assert.deepEqual(rows, [[1, "task_assigned"], [5, "mention"]]);
+});
+
 test("conflict notifications reach both actors and optional email sends through Brevo", async () => {
   const d1 = makeD1(); schema(d1);
   const calls = [];

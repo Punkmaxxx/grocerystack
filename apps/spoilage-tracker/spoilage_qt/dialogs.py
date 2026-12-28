@@ -88,6 +88,51 @@ class _BaseDialog(BaseDialog):
 
 
 # ── Delivery / edit expiration dialog ────────────────────────────────
+def confirm_short_date(parent=None) -> bool:
+    """Show the red short-dated delivery warning; True = continue check-in."""
+    dlg = ShortDateWarningDialog(parent)
+    return dlg.exec() == QDialog.DialogCode.Accepted
+
+
+class ShortDateWarningDialog(QDialog):
+    """Red warning shown before saving a delivery expiring in <=8 days."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("SHORT-DATED DELIVERY WARNING")
+        self.setModal(True)
+        self.setMinimumWidth(520)
+        self.setStyleSheet(
+            "QDialog { background: #FEE2E2; border: 3px solid #DC2626; }"
+            "QLabel { color: #7F1D1D; }"
+            "QLabel#shortDateTitle { color: #991B1B; font-size: 18px; font-weight: 800; }"
+            "QLabel#shortDateMsg { color: #991B1B; font-size: 14px; font-weight: 800; }"
+            "QLabel#shortDateSub { color: #7F1D1D; font-size: 12px; font-weight: 600; }"
+            "QPushButton#shortDateContinue { background: #B91C1C; color: #FFFFFF;"
+            " border: 1px solid #991B1B; border-radius: 6px; padding: 6px 14px; font-weight: 700; }"
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 18, 22, 18)
+        outer.setSpacing(10)
+        outer.addWidget(_label("SHORT-DATED DELIVERY WARNING", "shortDateTitle", wrap=True))
+        outer.addWidget(_label(sd.SHORT_DATE_WARNING, "shortDateMsg", wrap=True))
+        outer.addWidget(_label(
+            "YOU CAN STILL CHECK IN THIS INVENTORY. AN URGENT TASK WILL BE CREATED "
+            "FOR ADMIN USERS TO CONTACT THE VENDOR FOR CREDIT.",
+            "shortDateSub", wrap=True))
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.cancel_btn = _button("Cancel", self.reject)
+        self.cancel_btn.setAutoDefault(False)
+        self.continue_btn = _button("Continue check-in", self.accept, primary=True)
+        self.continue_btn.setObjectName("shortDateContinue")
+        self.continue_btn.setDefault(True)
+        btns.addWidget(self.cancel_btn)
+        btns.addWidget(self.continue_btn)
+        outer.addLayout(btns)
+        QTimer.singleShot(20, self.continue_btn.setFocus)
+
+
 class ExpiryDialog(_BaseDialog):
     """Log a delivery (shelf + backstock) or edit one expiration entry."""
 
@@ -223,6 +268,8 @@ class ExpiryDialog(_BaseDialog):
                 if shelf + back <= 0:
                     raise ValueError(
                         "Enter shelf stock or backstock units (at least one must be more than 0).")
+                if sd.is_short_dated(date_iso) and not confirm_short_date(self):
+                    return
                 ok, payload = self.on_save(date_iso, shelf, back)
             else:
                 qty = sd.parse_quantity(self.qty_edit.text())

@@ -2,7 +2,7 @@
 
 import {
   json, apiError, readJson, nowIso, todayInTZ, normalizeDateInput, parseQuantity,
-  addDaysIso, nextRev, opIdFrom, findCachedOp, rememberOp,
+  addDaysIso, nextRev, opIdFrom, findCachedOp, rememberOp, slugify,
 } from "./util.js";
 import { logActivity, actorLabel } from "./users.js";
 import {
@@ -10,11 +10,13 @@ import {
   parseFieldMeta, valuesEqual, fieldLabel,
 } from "./fields.js";
 import { recordEdit, getHistoryRow, deleteHistoryRow } from "./history.js";
-import { notifyEditConflict } from "./workflow.js";
+import { notifyEditConflict, createShortDateTask } from "./workflow.js";
 import { syncInventoryStockFromSpoilage } from "./stock_parity.js";
 
 export const DEFAULT_REPORT_DAYS = 6; // today + next 6 = 7-day coming week
 export const RED_FLAG_DAYS = [3, 4];
+export const SHORT_DATE_DAYS = 8;
+export const SHORT_DATE_WARNING = "YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT.";
 export const DEFAULT_RED_FLAG_UNITS = 12;
 export const LOCATIONS = ["shelf", "backstock"];
 export const NOTE_MAX_LEN = 1000;
@@ -180,6 +182,48 @@ export function redFlagItems(entries, today, threshold = DEFAULT_RED_FLAG_UNITS)
   return out;
 }
 
+export function shortDateFlagItems(entries, today) {
+  const grouped = new Map();
+  for (const e of entries || []) {
+    if (!Number(e.short_dated || 0)) continue;
+    if (normalizeEntryMode(e.entry_mode) === "spoilage") continue;
+    const qty = e.remaining_quantity != null
+      ? Math.max(0, Number(e.remaining_quantity) || 0)
+      : Math.max(0, Number(e.quantity || 0) - Number(e.thrown_away || 0));
+    if (qty <= 0) continue;
+    const offset = e.days_until != null && Number.isFinite(Number(e.days_until))
+      ? Number(e.days_until) : daysFromToday(today, e.expiration_date);
+    const upc = String(e.upc || "");
+    if (!upc) continue;
+    let item = grouped.get(upc);
+    if (!item) {
+      item = {
+        upc, title: e.title || "", brand: e.brand || "", source_db: e.source_db || "",
+        units: 0, dates: new Set(), days: new Set(),
+      };
+      grouped.set(upc, item);
+    }
+    if (!item.title && e.title) item.title = e.title;
+    if (!item.brand && e.brand) item.brand = e.brand;
+    if (!item.source_db && e.source_db) item.source_db = e.source_db;
+    item.units += qty;
+    if (e.expiration_date) item.dates.add(e.expiration_date);
+    if (offset != null) item.days.add(offset);
+  }
+  const out = [];
+  for (const item of grouped.values()) {
+    out.push({
+      ...item,
+      dates: [...item.dates].sort(),
+      days: [...item.days].sort((a, b) => a - b),
+    });
+  }
+  out.sort((a, b) => String(a.dates[0] || "").localeCompare(String(b.dates[0] || ""))
+    || String(a.title || "").toLowerCase().localeCompare(String(b.title || "").toLowerCase())
+    || a.upc.localeCompare(b.upc));
+  return out;
+}
+
 export function redFlagLines(flags) {
   return (flags || []).map((f) => {
     const title = f.title || "(unknown product)";
@@ -211,6 +255,7 @@ export function mapEntry(row) {
     location: normalizeLocation(row.location || "backstock"),
     entry_mode: normalizeEntryMode(row.entry_mode),
     thrown_away: thrownAway,
+    short_dated: Number(row.short_dated || 0),
     remaining_quantity: Math.max(0, quantity - thrownAway),
     expiration_date: row.expiration_date,
     quantity,
@@ -255,6 +300,7 @@ function entrySnapshot(row) {
     entry_mode: normalizeEntryMode(row.entry_mode === "inventory" ? "inventory"
       : (row.entry_mode === "spoilage" ? "spoilage" : row.entry_mode)),
     thrown_away: Number(row.thrown_away ?? 0),
+    short_dated: Number(row.short_dated ?? 0),
     note: String(row.note ?? ""),
     recorded_at: String(row.recorded_at ?? ""),
     updated_at: String(row.updated_at ?? ""),
@@ -395,6 +441,34 @@ export async function handleProductLookup(env, upc) {
   return json({ product: row });
 }
 
+export function isShortDated(expirationDate, todayIso) {
+  const exp = String(expirationDate || "").trim();
+  const today = String(todayIso || "").trim();
+  if (!exp || !today) return false;
+  return exp <= addDaysIso(today, SHORT_DATE_DAYS);
+}
+
+async function shortDateTaskForEntry(env, auth, info, today) {
+  if (!isShortDated(info.expiration_date, today)) return null;
+  const source = String(info.source_db || "").trim();
+  const slug = slugify(source || "database");
+  let dbSlug = source ? slug : "";
+  let aisleLabel = source;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT slug, label FROM inventory_databases
+        WHERE deleted = 0 AND (slug = ? OR lower(label) = lower(?)) LIMIT 1`
+    ).bind(slug, source).first();
+    if (row) {
+      dbSlug = String(row.slug || dbSlug);
+      aisleLabel = String(row.label || aisleLabel);
+    }
+  } catch (_) { /* test double without aisle table */ }
+  return await createShortDateTask(env, auth, {
+    ...info, source_db: source, db_slug: dbSlug, aisle_label: aisleLabel,
+  });
+}
+
 export function parseSplitQuantity(value, label = "Stock / inventory") {
   const raw = String(value == null ? "" : value).trim();
   if (raw === "") return 0;
@@ -440,16 +514,17 @@ export async function handleCreateEntry(request, env, auth = null) {
     const now = nowIso();
     const rev = await nextRev(env);
     const actor = actorLabel(auth);
+    const shortFlag = isShortDated(expDate, today) ? 1 : 0;
     const parts = [];
     if (shelf > 0) parts.push({ location: "shelf", quantity: shelf });
     if (backstock > 0) parts.push({ location: "backstock", quantity: backstock });
     const stmts = parts.map((part) => env.DB.prepare(
       `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                                entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
+                                entry_mode, thrown_away, note, short_dated, recorded_at, updated_at, client_key,
                                 rev, deleted, created_by, updated_by)
-       VALUES (?, ?, ?, ?, ?, 'delivery', 0, ?, ?, ?, NULL, ?, 0, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, 'delivery', 0, ?, ?, ?, ?, NULL, ?, 0, ?, ?)`
     ).bind(upc, expDate, part.quantity, product.source || "", part.location,
-      note, now, now, rev, actor, actor));
+      note, shortFlag, now, now, rev, actor, actor));
     const results = await env.DB.batch(stmts);
     const entries = [];
     for (const res of results) {
@@ -473,9 +548,15 @@ export async function handleCreateEntry(request, env, auth = null) {
       target: upc, detail: `checked in ${product.title || upc} · expires ${expDate} · ${splitBits.join(" · ")}`
         + (note ? ` · note: ${note}` : ""),
     });
+    const task = await shortDateTaskForEntry(env, auth, {
+      upc, title: product.title || upc, expiration_date: expDate,
+      quantity: shelf + backstock, shelf, backstock,
+      source_db: product.source || "", note,
+    }, today);
     const resp = {
       entries, entry: entries[0] || null, inventory,
-      upc, shelf, backstock,
+      upc, shelf, backstock, short_dated: shortFlag === 1,
+      ...(task ? { task } : {}),
     };
     await rememberOp(env, opId, resp);
     return json(resp, 201);
@@ -496,13 +577,14 @@ export async function handleCreateEntry(request, env, auth = null) {
   const now = nowIso();
   const rev = await nextRev(env);
   const actor = actorLabel(auth);
+  const shortFlag = isShortDated(expDate, today) ? 1 : 0;
   const result = await env.DB.prepare(
     `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                              entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
+                              entry_mode, thrown_away, note, short_dated, recorded_at, updated_at, client_key,
                               rev, deleted, created_by, updated_by)
-     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?, NULL, ?, 0, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, 'delivery', ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)`
     ).bind(upc, expDate, qty, product.source || "", location, thrownAway,
-      note, now, now, rev, actor, actor).run();
+      note, shortFlag, now, now, rev, actor, actor).run();
   const id = result.meta?.last_row_id;
   const entry = await getEntry(env, id);
   const rawAfter = await getEntryRaw(env, id, false);
@@ -516,7 +598,17 @@ export async function handleCreateEntry(request, env, auth = null) {
     target: upc, detail: `checked in ${product.title || upc} · qty ${qty} · expires ${expDate} · ${location}`
       + (thrownAway > 0 ? ` · ${thrownAway} thrown away` : ""),
   });
-  const resp = { entry, inventory };
+  const task = await shortDateTaskForEntry(env, auth, {
+    upc, title: product.title || upc, expiration_date: expDate,
+    quantity: qty, shelf: location === "shelf" ? qty : 0,
+    backstock: location === "backstock" ? qty : 0,
+    source_db: product.source || "", note,
+  }, today);
+  const resp = {
+    entry, inventory,
+    ...(shortFlag ? { short_dated: true } : {}),
+    ...(task ? { task } : {}),
+  };
   await rememberOp(env, opId, resp);
   return json(resp, 201);
 }
@@ -864,7 +956,7 @@ export async function handleDeleteEntry(request, env, id, auth = null) {
   return json(resp);
 }
 
-const SYNC_FIELDS = ["expiration_date", "quantity", "location", "entry_mode", "thrown_away", "source_db", "note"];
+const SYNC_FIELDS = ["expiration_date", "quantity", "location", "entry_mode", "thrown_away", "source_db", "note", "short_dated"];
 
 function syncTime(value) {
   const n = Date.parse(String(value || ""));
@@ -889,6 +981,7 @@ function normalizeSyncFields(raw, today, now) {
   if (raw.thrown_away !== undefined) fields.thrown_away = parseQuantity(raw.thrown_away);
   if (raw.source_db !== undefined) fields.source_db = String(raw.source_db ?? "").trim();
   if (raw.note !== undefined) fields.note = normalizeNote(raw.note);
+  if (raw.short_dated !== undefined) fields.short_dated = Number(raw.short_dated) ? 1 : 0;
   if (raw.recorded_at !== undefined) fields.recorded_at = String(raw.recorded_at ?? "").trim() || now;
   if (raw.updated_at !== undefined) fields.updated_at = String(raw.updated_at ?? "").trim() || now;
   if (fields.thrown_away !== undefined && fields.quantity !== undefined
@@ -986,7 +1079,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
             const res = await env.DB.prepare(
               `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?,
                       source_db = ?, location = ?, entry_mode = ?, thrown_away = ?, note = ?,
-                      recorded_at = ?, updated_at = ?, deleted = 0, rev = ?,
+                      short_dated = ?, recorded_at = ?, updated_at = ?, deleted = 0, rev = ?,
                       updated_by = ?, client_key = ?
                 WHERE id = ? AND deleted = 1 AND rev = ?`
             ).bind(
@@ -994,6 +1087,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
               fields.source_db !== undefined ? fields.source_db : (live.source_db || ""),
               locVal, modeVal, thrown,
               fields.note !== undefined ? fields.note : (live.note || ""),
+              fields.short_dated !== undefined ? fields.short_dated : Number(live.short_dated || 0),
               fields.recorded_at || live.recorded_at || now, now, rev,
               actor, clientKey, Number(live.id), Number(live.rev || 0),
             ).run();
@@ -1025,14 +1119,14 @@ export async function handleSyncSpoilage(request, env, auth = null) {
         if (existingKey) throw new Error(`client_key ${key} already exists on another entry.`);
         await env.DB.prepare(
           `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location,
-                                    entry_mode, thrown_away, note, recorded_at, updated_at, client_key,
+                                    entry_mode, thrown_away, note, short_dated, recorded_at, updated_at, client_key,
                                     rev, deleted, created_by, updated_by, field_updates)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}')`
         ).bind(
           fields.upc, fields.expiration_date, fields.quantity,
           fields.source_db ?? "", fields.location ?? "backstock",
           fields.entry_mode ?? "delivery", fields.thrown_away ?? 0,
-          fields.note ?? "",
+          fields.note ?? "", fields.short_dated ?? 0,
           fields.recorded_at ?? now, now, key, rev, actor, actor
         ).run();
         touchedUpcs.add(String(fields.upc || ""));
@@ -1235,9 +1329,11 @@ export async function handleReport(env, url) {
   const entries = await queryReport(env, today, days);
   const threshold = redFlagThreshold(env);
   const redFlags = redFlagItems(entries, today, threshold);
+  const shortFlags = shortDateFlagItems(entries, today);
   return json({
     today, days, count: entries.length, entries,
-    red_flags: redFlags, red_flag_units: threshold, red_flag_days: RED_FLAG_DAYS,
+    red_flags: redFlags, short_date_flags: shortFlags,
+    red_flag_units: threshold, red_flag_days: RED_FLAG_DAYS,
   });
 }
 
