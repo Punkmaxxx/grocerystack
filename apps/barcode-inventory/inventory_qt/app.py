@@ -675,6 +675,8 @@ class InventoryMainWindow(QMainWindow):
             ("missing", "Missing info",
              "Products missing lookup status, vendor, category, cost or SRP"),
             ("low", "Low stock", "Low or out-of-stock quantities (≤2 units)"),
+            ("negative", "Negative (0)",
+             "Show only products with negative quantity on hand (over-sold / bad movement)"),
             ("discontinued", "Discontinued", "Products flagged discontinued"),
         ):
             chip = QPushButton(title)
@@ -729,7 +731,8 @@ class InventoryMainWindow(QMainWindow):
                 continue
             delegate = InlineEditDelegate(
                 on_commit=self._on_inline_edit_commit, kind=kind_name,
-                minimum=0, maximum=10_000_000, decimals=dec,
+                minimum=(-idb.MAX_QUANTITY if key == "qty" else 0),
+                maximum=10_000_000, decimals=dec,
                 parent=self.table)
             self.table.setItemDelegateForColumn(col_idx, delegate)
             self._inline_delegates.append(delegate)
@@ -851,6 +854,14 @@ class InventoryMainWindow(QMainWindow):
         if act is not None:
             act.setText(f"Show not found products ({self._not_found_count})")
 
+    def _set_negative_count(self, rows: list[dict]) -> None:
+        chip = getattr(self, "filter_chips", {}).get("negative")
+        if chip is None:
+            return
+        count = sum(1 for r in rows
+                    if int(r.get("quantity_on_hand") or 0) < 0)
+        chip.setText(f"Negative ({count})")
+
     def _sync_not_found_controls(self) -> None:
         """Keep the Product-menu toggle and quick-filter chip in sync."""
         chip = getattr(self, "filter_chips", {}).get("notfound")
@@ -918,6 +929,12 @@ class InventoryMainWindow(QMainWindow):
                 return False
         if "low" in active and status_display(row) not in ("LOW", "OUT"):
             return False
+        if "negative" in active:
+            try:
+                if int(row.get("quantity_on_hand") or 0) >= 0:
+                    return False
+            except (TypeError, ValueError):
+                return False
         if "discontinued" in active and not idb.coerce_flag_safe(
                 row.get("discontinued")):
             return False
@@ -1858,6 +1875,7 @@ class InventoryMainWindow(QMainWindow):
         rows = [r for r in self._all_rows if self._all_row_matches(r, query)]
         self._set_not_found_count(sum(
             1 for r in rows if needs_lookup_highlight(r)))
+        self._set_negative_count(rows)
         rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
@@ -2884,6 +2902,7 @@ class InventoryMainWindow(QMainWindow):
         rows = self.db.search(query, limit=1000)
         self._set_not_found_count(sum(
             1 for r in rows if needs_lookup_highlight(r)))
+        self._set_negative_count(rows)
         rows = [r for r in rows if self._passes_quick_filters(r)]
         if self._sort_col:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
@@ -2983,7 +3002,7 @@ class InventoryMainWindow(QMainWindow):
             return
         try:
             if key == "qty":
-                new_qty = max(0, int(value))
+                new_qty = int(value)
                 self.db.set_quantity(code, new_qty)
                 self._mirror_spoilage_after_stock_change(code)
                 self._log(f"{code}: quantity set to {new_qty}")
@@ -3417,7 +3436,7 @@ class InventoryMainWindow(QMainWindow):
         if len(codes) == 1:
             code = codes[0]
             row = self.db.get(code)
-            new_qty = max(0, int((row or {}).get("quantity_on_hand") or 0) + delta)
+            new_qty = int((row or {}).get("quantity_on_hand") or 0) + delta
             self.db.set_quantity(code, new_qty)
             self._mirror_spoilage_after_stock_change(code)
             self._log(f"{code}: quantity set to {new_qty}")
@@ -3432,9 +3451,9 @@ class InventoryMainWindow(QMainWindow):
             if not row:
                 continue
             old_qty = int(row.get("quantity_on_hand") or 0)
-            new_qty = max(0, old_qty + delta)
-            if new_qty == old_qty:
-                skipped += 1
+            new_qty = old_qty + delta
+            if new_qty > idb.MAX_QUANTITY or new_qty < -idb.MAX_QUANTITY:
+                failures.append((code, "quantity out of range"))
                 continue
             try:
                 self.db.set_quantity(code, new_qty)
@@ -3444,7 +3463,7 @@ class InventoryMainWindow(QMainWindow):
         label_txt = "+1" if delta > 0 else "−1"
         if updated:
             noun = "product" if updated == 1 else "products"
-            extra = f" ({skipped} already at 0)" if skipped else ""
+            extra = f" ({skipped} skipped)" if skipped else ""
             self._log(f"Adjusted quantity ({label_txt}) for {updated} selected {noun}{extra}.")
             self._toast(f"Saved {updated} {noun}", "success")
             self._reconcile_spoilage_after_stock_changes(codes)
@@ -3490,13 +3509,16 @@ class InventoryMainWindow(QMainWindow):
         try:
             qty = int(quantity)
         except (TypeError, ValueError, OverflowError):
-            self._log("Quantity must be a whole number (0 or more).")
+            self._log("Quantity must be a whole number.")
             self._toast("Quantity must be a whole number", "error")
             return 0
-        qty = max(0, qty)
         if qty > idb.MAX_QUANTITY:
             self._log(f"Quantity is too large (max {idb.MAX_QUANTITY:,}).")
             self._toast("Quantity is too large", "error")
+            return 0
+        if qty < -idb.MAX_QUANTITY:
+            self._log(f"Quantity is too small (min -{idb.MAX_QUANTITY:,}).")
+            self._toast("Quantity is too small", "error")
             return 0
         return self._apply_bulk_quantity(codes, qty)
 

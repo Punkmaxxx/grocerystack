@@ -78,6 +78,52 @@ IMPORT_PLAN_COLUMNS = [
     Column("action", "Planned action", width=260),
 ]
 
+# ── movement top 10 preview ──────────────────────────────────────────
+MOVEMENT_TOP_COLUMNS = [
+    Column("rank", "#", width=40, align="right"),
+    Column("code", "UPC / Item", width=135),
+    Column("description", "Description", width=260),
+    Column("units", "Units / 6-mo", width=100, align="right",
+           display=lambda r: f"{float(r.get('units') or 0):g}"),
+    Column("secondary", "On sale / 3-mo", width=110, align="right",
+           display=lambda r: f"{float(r.get('secondary') or 0):g}"),
+    Column("tertiary", "Spoiled / 30-d", width=110, align="right",
+           display=lambda r: f"{float(r.get('tertiary') or 0):g}"),
+    Column("amount", "Sales $ / SRP", width=105, align="right",
+           display=lambda r: _price(r.get("amount"))),
+    Column("status", "Match", width=95, foreground=_status_fg),
+    Column("db", "Local DB", width=120),
+    Column("stock", "Stock after", width=90, align="right"),
+]
+
+
+def movement_top_rows(rows: list[dict]) -> list[dict]:
+    """Normalize daily-movement or legacy movement top rows for the table."""
+    out = []
+    for index, raw in enumerate(rows or [], 1):
+        r = dict(raw or {})
+        if "qty_sold" in r:
+            r.setdefault("units", r.get("qty_sold"))
+            r.setdefault("secondary", r.get("qty_sold_on_sale"))
+            r.setdefault("tertiary", r.get("qty_spoiled"))
+            r.setdefault("amount", r.get("total_srp"))
+            r.setdefault("db", r.get("local_db"))
+            r.setdefault("stock", r.get("target_qty"))
+        elif "sold_6mo" in r:
+            r.setdefault("units", r.get("sold_6mo"))
+            r.setdefault("secondary", r.get("sold_3mo"))
+            r.setdefault("tertiary", r.get("sold_30d"))
+            r.setdefault("amount", r.get("srp"))
+        r.setdefault("rank", index)
+        if r.get("stock") is not None and str(r.get("stock")).strip() != "":
+            try:
+                r["stock"] = int(r["stock"])
+            except (TypeError, ValueError):
+                pass
+        out.append(r)
+    return out
+
+
 # ── amend preview plan ────────────────────────────────────────────────
 AMEND_PLAN_COLUMNS = [
     Column("status", "Status", width=95, foreground=_status_fg),

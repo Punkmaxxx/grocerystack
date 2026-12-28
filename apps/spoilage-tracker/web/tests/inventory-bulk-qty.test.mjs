@@ -85,6 +85,28 @@ function post(payload) {
   });
 }
 
+test("bulk quantity accepts negative stock to expose bad movement numbers", async () => {
+  const d1 = makeD1();
+  schema(d1);
+  d1.exec(`
+    INSERT INTO inventory_products
+      (db_slug, upc, title, lookup_status, quantity_on_hand, shelf_stock, back_stock, rev, updated_by)
+    VALUES ('dairy', '444444444444', 'Yogurt', 'found', 2, 2, 0, 3, 'seed');
+  `);
+  const env = { DB: d1 };
+  const res = await handleBulkQuantityBatch(post({
+    op_id: "bulk-qty-neg-1",
+    items: [{ db_slug: "dairy", upc: "444444444444", quantity_on_hand: -3,
+      shelf_stock: -3, back_stock: 0, base_fields: { quantity_on_hand: 2 } }],
+  }), env, authFor("manager"));
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.results[0].status, "updated");
+  assert.equal(data.results[0].product.quantity_on_hand, -3);
+  assert.equal(data.results[0].product.shelf_stock, -3);
+  assert.equal(data.results[0].product.back_stock, 0);
+});
+
 test("bulk quantity applies updates, reports conflicts/missing/rejected, and records history once", async () => {
   const d1 = makeD1();
   schema(d1);

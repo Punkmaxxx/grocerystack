@@ -148,13 +148,95 @@ export function roundUnits(value) {
   return Math.round(n);
 }
 
+function splitForTarget(target, oldBack = 0) {
+  const total = Math.trunc(Number(target) || 0);
+  if (total < 0) return { shelf: total, back: 0 };
+  const back = Math.min(Math.max(0, Math.trunc(Number(oldBack) || 0)), total);
+  return { shelf: total - back, back };
+}
+
 function localStock(p) {
   const total = Math.trunc(Number(p.quantity_on_hand ?? p.qty ?? 0) || 0);
-  let back = Math.max(0, Math.trunc(Number(p.back_stock || 0) || 0));
-  let shelf = Math.max(0, Math.trunc(Number(p.shelf_stock || 0) || 0));
-  if (p.shelf_stock === undefined && p.back_stock === undefined) { back = 0; shelf = total; }
-  if (shelf + back !== total) { back = Math.min(back, total); shelf = total - back; }
-  return { total, shelf, back };
+  const backRaw = Math.max(0, Math.trunc(Number(p.back_stock || 0) || 0));
+  const shelfRaw = Math.max(0, Math.trunc(Number(p.shelf_stock || 0) || 0));
+  if (p.shelf_stock === undefined && p.back_stock === undefined) {
+    const s = splitForTarget(total, 0);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  if (total < 0) {
+    const s = splitForTarget(total, 0);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  if (shelfRaw + backRaw !== total) {
+    const s = splitForTarget(total, backRaw);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  return { total, shelf: shelfRaw, back: backRaw };
+}
+
+/** Top N products by Qty Sold for the daily movement preview breakdown. */
+export function dailyMovementTopProducts(entries, rows, limit = 10) {
+  const byCode = new Map();
+  for (const row of rows || []) {
+    const code = cleanText(row && (row.item_code ?? row.code)).replace(/^'/, "").trim();
+    if (code && !byCode.has(code)) byCode.set(code, row);
+  }
+  const ranked = [...(entries || [])].sort((a, b) =>
+    (Number(b.qty_sold) || 0) - (Number(a.qty_sold) || 0)
+    || (Number(b.qty_spoiled) || 0) - (Number(a.qty_spoiled) || 0)
+    || String(a.code || "").localeCompare(String(b.code || "")));
+  return ranked.slice(0, Math.max(0, limit)).map((entry, idx) => {
+    const row = byCode.get(String(entry.code || "")) || {};
+    const target = entry.target_qty;
+    return {
+      rank: idx + 1,
+      code: String(entry.code || ""),
+      description: entry.description || row.description || "",
+      brand: row.brand || "",
+      qty_sold: Number(entry.qty_sold || 0),
+      sold_units: Number(entry.sold_units || 0),
+      qty_sold_on_sale: Number(row.qty_sold_on_sale || 0),
+      qty_spoiled: Number(entry.qty_spoiled || 0),
+      spoiled_units: Number(entry.spoiled_units || 0),
+      total_srp: Number(row.total_srp || 0),
+      status: entry.status || "",
+      matched: entry.status !== "not_found",
+      local_db: entry.local?.db || entry.local?.db_slug || entry.source_db || "",
+      current_qty: entry.current_qty,
+      target_qty: target,
+      units: Number(entry.qty_sold || 0),
+      secondary: Number(row.qty_sold_on_sale || 0),
+      tertiary: Number(entry.qty_spoiled || 0),
+      amount: Number(row.total_srp || 0),
+      db: entry.local?.db || entry.local?.db_slug || entry.source_db || "",
+      stock: target,
+      negative: target !== undefined && target !== null && Number(target) < 0,
+    };
+  });
+}
+
+/** Top N products by 6-month units sold for the legacy movement preview. */
+export function movementTopProducts(rows, limit = 10) {
+  const ranked = [...(rows || [])].sort((a, b) =>
+    (Number(b.sold_6mo) || 0) - (Number(a.sold_6mo) || 0)
+    || (Number(b.sold_3mo) || 0) - (Number(a.sold_3mo) || 0)
+    || (Number(b.sold_30d) || 0) - (Number(a.sold_30d) || 0)
+    || String(a.code || "").localeCompare(String(b.code || "")));
+  return ranked.slice(0, Math.max(0, limit)).map((r, idx) => ({
+    rank: idx + 1,
+    code: r.code || "",
+    description: r.description || "",
+    brand: r.brand || "",
+    units: Number(r.sold_6mo || 0),
+    sold_6mo: Number(r.sold_6mo || 0),
+    secondary: Number(r.sold_3mo || 0),
+    sold_3mo: Number(r.sold_3mo || 0),
+    tertiary: Number(r.sold_30d || 0),
+    sold_30d: Number(r.sold_30d || 0),
+    srp: r.srp,
+    amount: r.srp,
+    status: r.inactive || "reference",
+  }));
 }
 
 /**
@@ -194,6 +276,7 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
     rows: 0, matched: 0, not_found: 0, updates: 0, unchanged: 0,
     qty_sold: 0, qty_spoiled: 0, matched_qty_sold: 0, matched_qty_spoiled: 0,
     stock_sales_units: 0, stock_spoiled_units: 0, stock_units_before: 0, stock_units_after: 0,
+    negative_rows: 0, negative_units: 0,
   };
   for (const row of report.rows || []) {
     const code = cleanText(row.item_code ?? row.code).replace(/^'/, "").trim();
@@ -208,14 +291,14 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
     const local = pick(code);
     if (local) {
       const { total, shelf, back } = localStock(local);
-      const target = Math.max(0, total - soldUnits - spoiledUnits);
-      const newBack = Math.min(back, target);
-      const newShelf = target - newBack;
+      const target = total - soldUnits - spoiledUnits;
+      const { shelf: newShelf, back: newBack } = splitForTarget(target, back);
       totals.matched += 1;
       totals.matched_qty_sold += soldRaw;
       totals.matched_qty_spoiled += spoiledRaw;
       totals.stock_units_before += total;
       totals.stock_units_after += target;
+      if (target < 0) { totals.negative_rows += 1; totals.negative_units += target; }
       const changed = soldUnits || spoiledUnits;
       if (changed) { totals.updates += 1; totals.stock_sales_units += soldUnits; totals.stock_spoiled_units += spoiledUnits; }
       else totals.unchanged += 1;
@@ -247,6 +330,8 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
     period_start: report.metadata?.from_date || "",
     period_end: report.metadata?.to_date || "",
     metadata: report.metadata || {}, report_totals: report.totals || {},
-    entries, markers: [...markers.values()], totals,
+    entries, markers: [...markers.values()],
+    top_products: dailyMovementTopProducts(entries, report.rows || [], 10),
+    totals,
   };
 }

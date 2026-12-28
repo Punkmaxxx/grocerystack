@@ -28,6 +28,13 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   changes, CoPOS populate, manage categories, full data-quality/enrichment UI,
   workflow UI with per-aisle permissions, Sync Data, Live Mode, local-mode
   **CloudAgent** background pull/outbox events + exit merge, CSV/JSON export.
+- **Negative stock exposed for bad movement:** `quantity_on_hand`, `shelf_stock`
+  and `back_stock` accept negative whole numbers end-to-end (SQLite, cloud
+  sync, web API/UI, edit/bulk dialogs, Qt/Tk); no clamping at zero. Negative
+  quantities render red on web, the Qt/web quick filters show **Negative (N)**
+  working, and `+1/-1` from a negative value steps toward zero normally. Daily
+  movement over-sales/shrinkage therefore surfaces directly in inventory so
+  bad movement numbers can be found and corrected.
 - **One-release Tk escape hatch**: `python3 scanner_app.py --legacy-tk …` or
   `GROCERY_UI=tk python3 scanner_app.py …` runs the legacy Tk UI; every
   existing flag/default is preserved (`--db`, `--label`; default `databases/`,
@@ -127,7 +134,7 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
   for tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  inventory_qt/tests` (**189/189**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  inventory_qt/tests` (**194/194**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6 (e.g.
   `python3 -m venv .venv && .venv/bin/pip install "PySide6==6.12.1"`). The
   existing `test_inventory.py` (**179/179**, `xvfb-run -a python3 -m unittest
@@ -801,7 +808,7 @@ to the SQLite databases and are git-ignored with the rest of `databases/`.
 
 ```bash
 python3 -m unittest test_inventory -v   # 179 offline tests, incl. mocked-HTTP lookup mapping, burst/keyboard queue integration, bulk re-lookup/delete/qty/move selection, all-databases view, data-quality reports/enrichment core + Xvfb GUI, workflow client/UI + per-aisle permissions + Xvfb GUI, schema migration, category registry rename/remove + cloud category sync, discontinued flag, manually-populated right-click bulk actions, multi-select undo history, bulk outbox batching/pause/conflict sync, stock warning (also runs under pytest if installed)
-# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 193, suiteqt/tests 54
+# Qt UI (PySide6 venv, offscreen): inventory_qt/tests 194, suiteqt/tests 54
 ```
 
 ## Troubleshooting

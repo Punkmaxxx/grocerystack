@@ -141,9 +141,9 @@ function normalizeRestoreProduct(payload, dbSlug, upc, existing) {
   for (const field of QTY_FIELDS) {
     if (!(field in src)) continue;
     const raw = String(src[field] ?? "").trim();
-    if (!/^\d+$/.test(raw || "0")) throw new Error(`${field} must be a whole number.`);
+    if (!/^-?\d+$/.test(raw || "0")) throw new Error(`${field} must be a whole number.`);
     const q = Number(raw || 0);
-    if (!Number.isSafeInteger(q) || q < 0 || q > MAX_QTY) throw new Error(`${field} is out of range.`);
+    if (!Number.isSafeInteger(q) || q < -MAX_QTY || q > MAX_QTY) throw new Error(`${field} is out of range.`);
     out[field] = q;
   }
   for (const field of FLAG_FIELDS) {
@@ -455,9 +455,9 @@ export async function handleBulkQuantityBatch(request, env, auth = null) {
       }
       const qraw = String(raw[key] ?? "").trim();
       if (qraw === "" && key !== "quantity_on_hand") { updates[key] = 0; continue; }
-      if (!/^\d+$/.test(qraw)) { bad = `${fieldLabel(key)} must be a whole number (0 or more).`; break; }
+      if (!/^-?\d+$/.test(qraw)) { bad = `${fieldLabel(key)} must be a whole number.`; break; }
       const q = Number(qraw);
-      if (!Number.isSafeInteger(q) || q > MAX_QTY) { bad = `${fieldLabel(key)} is too large.`; break; }
+      if (!Number.isSafeInteger(q) || q < -MAX_QTY || q > MAX_QTY) { bad = `${fieldLabel(key)} is out of range.`; break; }
       updates[key] = q;
     }
     if (bad) {
@@ -683,12 +683,12 @@ export async function handleUpdateProduct(request, env, upc, url, auth = null) {
         updates[key] = 0;
         continue;
       }
-      if (!/^\d+$/.test(qraw)) {
-        return apiError("bad_input", `${label} must be a whole number (0 or more).`, 400);
+      if (!/^-?\d+$/.test(qraw)) {
+        return apiError("bad_input", `${label} must be a whole number.`, 400);
       }
       const q = Number(qraw);
-      if (!Number.isSafeInteger(q) || q > 100000000) {
-        return apiError("bad_input", `${label} is too large.`, 400);
+      if (!Number.isSafeInteger(q) || q < -100000000 || q > 100000000) {
+        return apiError("bad_input", `${label} is out of range.`, 400);
       }
       updates[key] = q;
     } else if (FLAG_FIELDS.includes(key)) {

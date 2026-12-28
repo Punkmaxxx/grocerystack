@@ -85,6 +85,20 @@ def cmd_import_daily_movement(args) -> int:
               f"(−{t['stock_sales_units']} sales, −{t['stock_spoiled_units']} spoilage)")
         print(f"  Spoilage marker(s): {len(preview['markers'])} UPC(s) · "
               f"db available: {preview['spoilage_available']} ({preview['spoilage_path']})")
+        if t.get("negative_rows"):
+            print(f"  Negative stock exposed: {t['negative_rows']} row(s), "
+                  f"{t['negative_units']} units (not clamped to 0)")
+        top = preview.get("top_products") or []
+        if top:
+            print("  Top 10 products by Qty Sold:")
+            for item in top:
+                stock_txt = ""
+                if item.get("matched") and item.get("target_qty") is not None:
+                    stock_txt = f" · stock {item.get('current_qty')} → {item.get('target_qty')}"
+                print(f"   {item['rank']:>2}. {item['code']:<16} "
+                      f"{str(item.get('description') or '')[:44]:<44} "
+                      f"sold {item.get('qty_sold', 0):g}, spoiled {item.get('qty_spoiled', 0):g}"
+                      f"{stock_txt}{'' if item.get('matched') else '  [not found]'}")
         if args.verbose or not args.apply:
             for e in preview["entries"][:80]:
                 if e["status"] == "not_found":
@@ -101,7 +115,8 @@ def cmd_import_daily_movement(args) -> int:
                 source_files=list(args.files), actor="copos-bridge CLI")
             print(f"Applied daily movement: {result['updated']} inventory row(s) updated, "
                   f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
-                  f"{result['spoilage_markers']} marker change(s); backup {result['backup_dir']}")
+                  f"{result['spoilage_markers']} marker change(s); "
+                  f"{result.get('negative', 0)} negative stock row(s); backup {result['backup_dir']}")
         if args.json:
             _print_json({"imported": imported, "preview": preview,
                          **({"applied": result} if result is not None else {})})
@@ -276,6 +291,13 @@ def cmd_import_items(args) -> int:
                 res = tr.import_items_file(path, store)
             print("  " + ", ".join(f"{k}={v}" for k, v in res.items()
                                    if k in ("parsed", "added", "updated", "rows", "headers", "lines")))
+            if kind == "movement" and res.get("top_products"):
+                print("  Top 10 products by 6-month units sold:")
+                for item in res["top_products"]:
+                    print(f"   {item['rank']:>2}. {item['code']:<16} "
+                          f"{str(item.get('description') or '')[:44]:<44} "
+                          f"6mo {item.get('sold_6mo', 0):g}, 3mo {item.get('sold_3mo', 0):g}, "
+                          f"30d {item.get('sold_30d', 0):g}")
         # Always build a plan from the staging store's current items so that
         # category/pricing/movement-only imports still preview correctly.
         staged = [dict(r) for r in store.items()]
@@ -385,6 +407,14 @@ def cmd_import_file(args) -> int:
                 print(f"  ERROR: {res['error']}")
             elif args.json:
                 _print_json(res)
+            if kind in ("movement", "daily_movement") and res.get("top_products"):
+                label = ("Top 10 products by Qty Sold" if kind == "daily_movement"
+                         else "Top 10 products by 6-month units sold")
+                print(f"  {label}:")
+                for item in res["top_products"]:
+                    print(f"   {item.get('rank', ''):>2}. {item.get('code', ''):<16} "
+                          f"{str(item.get('description') or '')[:44]:<44} "
+                          f"units {float(item.get('units', item.get('qty_sold', item.get('sold_6mo', 0))) or 0):g}")
     finally:
         store.close()
     return 0

@@ -77,7 +77,7 @@ def editable_payload(fields: dict) -> dict:
             out[key] = coerce_flag_safe(value, key)
         elif key in INTEGER_FIELDS:
             try:
-                out[key] = max(0, int(value or 0))
+                out[key] = int(value or 0)
             except (TypeError, ValueError):
                 continue
         else:
@@ -945,14 +945,18 @@ class CloudAgent:
                         for op in ops if op.get("kind") == "scan")
                     pushed = dict(rec)
                     pushed["db_slug"] = slug
-                    pushed["quantity_on_hand"] = max(
-                        0, int(rec.get("quantity_on_hand") or 0) - scan_delta)
+                    new_qty = int(rec.get("quantity_on_hand") or 0) - scan_delta
+                    pushed["quantity_on_hand"] = new_qty
                     if scan_delta:
-                        shelf = max(0, int(rec.get("shelf_stock") or 0) - scan_delta)
-                        pushed["shelf_stock"] = shelf
-                        pushed["back_stock"] = max(
-                            0, min(int(rec.get("back_stock") or 0),
-                                   pushed["quantity_on_hand"] - shelf))
+                        if new_qty < 0:
+                            pushed["shelf_stock"] = new_qty
+                            pushed["back_stock"] = 0
+                        else:
+                            shelf = max(0, int(rec.get("shelf_stock") or 0) - scan_delta)
+                            pushed["shelf_stock"] = shelf
+                            pushed["back_stock"] = max(
+                                0, min(int(rec.get("back_stock") or 0),
+                                       new_qty - shelf))
                     local_rows.append((key, pushed))
                     confirm[key] = {
                         "snapshot_updated_at": str(rec.get("updated_at") or ""),
@@ -1167,11 +1171,9 @@ class CloudAgent:
                             if not pending_edit \
                                     and product.get("quantity_on_hand") is not None:
                                 try:
-                                    target = max(
-                                        0,
-                                        int(product.get(
-                                            "quantity_on_hand") or 0)
-                                        + pending_scan)
+                                    target = int(
+                                        product.get("quantity_on_hand") or 0
+                                    ) + pending_scan
                                 except (TypeError, ValueError):
                                     target = None
                                 if target is not None \
@@ -1183,8 +1185,11 @@ class CloudAgent:
                                         and product.get("shelf_stock") is not None \
                                         and product.get("back_stock") is not None:
                                     try:
-                                        back = min(max(0, int(product.get("back_stock") or 0)), target)
-                                        shelf = max(0, target - back)
+                                        if target < 0:
+                                            back, shelf = 0, target
+                                        else:
+                                            back = min(max(0, int(product.get("back_stock") or 0)), target)
+                                            shelf = target - back
                                         db.update_fields(upc, {
                                             "shelf_stock": shelf,
                                             "back_stock": back,

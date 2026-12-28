@@ -358,10 +358,6 @@ class ProductDetailsDialog(BaseDialog):
             self._set_stock_warning(
                 "Shelf stock, back stock, and quantity on hand must be whole numbers.")
             return
-        if shelf < 0 or back < 0 or qty < 0:
-            self._set_stock_warning(
-                "Shelf stock, back stock, and quantity on hand cannot be negative.")
-            return
         if shelf + back != qty:
             self._set_stock_warning(
                 f"⚠ Stock needs to be rechecked: shelf stock + back stock "
@@ -421,12 +417,14 @@ class ProductDetailsDialog(BaseDialog):
                   "shelf_stock": "Shelf stock", "back_stock": "Back stock"}
         for key in ("shelf_stock", "back_stock", "quantity_on_hand"):
             raw = str(fields.get(key, "")).strip()
+            if raw == "" and key == "quantity_on_hand":
+                return None, f"{labels[key]} must be a whole number."
             try:
-                n = int(raw) if raw != "" else (0 if key != "quantity_on_hand" else -1)
+                n = int(raw) if raw != "" else 0
             except (ValueError, OverflowError):
                 return None, f"{labels[key]} must be a whole number."
-            if n < 0:
-                return None, f"{labels[key]} cannot be negative."
+            if n < -idb.MAX_QUANTITY:
+                return None, f"{labels[key]} is too small."
             if n > idb.MAX_QUANTITY:
                 return None, f"{labels[key]} is too large."
             fields[key] = n
@@ -995,11 +993,14 @@ class InventoryAuditDialog(BaseDialog):
         old_back = max(0, int(self.row.get("back_stock") or 0))
         old_shelf = max(0, int(self.row.get("shelf_stock") or 0))
         old_qty = int(self.row.get("quantity_on_hand") or 0)
-        back = max(0, min(old_back, value))
-        shelf = max(0, value - back)
+        if int(value) < 0:
+            back, shelf = 0, int(value)
+        else:
+            back = max(0, min(old_back, int(value)))
+            shelf = max(0, int(value) - back)
         return {"prev_qty": old_qty, "prev_shelf": old_shelf,
                 "prev_back": old_back, "shelf": shelf, "back": back,
-                "total": value}
+                "total": int(value)}
 
     def _conflict(self, value: int) -> bool:
         if not self._spoilage_ok():
@@ -1566,9 +1567,9 @@ class ManualAddDialog(BaseDialog):
             try:
                 n = int(raw)
             except (ValueError, OverflowError):
-                return None, f"{stock_labels[key]} must be a whole number (0 or more)."
-            if n < 0:
-                return None, f"{stock_labels[key]} cannot be negative."
+                return None, f"{stock_labels[key]} must be a whole number."
+            if n < -idb.MAX_QUANTITY:
+                return None, f"{stock_labels[key]} is too small."
             if n > idb.MAX_QUANTITY:
                 return None, f"{stock_labels[key]} is too large."
             rec[key] = n
@@ -1710,9 +1711,9 @@ class BulkQuantityDialog(BaseDialog):
             f"Set quantity on hand for {self.count} selected {noun}:",
             "bigPrompt", wrap=True))
         self.spin = QSpinBox()
-        self.spin.setRange(0, self.maximum)
+        self.spin.setRange(-self.maximum, self.maximum)
         self.spin.setSingleStep(1)
-        self.spin.setValue(max(0, min(int(initial), self.maximum)))
+        self.spin.setValue(max(-self.maximum, min(int(initial), self.maximum)))
         self.spin.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.spin.setToolTip(
             "Quantity on hand to assign to every selected product (use the "

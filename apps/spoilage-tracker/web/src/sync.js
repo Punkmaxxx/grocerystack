@@ -102,13 +102,21 @@ export async function handleSyncInventory(request, env, auth = null) {
   };
   const rows = clean.map((p) => {
     const nowStamp = now;
-    const qty = Math.min(100000000, Math.max(0, Math.trunc(Number(p.quantity_on_hand) || 0)));
-    const shelfRaw = p.shelf_stock;
-    const shelf = shelfRaw === null || shelfRaw === undefined ? qty
-      : Math.max(0, Math.trunc(Number(shelfRaw) || 0));
-    const backRaw = p.back_stock;
-    const back = backRaw === null || backRaw === undefined ? 0
-      : Math.max(0, Math.trunc(Number(backRaw) || 0));
+    const qtyRaw = Math.trunc(Number(p.quantity_on_hand) || 0);
+    const qty = Math.max(-100000000, Math.min(100000000, qtyRaw));
+    let shelf;
+    let back;
+    if (qty < 0) {
+      shelf = qty;
+      back = 0;
+    } else {
+      const shelfRaw = p.shelf_stock;
+      shelf = shelfRaw === null || shelfRaw === undefined ? qty
+        : Math.max(0, Math.trunc(Number(shelfRaw) || 0));
+      const backRaw = p.back_stock;
+      back = backRaw === null || backRaw === undefined ? 0
+        : Math.max(0, Math.trunc(Number(backRaw) || 0));
+    }
     const srp = p.srp !== undefined && p.srp !== null && p.srp !== ""
       ? p.srp : (p.highest_price !== undefined && p.highest_price !== null
         ? p.highest_price : p.lowest_price);
@@ -268,13 +276,21 @@ export async function handleSyncInventoryAdd(request, env, auth = null) {
     return Number.isFinite(n) ? n : null;
   };
   const rows = clean.map((p) => {
-    const qty = Math.min(100000000, Math.max(0, Math.trunc(Number(p.quantity_on_hand) || 0)));
-    const shelfRaw = p.shelf_stock;
-    const shelf = shelfRaw === null || shelfRaw === undefined ? qty
-      : Math.max(0, Math.trunc(Number(shelfRaw) || 0));
-    const backRaw = p.back_stock;
-    const back = backRaw === null || backRaw === undefined ? 0
-      : Math.max(0, Math.trunc(Number(backRaw) || 0));
+    const qtyRaw = Math.trunc(Number(p.quantity_on_hand) || 0);
+    const qty = Math.max(-100000000, Math.min(100000000, qtyRaw));
+    let shelf;
+    let back;
+    if (qty < 0) {
+      shelf = qty;
+      back = 0;
+    } else {
+      const shelfRaw = p.shelf_stock;
+      shelf = shelfRaw === null || shelfRaw === undefined ? qty
+        : Math.max(0, Math.trunc(Number(shelfRaw) || 0));
+      const backRaw = p.back_stock;
+      back = backRaw === null || backRaw === undefined ? 0
+        : Math.max(0, Math.trunc(Number(backRaw) || 0));
+    }
     const srp = p.srp !== undefined && p.srp !== null && p.srp !== ""
       ? p.srp : (p.highest_price !== undefined && p.highest_price !== null
         ? p.highest_price : p.lowest_price);

@@ -1775,6 +1775,7 @@ def import_movement_file(path: str, store: BridgeStore) -> dict:
     if patches:
         store.upsert_items(patches, source_file=os.path.basename(path))
     res["parsed"] = len(rows)
+    res["top_products"] = fmt.top_movement_products(rows, 10)
     return res
 
 
@@ -1794,7 +1795,13 @@ def import_daily_movement_file(path: str, store: BridgeStore) -> dict:
         "to_date": res.get("period_end"),
         "summary": parsed["metadata"].get("summary") or {},
         "totals": parsed.get("totals") or {},
+        "top_products": _daily_top_products(rows, 10),
     }
+
+
+def _daily_top_products(rows, limit=10):
+    import daily_movement as dm
+    return dm.top_daily_products_from_parsed(rows, limit)
 
 
 def import_tlog_file(path: str, store: BridgeStore) -> dict:

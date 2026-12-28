@@ -16,6 +16,7 @@ import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
 import { cleanText, parseNumber, canonicalCode, parseDateIso } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
 import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
+import { dailyMovementTopProducts } from "../public/co-pos/lib/daily.js";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MARKER_PREFIX = "copos-dm-";
@@ -105,13 +106,30 @@ function pickProduct(index, code) {
   })[0].p;
 }
 
+function splitForTarget(target, oldBack = 0) {
+  const total = Math.trunc(Number(target) || 0);
+  if (total < 0) return { shelf: total, back: 0 };
+  const back = Math.min(Math.max(0, Math.trunc(Number(oldBack) || 0)), total);
+  return { shelf: total - back, back };
+}
+
 function stockFields(p) {
   const total = Math.trunc(Number(p.quantity_on_hand ?? p.qty ?? 0) || 0);
-  let back = Math.max(0, Math.trunc(Number(p.back_stock || 0) || 0));
-  let shelf = Math.max(0, Math.trunc(Number(p.shelf_stock || 0) || 0));
-  if (p.shelf_stock === undefined && p.back_stock === undefined) { back = 0; shelf = total; }
-  if (shelf + back !== total) { back = Math.min(back, total); shelf = total - back; }
-  return { total, shelf, back };
+  const backRaw = Math.max(0, Math.trunc(Number(p.back_stock || 0) || 0));
+  const shelfRaw = Math.max(0, Math.trunc(Number(p.shelf_stock || 0) || 0));
+  if (p.shelf_stock === undefined && p.back_stock === undefined) {
+    const s = splitForTarget(total, 0);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  if (total < 0) {
+    const s = splitForTarget(total, 0);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  if (shelfRaw + backRaw !== total) {
+    const s = splitForTarget(total, backRaw);
+    return { total, shelf: s.shelf, back: s.back };
+  }
+  return { total, shelf: shelfRaw, back: backRaw };
 }
 
 async function prefetchFreshProducts(env, pairs) {
@@ -194,9 +212,8 @@ function previewEntry(row, index, applied, code) {
   const priorSpoiled = roundUnits(prior.qty_spoiled_applied);
   const deltaSold = soldUnits - priorSold;
   const deltaSpoiled = spoiledUnits - priorSpoiled;
-  const target = Math.max(0, total - deltaSold - deltaSpoiled);
-  const newBack = Math.min(back, target);
-  const newShelf = target - newBack;
+  const target = total - deltaSold - deltaSpoiled;
+  const { shelf: newShelf, back: newBack } = splitForTarget(target, back);
   const changed = deltaSold !== 0 || deltaSpoiled !== 0;
   return {
     entry: {
@@ -228,6 +245,7 @@ function summarizeRows(rows, index, applied) {
     qty_sold: 0, qty_spoiled: 0, matched_qty_sold: 0, matched_qty_spoiled: 0,
     stock_sales_units: 0, stock_spoiled_units: 0,
     stock_units_before: 0, stock_units_after: 0,
+    negative_rows: 0, negative_units: 0,
   };
   for (const row of rows || []) {
     const code = codeOf(row);
@@ -243,6 +261,10 @@ function summarizeRows(rows, index, applied) {
       totals.matched_qty_spoiled += info.spoiledRaw;
       totals.stock_units_before += info.total;
       totals.stock_units_after += info.target;
+      if (info.target < 0) {
+        totals.negative_rows += 1;
+        totals.negative_units += info.target;
+      }
       if (info.changed) {
         totals.updates += 1;
         totals.stock_sales_units += info.deltaSold;
@@ -263,7 +285,10 @@ function summarizeRows(rows, index, applied) {
       markers.set(code, m);
     }
   }
-  return { entries, markers: [...markers.values()], totals };
+  return {
+    entries, markers: [...markers.values()], totals,
+    top_products: dailyMovementTopProducts(entries, rows || [], 10),
+  };
 }
 
 function reportMeta(body, start, end, rows) {
@@ -294,13 +319,13 @@ export async function handleDailyMovementPreview(request, env, auth) {
   catch (err) { return apiError("bad_input", err.message, 400); }
   const index = buildIndex(catalog, dbSlugs);
   const applied = await appliedForPeriod(env, start, end);
-  const { entries, markers, totals } = summarizeRows(body.rows, index, applied);
+  const { entries, markers, totals, top_products } = summarizeRows(body.rows, index, applied);
   return json({
     ok: true, period_start: start, period_end: end,
     metadata: (body.metadata && typeof body.metadata === "object") ? body.metadata : {},
     report_totals: (body.totals && typeof body.totals === "object") ? body.totals : {},
     totals, entries: entries.slice(0, 400), entries_total: entries.length,
-    markers,
+    top_products, markers,
     spoilage_marker_count: markers.filter((m) => Number(m.spoiled_units) > 0).length,
   });
 }
@@ -404,6 +429,8 @@ export async function handleDailyMovementApply(request, env, auth) {
   const statements = [];
   const items = [];
   let updated = 0, unchanged = 0, missing = 0, markersChanged = 0, appliedRecorded = 0;
+  let negative = 0;
+  const negativeItems = [];
   const reconcileQueue = [];
   const markersInChunk = new Map();
   for (const { row, code, local } of matched) {
@@ -426,9 +453,8 @@ export async function handleDailyMovementApply(request, env, auth) {
     const oldTotal = Math.trunc(Number(rowFresh.quantity_on_hand || 0) || 0);
     let oldBack = Math.max(0, Math.trunc(Number(rowFresh.back_stock || 0) || 0));
     if (rowFresh.back_stock === undefined && rowFresh.shelf_stock === undefined) oldBack = 0;
-    const target = Math.max(0, oldTotal - deltaSold - deltaSpoiled);
-    const newBack = Math.min(oldBack, target);
-    const newShelf = target - newBack;
+    const target = oldTotal - deltaSold - deltaSpoiled;
+    const { shelf: newShelf, back: newBack } = splitForTarget(target, oldBack);
     const updates = { quantity_on_hand: target, shelf_stock: newShelf, back_stock: newBack };
     const changed = changedUpdateFields(rowFresh, updates);
     if (changed.length) {
@@ -441,6 +467,15 @@ export async function handleDailyMovementApply(request, env, auth) {
           WHERE db_slug = ? AND upc = ? AND deleted = 0`
       ).bind(...Object.values(write), local.db_slug, local.upc));
       updated += 1;
+      if (target < 0) {
+        negative += 1;
+        if (negativeItems.length < 200) {
+          negativeItems.push({
+            upc: local.upc, code, db: local.source_db || local.db_slug,
+            old_qty: oldTotal, new_qty: target, description: cleanText(row.description),
+          });
+        }
+      }
       reconcileQueue.push({
         upc: local.upc, shelf: newShelf, backstock: newBack,
         sourceDb: local.source_db || local.db_slug, code,
@@ -593,18 +628,19 @@ export async function handleDailyMovementApply(request, env, auth) {
     if (res && (res.changed || res.ok)) reconciled += 1;
   }
   if (final || rows.length) {
-    await logActivity(env, auth, "copos-bridge-daily-movement", {
-      target: `${start}|${end}`,
-      detail: `daily movement ${start} → ${end}: inventory updated ${updated}, unchanged ${unchanged}, not found ${unmatched.length}, spoilage markers changed ${markersChanged}, movement rows ${rows.length}`,
-    });
+  await logActivity(env, auth, "copos-bridge-daily-movement", {
+    target: `${start}|${end}`,
+    detail: `daily movement ${start} → ${end}: inventory updated ${updated}, unchanged ${unchanged}, not found ${unmatched.length}, negative ${negative}, spoilage markers changed ${markersChanged}, movement rows ${rows.length}`,
+  });
   }
   return json({
-    ok: true, period_start: start, period_end: end,
-    rows: rows.length, matched: matched.length, not_found: unmatched.length,
-    missing_local: missing, updated, unchanged, applied_recorded: appliedRecorded,
-    spoilage_reconciled: reconciled, spoilage_markers: markersChanged,
-    spoilage_marker_count: markersInChunk.size,
-    items: items.slice(0, 200),
+  ok: true, period_start: start, period_end: end,
+  rows: rows.length, matched: matched.length, not_found: unmatched.length,
+  missing_local: missing, updated, unchanged, applied_recorded: appliedRecorded,
+  negative, negative_items: negativeItems,
+  spoilage_reconciled: reconciled, spoilage_markers: markersChanged,
+  spoilage_marker_count: markersInChunk.size,
+  items: items.slice(0, 200),
   });
 }
 

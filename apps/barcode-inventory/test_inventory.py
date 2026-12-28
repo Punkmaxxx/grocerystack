@@ -226,8 +226,11 @@ class TestInventoryDB(DbTestCase):
         self.db.record_scan("012000161155", dict(self.SAMPLE), ["upcitemdb"], 1)
         self.db.set_quantity("012000161155", 7)
         self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], 7)
-        self.db.set_quantity("012000161155", -3)  # clamps at 0
-        self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], 0)
+        self.db.set_quantity("012000161155", -3)  # negative stock is exposed, not clamped
+        rec = self.db.get("012000161155")
+        self.assertEqual(rec["quantity_on_hand"], -3)
+        self.assertEqual(rec["shelf_stock"], -3)
+        self.assertEqual(rec["back_stock"], 0)
         self.assertTrue(self.db.delete("012000161155"))
         self.assertIsNone(self.db.get("012000161155"))
         self.assertFalse(self.db.delete("012000161155"))
@@ -348,16 +351,18 @@ class TestInventoryDB(DbTestCase):
         with self.assertRaises(ValueError):
             self.db.update_fields("012000161155", {"quantity_on_hand": "two"})
         with self.assertRaises(ValueError):
-            self.db.update_fields("012000161155", {"shelf_stock": "-1"})
-        with self.assertRaises(ValueError):
             self.db.update_fields("012000161155", {"back_stock": "1.5"})
-        with self.assertRaises(ValueError):
-            self.db.update_fields("012000161155", {"quantity_on_hand": -5})
         with self.assertRaises(ValueError):
             self.db.update_fields("012000161155", {"quantity_on_hand": str(10**15)})
         rec = self.db.get("012000161155")
         self.assertEqual(rec["quantity_on_hand"], 2)
         self.assertEqual(rec["title"], "Test Water 1L")  # nothing changed
+        # Negative stock values are accepted so bad movement can be exposed.
+        self.db.update_fields("012000161155", {"quantity_on_hand": -5})
+        self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], -5)
+        self.db.update_fields("012000161155", {"shelf_stock": "-5", "back_stock": "0"})
+        self.assertEqual(self.db.get("012000161155")["shelf_stock"], -5)
+        self.assertEqual(self.db.get("012000161155")["back_stock"], 0)
 
     def test_set_quantity_rejects_invalid_and_huge_values(self):
         self.db.record_scan("012000161155", dict(self.SAMPLE), ["upcitemdb"], 2)
@@ -366,8 +371,10 @@ class TestInventoryDB(DbTestCase):
         with self.assertRaises(ValueError):
             self.db.set_quantity("012000161155", 10**15)
         self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], 2)
-        self.db.set_quantity("012000161155", -3)  # negative still clamps at 0
-        self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], 0)
+        self.db.set_quantity("012000161155", -3)  # negative is exposed for bad movement
+        self.assertEqual(self.db.get("012000161155")["quantity_on_hand"], -3)
+        self.assertEqual(self.db.get("012000161155")["shelf_stock"], -3)
+        self.assertEqual(self.db.get("012000161155")["back_stock"], 0)
 
     def test_update_fields_missing_code(self):
         self.assertIsNone(self.db.update_fields("000000000000",
@@ -1139,12 +1146,16 @@ class TestStockWarning(unittest.TestCase):
         dlg = self._dialog(1, -1, 2)
         dlg._update_stock_warning()
         self.assertTrue(dlg.stock_warning_label.visible)
-        self.assertIn("cannot be negative", dlg.stock_warning_var.get())
+        self.assertIn("Stock needs to be rechecked", dlg.stock_warning_var.get())
         dlg = self._dialog("", "1", "2")
         dlg.vars["shelf_stock"] = _FakeVar("x")
         dlg._update_stock_warning()
         self.assertTrue(dlg.stock_warning_label.visible)
         self.assertIn("whole numbers", dlg.stock_warning_var.get())
+        dlg = self._dialog("-3", "0", "-3")
+        dlg._update_stock_warning()
+        self.assertFalse(dlg.stock_warning_label.visible)
+        self.assertEqual(dlg.stock_warning_var.get(), "")
 
 
 class _FakeSelectionTree:

@@ -11,7 +11,7 @@ import {
   compareCounts, tlogSummary, resolveFieldSelection, fieldSelectionLabel, FIELD_SPECS,
   ALL_IMPORT_FIELDS,
 } from "../lib/plan.js";
-import { parseDailyMovementReport } from "../lib/daily.js";
+import { parseDailyMovementReport, movementTopProducts } from "../lib/daily.js";
 import { parseCoposItemXlsx } from "../lib/xlsx.js";
 import {
   AMEND_GROUPS_INFO, AMEND_KIND_LABELS, SUPPORTED_AMEND_KINDS,
@@ -338,6 +338,7 @@ function clearPlan() {
   state.dailyDbSlugs = null;
   if ($("applyDailyBtn")) $("applyDailyBtn").disabled = true;
   if ($("dailySummary")) $("dailySummary").innerHTML = "";
+  if ($("dailyTopWrap")) $("dailyTopWrap").innerHTML = "";
   if ($("dailyTableWrap")) $("dailyTableWrap").innerHTML = "";
   if ($("dailyMeta")) $("dailyMeta").textContent = "";
 }
@@ -461,6 +462,36 @@ async function handleImportFile(file) {
   }
 }
 
+function renderMovementTopTable(top, mode = "daily") {
+  const rows = top || [];
+  if (!rows.length) return "";
+  const num = (v) => (v === null || v === undefined || v === "" ? "" : esc(Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 })));
+  if (mode === "daily") {
+    return `<div class="panel-title"><h3>Top 10 products by Qty Sold</h3></div>
+      <table class="counts-table movement-top-table">
+        <thead><tr><th>#</th><th>Code</th><th>Description</th><th>Qty Sold</th><th>On sale</th><th>Qty Spoiled</th><th>Sales $</th><th>Match</th><th>DB</th><th>Stock after</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr class="${r.negative ? "row-negative" : ""}">
+          <td>${esc(r.rank)}</td><td class="mono">${esc(r.code)}</td>
+          <td title="${esc(r.description || "")}">${esc(r.description || "")}</td>
+          <td>${num(r.qty_sold ?? r.units)}</td><td>${num(r.qty_sold_on_sale ?? r.secondary)}</td>
+          <td>${num(r.qty_spoiled)}</td><td>${num(r.total_srp ?? r.amount)}</td>
+          <td>${r.matched ? `<span class="status-pill status-matched">matched</span>` : `<span class="status-pill status-unchanged">not found</span>`}</td>
+          <td>${esc(r.local_db || r.db || "—")}</td>
+          <td>${r.target_qty !== undefined && r.target_qty !== null ? num(r.target_qty) : "—"}</td>
+        </tr>`).join("")}</tbody></table>`;
+  }
+  return `<div class="panel-title"><h3>Top 10 products by 6-month units sold</h3></div>
+    <table class="counts-table movement-top-table">
+      <thead><tr><th>#</th><th>Code</th><th>Description</th><th>6-mo units</th><th>3-mo</th><th>30-day</th><th>SRP</th><th>Status</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr>
+        <td>${esc(r.rank)}</td><td class="mono">${esc(r.code)}</td>
+        <td title="${esc(r.description || "")}">${esc(r.description || "")}</td>
+        <td>${num(r.sold_6mo ?? r.units)}</td><td>${num(r.sold_3mo ?? r.secondary)}</td>
+        <td>${num(r.sold_30d ?? r.tertiary)}</td><td>${r.srp === null || r.srp === undefined || r.srp === "" ? "" : esc(Number(r.srp).toFixed(2))}</td>
+        <td>${esc(r.inactive || r.status || "")}</td>
+      </tr>`).join("")}</tbody></table>`;
+}
+
 function renderImportFileSummary() {
   const d = state.importData;
   if (!d) return;
@@ -484,6 +515,11 @@ function renderImportFileSummary() {
     const spoiled = d.rows.reduce((s, r) => s + (Number(r.qty_spoiled) || 0), 0);
     $("dailyMeta").textContent = `${d.rows.length} row(s) · period ${d.metadata.from_date} → ${d.metadata.to_date} · Qty Sold ${d.metadata.summary?.qty_sold ?? "?"} · Qty Spoiled ${spoiled} · choose database scope above, then Preview daily movement`;
     if (!canWrite()) notice("Daily movement parsed, but your account is read-only — applying is disabled.", true);
+  } else if (d.kind === "movement") {
+    $("passiveImportInfo").classList.remove("hidden");
+    const top = movementTopProducts(d.rows, 10);
+    $("passiveInfoBody").innerHTML = `<p class="hint">${esc(d.kind)} file has ${d.rows.length} parsed row(s). Showing the top 10 products by 6-month units sold before any import. This type is shown for reference only in the web bridge; no inventory writes apply.</p>`
+      + renderMovementTopTable(top, "movement");
   } else if (d.kind === "tlog") {
     $("passiveImportInfo").classList.remove("hidden");
     const sm = d.summary || {};
@@ -660,10 +696,13 @@ async function previewDailyMovement() {
       ["Qty Sold", t.qty_sold], ["Qty Spoiled", t.qty_spoiled],
       ["Stock sales −", t.stock_sales_units], ["Stock spoilage −", t.stock_spoiled_units],
       ["Units before → after", `${t.stock_units_before} → ${t.stock_units_after}`],
+      ["Negative rows", t.negative_rows || 0],
+      ["Negative units", t.negative_units || 0],
       ["Spoilage markers", markerCount],
     ].map(([k, v]) => `<div class="summary-card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
     const scopeLabels = scope.map((s) => state.catalog.databases.find((x) => x.slug === s)?.label || s).join(", ");
-    $("dailyMeta").textContent = `${t.rows} row(s) · ${res.period_start} → ${res.period_end} · databases: ${scopeLabels} · ${t.updates} inventory row(s) to change · ${markerCount} spoilage thrown-away marker(s)`;
+    $("dailyMeta").textContent = `${t.rows} row(s) · ${res.period_start} → ${res.period_end} · databases: ${scopeLabels} · ${t.updates} inventory row(s) to change · ${t.negative_rows || 0} negative row(s) exposed · ${markerCount} spoilage thrown-away marker(s)`;
+    if ($("dailyTopWrap")) $("dailyTopWrap").innerHTML = renderMovementTopTable(res.top_products || [], "daily");
     const shown = res.entries.slice(0, 300);
     $("dailyTableWrap").innerHTML = shown.length ? `<table class="counts-table">
       <thead><tr><th>Code</th><th>Status</th><th>Local product</th><th>Current</th><th>Target</th><th>Sold</th><th>Spoiled</th><th>DB</th></tr></thead>
@@ -683,7 +722,7 @@ async function previewDailyMovement() {
       : `<div class="wrap-more">No daily movement rows.</div>`;
     $("applyDailyBtn").disabled = !canWrite() || (!t.updates && !markerCount);
     notice("Daily movement previewed — review and apply; stock and spoilage update together.");
-    logLine(`Daily movement preview: matched ${t.matched}, not found ${t.not_found}, updates ${t.updates}, unchanged ${t.unchanged}, spoilage markers ${markerCount}.`);
+    logLine(`Daily movement preview: matched ${t.matched}, not found ${t.not_found}, updates ${t.updates}, unchanged ${t.unchanged}, negative ${t.negative_rows || 0}, spoilage markers ${markerCount}.`);
   } catch (err) {
     notice(err.message || "Could not preview daily movement.", true);
     logLine(`ERROR: ${err.message || err}`);
@@ -698,7 +737,7 @@ async function applyDailyMovement() {
   $("applyDailyBtn").disabled = true;
   const rows = d.rows;
   const markerSet = (state.dailyPreview.markers || []).map((m) => m.upc);
-  let updated = 0, unchanged = 0, notFound = 0, missing = 0, markers = 0, reconciled = 0;
+  let updated = 0, unchanged = 0, notFound = 0, missing = 0, markers = 0, reconciled = 0, negative = 0;
   try {
     logLine(`Applying daily movement ${state.dailyPreview.period_start} → ${state.dailyPreview.period_end} in batches…`);
     for (let i = 0; i < rows.length; i += 100) {
@@ -716,10 +755,11 @@ async function applyDailyMovement() {
       updated += res.updated || 0; unchanged += res.unchanged || 0;
       notFound += res.not_found || 0; missing += res.missing_local || 0;
       markers += res.spoilage_markers || 0; reconciled += res.spoilage_reconciled || 0;
-      logLine(`  ${Math.min(i + 100, rows.length)}/${rows.length} — inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, spoilage markers ${markers}`);
+      negative += res.negative || 0;
+      logLine(`  ${Math.min(i + 100, rows.length)}/${rows.length} — inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, negative ${negative}, spoilage markers ${markers}`);
     }
-    logLine(`DONE — daily movement applied: inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, missing local ${missing}, spoilage markers changed ${markers}, lots reconciled ${reconciled}.`);
-    notice(`Daily movement applied: ${updated} inventory row(s) updated, ${markers} spoilage marker change(s), ${reconciled} lot set(s) reconciled.`);
+    logLine(`DONE — daily movement applied: inventory updated ${updated}, unchanged ${unchanged}, not found ${notFound}, missing local ${missing}, negative ${negative}, spoilage markers changed ${markers}, lots reconciled ${reconciled}.`);
+    notice(`Daily movement applied: ${updated} inventory row(s) updated, ${negative} negative stock row(s) exposed, ${markers} spoilage marker change(s), ${reconciled} lot set(s) reconciled.`);
     state.dailyPreview = null;
     await loadCatalog(true);
   } catch (err) {

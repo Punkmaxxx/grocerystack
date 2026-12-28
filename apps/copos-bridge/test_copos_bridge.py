@@ -1736,6 +1736,15 @@ class DailyMovementTests(unittest.TestCase):
         self.assertEqual(t["stock_sales_units"], 6)   # 3 + 1 + 2
         self.assertEqual(t["stock_spoiled_units"], 3)  # 1 + 2
         self.assertEqual(len(pv["markers"]), 3)
+        top = pv["top_products"]
+        self.assertEqual(len(top), 5)
+        self.assertEqual(top[0]["code"], "999000000004")  # unmatched deli 4.5 sold
+        self.assertEqual(top[0]["qty_sold"], 4.5)
+        self.assertFalse(top[0]["matched"])
+        self.assertEqual([r["qty_sold"] for r in top],
+                         sorted((r["qty_sold"] for r in top), reverse=True))
+        self.assertEqual(top[1]["code"], "012000161001")
+        self.assertTrue(top[1]["matched"])
 
         applied = dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp,
                                           source_files=[self.FIXTURE])
@@ -1800,6 +1809,56 @@ class DailyMovementTests(unittest.TestCase):
             "WHERE upc='012000161001'").fetchone(), (4, 2, 2))
         c.close()
 
+    def test_daily_movement_exposes_negative_stock(self):
+        """Over-sold movement quantities write negative stock (no clamp at 0)."""
+        parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))
+        for row in parsed["rows"]:
+            if row["code"] == "036000291452":
+                row["qty_sold"] = 6.0  # current stock 4 -> target -2
+        self.store.upsert_daily_movement(parsed["rows"], parsed["metadata"],
+                                        parsed["totals"], source_file="daily-neg.txt")
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(
+            self.store, cat, spoilage_path=self.sp)
+        t = pv["totals"]
+        self.assertEqual(t["negative_rows"], 1)
+        self.assertEqual(t["negative_units"], -2)
+        top = pv["top_products"]
+        self.assertEqual(top[0]["code"], "036000291452")
+        self.assertEqual(top[0]["qty_sold"], 6.0)
+        self.assertTrue(top[0]["negative"])
+        self.assertEqual(top[0]["target_qty"], -2)
+        snack = next(e for e in pv["entries"] if e["code"] == "036000291452")
+        self.assertEqual(snack["target_qty"], -2)
+        self.assertEqual((snack["target_shelf"], snack["target_back"]), (-2, 0))
+
+        applied = dm.apply_daily_movement(
+            pv, self.store, self.bdir, spoilage_path=self.sp,
+            source_files=["daily-neg.txt"])
+        self.assertEqual(applied["negative"], 1)
+        self.assertEqual(applied["negative_items"][0]["upc"], "036000291452")
+        self.assertEqual(applied["negative_items"][0]["new_qty"], -2)
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products "
+            "WHERE upc='036000291452'").fetchone(), (-2, -2, 0))
+        c.close()
+
+    def test_legacy_movement_top_products(self):
+        rows = [
+            {"code": "A", "description": "Low seller", "sold_6mo": 2, "sold_3mo": 1,
+             "sold_30d": 1, "srp": 1.0, "inactive": ""},
+            {"code": "B", "description": "Top seller", "sold_6mo": 20, "sold_3mo": 9,
+             "sold_30d": 4, "srp": 2.0, "inactive": ""},
+            {"code": "C", "description": "Middle seller", "sold_6mo": 9, "sold_3mo": 5,
+             "sold_30d": 2, "srp": 3.0, "inactive": "Y"},
+        ]
+        top = fmt.top_movement_products(rows, 2)
+        self.assertEqual([r["code"] for r in top], ["B", "C"])
+        self.assertEqual(top[0]["rank"], 1)
+        self.assertEqual(top[0]["sold_6mo"], 20)
+        self.assertEqual(top[1]["status"], "Y")
+
     def test_cli_import_daily_movement_preview_apply(self):
         proc = subprocess.run(
             [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
@@ -1809,6 +1868,7 @@ class DailyMovementTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("Daily movement 2026-12-26", proc.stdout)
         self.assertIn("matched 3", proc.stdout)
+        self.assertIn("Top 10 products by Qty Sold", proc.stdout)
         proc = subprocess.run(
             [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
              "import-daily-movement", self.FIXTURE, "--barcode-dir", self.bdir,
@@ -1920,6 +1980,8 @@ class TestDailyMovementGui(unittest.TestCase):
             pv = app.preview_daily_movement()
             self.assertEqual(pv["totals"]["matched"], 1)
             self.assertEqual(pv["totals"]["not_found"], 4)
+            self.assertGreater(len(app.movement_top_tree.get_children()), 0)
+            self.assertIn("top 10 products", app.movement_top_label.cget("text").lower())
             self.assertEqual(str(app.daily_apply_btn.cget("state")), "normal")
             res = app.apply_daily_movement_import(confirm=True)
             self.assertEqual(res["updated"], 1)

@@ -89,3 +89,7 @@ a { color: var(--accent); }
 .notice.error { color: #8f1d16; background: #fff1f0; border-color: #f0c4bf; }
 .hint { color: var(--secondary); font-size: 12px; }
 .mono { font-family: var(--mono); }
+
+/* Negative stock rows exposed by movement imports */
+tr.row-negative td { background: #FEF2F2; color: #991B1B; }
+:root[data-theme="dark"] tr.row-negative td { background: #4C1D1D; color: #FCA5A5; }

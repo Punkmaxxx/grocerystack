@@ -1287,7 +1287,7 @@ class TestNotFoundVisibility(WaveCase):
         self.assertEqual(dlg.windowTitle(), "Edit quantity in bulk")
         self.assertEqual(dlg.spin.value(), 4)
         self.assertEqual((dlg.spin.minimum(), dlg.spin.maximum(),
-                          dlg.spin.singleStep()), (0, 99, 1))
+                          dlg.spin.singleStep()), (-99, 99, 1))
         dlg.spin.setValue(12)
         self.assertEqual(dlg.quantity(), 12)
         dlg.close()

@@ -405,6 +405,7 @@ class BridgeApp(tk.Tk):
                                       font=(self.ui_font, 10))
         self.import_status.pack(side="right")
         table_wrap = tk.Frame(prev_panel, bg=PANEL)
+        self.import_table_wrap = table_wrap
         table_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         cols = ("status", "code", "description", "our_title", "their_title",
                 "our_vendor", "their_vendor", "our_price", "their_price",
@@ -421,6 +422,31 @@ class BridgeApp(tk.Tk):
         ]:
             self.import_tree.heading(col, text=label)
             self.import_tree.column(col, width=width, stretch=(col in ("description", "action")), anchor="w")
+        # Movement preview top 10 — shown above the import plan when a movement
+        # report is loaded; hidden otherwise.
+        self.movement_top_frame = tk.Frame(prev_panel, bg=PANEL)
+        self.movement_top_label = tk.Label(
+            self.movement_top_frame,
+            text="Movement preview — top 10 products",
+            bg=PANEL, fg=INK, font=(self.ui_font, 11, "bold"), anchor="w")
+        self.movement_top_label.pack(fill="x", padx=8, pady=(4, 2))
+        mt_wrap = tk.Frame(self.movement_top_frame, bg=PANEL)
+        mt_wrap.pack(fill="x", padx=8, pady=(0, 6))
+        mt_cols = ("rank", "code", "description", "units", "secondary", "tertiary",
+                   "amount", "status", "db", "stock")
+        mt_labels = (
+            ("rank", "#", 35), ("code", "UPC / Item", 125),
+            ("description", "Description", 230), ("units", "Units / 6-mo", 95),
+            ("secondary", "On sale / 3-mo", 100), ("tertiary", "Spoiled / 30-d", 100),
+            ("amount", "Sales $ / SRP", 95), ("status", "Match", 90),
+            ("db", "Local DB", 110), ("stock", "Stock after", 80),
+        )
+        self.movement_top_tree = ttk.Treeview(mt_wrap, columns=mt_cols, show="headings", height=10)
+        for col, label, width in mt_labels:
+            self.movement_top_tree.heading(col, text=label)
+            self.movement_top_tree.column(col, width=width,
+                                          stretch=(col == "description"), anchor="w")
+        self.movement_top_tree.pack(fill="x")
         iy = ttk.Scrollbar(table_wrap, orient="vertical", command=self.import_tree.yview)
         ix = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.import_tree.xview)
         self.import_tree.configure(yscrollcommand=iy.set, xscrollcommand=ix.set)
@@ -1240,6 +1266,67 @@ class BridgeApp(tk.Tk):
     def _spoilage_db_path(self) -> str:
         return dm.default_spoilage_store_path()
 
+    # -- movement top-10 preview -------------------------------------------
+    def _show_movement_top(self, rows, title: str = "Movement preview — top 10 products"):
+        """Render the movement top-10 breakdown above the import plan."""
+        normalized = []
+        for index, raw in enumerate(list(rows or [])[:10], 1):
+            r = dict(raw or {})
+            if "qty_sold" in r:
+                r.setdefault("units", r.get("qty_sold"))
+                r.setdefault("secondary", r.get("qty_sold_on_sale"))
+                r.setdefault("tertiary", r.get("qty_spoiled"))
+                r.setdefault("amount", r.get("total_srp"))
+                r.setdefault("db", r.get("local_db"))
+                r.setdefault("stock", r.get("target_qty"))
+            elif "sold_6mo" in r:
+                r.setdefault("units", r.get("sold_6mo"))
+                r.setdefault("secondary", r.get("sold_3mo"))
+                r.setdefault("tertiary", r.get("sold_30d"))
+                r.setdefault("amount", r.get("srp"))
+            r.setdefault("rank", index)
+            normalized.append(r)
+        self.movement_top_tree.delete(*self.movement_top_tree.get_children())
+        if not normalized:
+            self.movement_top_frame.pack_forget()
+            return []
+        self.movement_top_label.configure(text=title)
+        for r in normalized:
+            amount = r.get("amount")
+            amount_txt = ""
+            if amount not in (None, ""):
+                try:
+                    amount_txt = f"{float(amount):.2f}"
+                except (TypeError, ValueError):
+                    amount_txt = str(amount)
+            def num(key):
+                val = r.get(key)
+                if val is None or val == "":
+                    return ""
+                try:
+                    return f"{float(val):g}"
+                except (TypeError, ValueError):
+                    return str(val)
+            self.movement_top_tree.insert("", "end", values=(
+                r.get("rank", ""), r.get("code", ""), r.get("description", ""),
+                num("units"), num("secondary"), num("tertiary"), amount_txt,
+                r.get("status", ""), r.get("db", ""), num("stock")))
+        self.movement_top_frame.pack(fill="x", before=self.import_table_wrap)
+        return normalized
+
+    def _merge_movement_top(self, collected: list[dict], rows) -> list[dict]:
+        by_code = {str(r.get("code") or ""): r for r in collected}
+        for row in rows or []:
+            by_code[str(row.get("code") or "")] = row
+        merged = sorted(
+            by_code.values(),
+            key=lambda r: (
+                -float(r.get("units", r.get("qty_sold", r.get("sold_6mo")) or 0)),
+                str(r.get("code") or ""),
+            ),
+        )
+        return merged[:10]
+
     def _stage_daily_movement_files(self, store):
         files = []
         for path in self.import_files:
@@ -1285,13 +1372,19 @@ class BridgeApp(tk.Tk):
                 return {"error": str(exc)}
             self.daily_preview = preview
             t = preview["totals"]
+            neg_txt = (f", {t['negative_rows']} negative row(s) ({t['negative_units']} units)"
+                       if t.get("negative_rows") else "")
             msg = (f"Daily movement {preview['period_start']} → {preview['period_end']}: "
                    f"matched {t['matched']}, not found {t['not_found']}, "
                    f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
-                   f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}, "
-                   f"{len(preview['markers'])} spoilage marker(s) · spoilage DB "
+                   f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}"
+                   f"{neg_txt}, {len(preview['markers'])} spoilage marker(s) · spoilage DB "
                    f"{'found' if preview['spoilage_available'] else 'MISSING'}")
             self.log(msg)
+            self._show_movement_top(
+                preview.get("top_products") or [],
+                "Movement preview — top 10 products by Qty Sold "
+                f"({preview['period_start']} → {preview['period_end']})")
             for entry in preview["entries"][:50]:
                 if entry["status"] == "not_found" or not entry.get("local"):
                     continue
@@ -1345,7 +1438,8 @@ class BridgeApp(tk.Tk):
             store.close()
         msg = (f"Applied daily movement: {res['updated']} inventory row(s) updated, "
                f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
-               f"{res['spoilage_markers']} marker change(s)")
+               f"{res['spoilage_markers']} marker change(s), "
+               f"{res.get('negative', 0)} negative stock row(s)")
         self.log(msg)
         if hasattr(self, "daily_status"):
             self.daily_status.configure(text=msg)
@@ -1389,6 +1483,8 @@ class BridgeApp(tk.Tk):
         store = BridgeStore(self.store_path)
         try:
             collected_items: list[dict] = []
+            movement_top: list[dict] = []
+            movement_label = "Movement preview — top 10 products"
             for path in self.import_files:
                 kind = fmt.detect_kind(path)
                 base = os.path.basename(path)
@@ -1410,6 +1506,18 @@ class BridgeApp(tk.Tk):
                                          if k in ("parsed", "added", "updated", "rows", "headers",
                                                   "lines", "parsed_transactions", "count_month"))
                         self.log(f"{base}: {kind} imported ({bits})")
+                        if kind == "daily_movement":
+                            movement_label = (
+                                "Movement preview — top 10 products by Qty Sold "
+                                f"({res.get('period_start', '')} → {res.get('period_end', '')})")
+                            movement_top = self._merge_movement_top(
+                                movement_top, res.get("top_products") or [])
+                        elif kind == "movement":
+                            movement_label = "Movement preview — top 10 products by 6-month units sold"
+                            movement_top = self._merge_movement_top(
+                                movement_top, res.get("top_products") or [])
+            if movement_top:
+                self._show_movement_top(movement_top, movement_label)
             if not collected_items and store.items():
                 collected_items = [_stored_row_to_item(r) for r in store.items()]
                 self.log(f"No item file selected; previewing {len(collected_items)} staged CoPOS items")

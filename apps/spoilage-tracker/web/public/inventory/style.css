@@ -369,6 +369,8 @@ tbody td.vendor-col {
   font-size: 13px;
 }
 tbody td.stock { font-variant-numeric: tabular-nums; padding-left: 7px; padding-right: 7px; }
+tbody td.stock-negative { color: #B91C1C; font-weight: 700; background: #FEE2E2; }
+:root[data-theme="dark"] tbody td.stock-negative { color: #FCA5A5; background: #5B1F1F; }
 tbody td.cat-cell select.inline-category { min-width: 0; max-width: 100%; }
 
 td.status-cell { font-weight: 600; }

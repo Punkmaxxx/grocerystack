@@ -591,6 +591,7 @@ function effectivePermissions() {
     if (!active || !active.size) return true;
     if (active.has("missing") && !productMissingInfo(p)) return false;
     if (active.has("low") && Number(p.quantity_on_hand || 0) > 2) return false;
+    if (active.has("negative") && Number(p.quantity_on_hand || 0) >= 0) return false;
     if (active.has("discontinued") && !Number(p.discontinued || 0)) return false;
     return true;
   }
@@ -600,10 +601,14 @@ function effectivePermissions() {
       notfound: el.chipNotFoundBtn,
       missing: el.chipMissingBtn,
       low: el.chipLowBtn,
+      negative: el.chipNegativeBtn,
       discontinued: el.chipDiscontinuedBtn,
     };
     const unknownCount = (state.products || []).filter(productIsNotFound).length;
+    const negativeCount = (state.products || [])
+      .filter((p) => Number(p.quantity_on_hand || 0) < 0).length;
     if (el.chipNotFoundBtn) el.chipNotFoundBtn.textContent = `Not found (${unknownCount})`;
+    if (el.chipNegativeBtn) el.chipNegativeBtn.textContent = `Negative (${negativeCount})`;
     if (el.showNotFoundBtn) {
       const active = state.quickFilters.has("notfound");
       el.showNotFoundBtn.textContent = active
@@ -1497,6 +1502,11 @@ function effectivePermissions() {
 
       const qtyTd = document.createElement("td");
       qtyTd.className = "stock";
+      const qtyVal = Number(p.quantity_on_hand ?? 0);
+      if (qtyVal < 0) {
+        qtyTd.classList.add("stock-negative");
+        qtyTd.title = "Negative quantity on hand — over-sold / bad movement";
+      }
       qtyTd.textContent = String(p.quantity_on_hand ?? 0);
       tr.appendChild(qtyTd);
 
@@ -1808,16 +1818,16 @@ function effectivePermissions() {
     const parse = (input) => {
       const raw = input ? String(input.value).trim() : "";
       if (raw === "") return 0;
-      if (!/^\d+$/.test(raw)) return null;
+      if (!/^-?\d+$/.test(raw)) return null;
       const n = Number(raw);
-      return Number.isSafeInteger(n) ? n : null;
+      return Number.isSafeInteger(n) && Math.abs(n) <= 100000000 ? n : null;
     };
     const shelf = parse(el.pfShelf);
     const back = parse(el.pfBack);
     const qty = parse(el.pfQuantity);
     if (shelf === null || back === null || qty === null) {
       el.pfStockWarning.textContent =
-        "Shelf stock, back stock, and quantity on hand must be whole numbers (0 or more).";
+        "Shelf stock, back stock, and quantity on hand must be whole numbers.";
       el.pfStockWarning.classList.remove("hidden");
       return;
     }
@@ -2742,13 +2752,13 @@ function effectivePermissions() {
       ]) {
         let raw = inputEl.value.trim();
         if (raw === "" && key !== "quantity_on_hand") raw = "0";
-        if (!/^\d+$/.test(raw)) {
-          el.pfError.textContent = `${label} must be a whole number (0 or more).`;
+        if (!/^-?\d+$/.test(raw)) {
+          el.pfError.textContent = `${label} must be a whole number.`;
           return;
         }
         const n = Number(raw);
-        if (!Number.isSafeInteger(n) || n > 100000000) {
-          el.pfError.textContent = `${label} is too large.`;
+        if (!Number.isSafeInteger(n) || Math.abs(n) > 100000000) {
+          el.pfError.textContent = `${label} is out of range.`;
           return;
         }
         desired[key] = n;
@@ -3068,12 +3078,19 @@ function effectivePermissions() {
     try {
       for (let i = 0; i < products.length; i += 1) {
         const p = products[i];
-        const oldQty = Math.max(0, Number(p.quantity_on_hand || 0));
-        const oldShelf = Math.max(0, Number(p.shelf_stock || 0));
-        const oldBack = Math.max(0, Number(p.back_stock || 0));
-        const newQty = Math.max(0, Number(targetQtyFor(p, oldQty) || 0));
-        const newBack = Math.min(oldBack, newQty);
-        const newShelf = newQty - newBack;
+        const oldQty = Number(p.quantity_on_hand || 0);
+        const oldShelf = Number(p.shelf_stock || 0);
+        const oldBack = Number(p.back_stock || 0);
+        const newQty = Number(targetQtyFor(p, oldQty) || 0);
+        let newBack;
+        let newShelf;
+        if (newQty < 0) {
+          newBack = 0;
+          newShelf = newQty;
+        } else {
+          newBack = Math.min(Math.max(0, oldBack), newQty);
+          newShelf = newQty - newBack;
+        }
         if (newQty === oldQty && newShelf === oldShelf && newBack === oldBack) {
           skipped += 1;
           continue;
@@ -3172,7 +3189,7 @@ function effectivePermissions() {
       notice("Select at least one product first.", true);
       return;
     }
-    const current = products.map((p) => Math.max(0, Number(p.quantity_on_hand || 0)));
+    const current = products.map((p) => Number(p.quantity_on_hand || 0));
     const unique = [...new Set(current)];
     const initial = unique.length === 1 ? unique[0] : 0;
     const preview = products.slice(0, 6)
@@ -3180,6 +3197,7 @@ function effectivePermissions() {
       .join("\n") + (products.length > 6 ? `\n…and ${products.length - 6} more` : "");
     el.bulkQtyInfo.textContent = `Set quantity on hand for ${products.length} selected product(s):`;
     el.bulkQtyInput.value = String(initial);
+    el.bulkQtyInput.min = String(-100000000);
     el.bulkQtyInput.max = String(100000000);
     el.bulkQtyInput.title = preview;
     el.bulkQtyError.textContent = "";
@@ -3205,13 +3223,13 @@ function effectivePermissions() {
       return;
     }
     const raw = String(el.bulkQtyInput.value || "").trim();
-    if (!/^\d+$/.test(raw)) {
-      el.bulkQtyError.textContent = "Quantity on hand must be a whole number (0 or more).";
+    if (!/^-?\d+$/.test(raw)) {
+      el.bulkQtyError.textContent = "Quantity on hand must be a whole number.";
       return;
     }
     const qty = Number(raw);
-    if (!Number.isSafeInteger(qty) || qty < 0 || qty > 100000000) {
-      el.bulkQtyError.textContent = "Quantity on hand must be a whole number from 0 to 100,000,000.";
+    if (!Number.isSafeInteger(qty) || qty < -100000000 || qty > 100000000) {
+      el.bulkQtyError.textContent = "Quantity on hand must be a whole number from -100,000,000 to 100,000,000.";
       return;
     }
     const noun = products.length === 1 ? "product" : "products";
@@ -5111,6 +5129,7 @@ function effectivePermissions() {
     if (el.showNotFoundBtn) el.showNotFoundBtn.addEventListener("click", () => toggleQuickFilter("notfound"));
     if (el.chipMissingBtn) el.chipMissingBtn.addEventListener("click", () => toggleQuickFilter("missing"));
     if (el.chipLowBtn) el.chipLowBtn.addEventListener("click", () => toggleQuickFilter("low"));
+    if (el.chipNegativeBtn) el.chipNegativeBtn.addEventListener("click", () => toggleQuickFilter("negative"));
     if (el.chipDiscontinuedBtn) el.chipDiscontinuedBtn.addEventListener("click", () => toggleQuickFilter("discontinued"));
     if (el.clearFiltersBtn) el.clearFiltersBtn.addEventListener("click", () => {
       state.quickFilters.clear();
@@ -5329,7 +5348,7 @@ function effectivePermissions() {
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
       "auditLostBtn", "auditProductBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
       "bulkQtyBtn", "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
-      "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
+      "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipNegativeBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
       "bulkQtyModal", "bulkQtyInfo", "bulkQtyInput", "bulkQtyError", "bulkQtyCancel", "bulkQtyApply",
       "bulkCatModal", "bulkCatInfo", "bulkCatSelect", "bulkCatDiscSelect", "bulkCatError", "bulkCatCancel", "bulkCatApply",
       "manageCatModal", "manageCatList", "manageCatError", "manageCatClose",
@@ -5385,7 +5404,7 @@ function effectivePermissions() {
     const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
     state.quickFilters = new Set(
       Array.isArray(savedQuick)
-        ? savedQuick.filter((k) => ["notfound", "missing", "low", "discontinued"].includes(k))
+        ? savedQuick.filter((k) => ["notfound", "missing", "low", "negative", "discontinued"].includes(k))
         : []);
     const savedWidths = readLocal(COLUMN_WIDTHS_KEY, {});
     state.columnWidths = savedWidths && typeof savedWidths === "object" && !Array.isArray(savedWidths)

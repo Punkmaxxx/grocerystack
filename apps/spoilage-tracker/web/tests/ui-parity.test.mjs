@@ -128,6 +128,7 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.match(invHtml, /id="showNotFoundBtn"[^>]*>Show not found products \(0\)</);
   assert.match(invHtml, /id="chipMissingBtn"[^>]*>Missing info</);
   assert.match(invHtml, /id="chipLowBtn"[^>]*>Low stock</);
+  assert.match(invHtml, /id="chipNegativeBtn"[^>]*>Negative \(0\)</);
   assert.match(invHtml, /id="chipDiscontinuedBtn"[^>]*>Discontinued</);
   // Every old button id remains reachable inside the menus.
   for (const id of [
@@ -155,7 +156,7 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.ok(invJs.includes("No new items — turn on Audit product catalog"));
   assert.ok(invHtml.includes('id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>'));
   assert.ok(invHtml.includes('id="bulkQtyModal" class="modal hidden" role="dialog"'));
-  assert.ok(invHtml.includes('id="bulkQtyInput" type="number" min="0" max="100000000" step="1"'));
+  assert.ok(invHtml.includes('id="bulkQtyInput" type="number" min="-100000000" max="100000000" step="1"'));
   assert.ok(invJs.includes("function openBulkQtyModal()"));
   assert.ok(invJs.includes("function applyBulkQuantity()"));
   assert.ok(invJs.includes("Are you sure you want to change the quantity on hand to ${qty} for ${products.length} selected ${noun}?"));
@@ -170,9 +171,10 @@ test("inventory web toolbar mirrors desktop menus and adds quick filters + expor
   assert.match(invJs, /active\.has\("notfound"\)/);
   assert.match(invJs, /active\.has\("missing"\)/);
   assert.match(invJs, /active\.has\("low"\)/);
+  assert.match(invJs, /active\.has\("negative"\)/);
   assert.match(invJs, /active\.has\("discontinued"\)/);
   assert.match(invJs, /el\.showNotFoundBtn\.textContent/);
-  assert.match(invJs, /\["notfound", "missing", "low", "discontinued"\]/);
+  assert.match(invJs, /\["notfound", "missing", "low", "negative", "discontinued"\]/);
   assert.match(invJs, /const ua = productIsNotFound\(a\) \? 1 : 0/);
   assert.match(invJs, /function toggleQuickFilter\(key\)/);
   assert.ok(invJs.includes("identified: state.products.filter((p) => !productIsNotFound(p)).length"));
@@ -266,6 +268,6 @@ test("mobile card layout constrains long product titles and dialogs within the v
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v63|groceryslim-shell-v12)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v64|groceryslim-shell-v13)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

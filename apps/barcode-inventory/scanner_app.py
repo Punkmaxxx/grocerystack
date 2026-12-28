@@ -577,11 +577,6 @@ class DetailPopover(tk.Toplevel):
                 "Shelf stock, back stock, and quantity on hand must be whole numbers.")
             self.stock_warning_label.grid()
             return
-        if shelf < 0 or back < 0 or qty < 0:
-            self.stock_warning_var.set(
-                "Shelf stock, back stock, and quantity on hand cannot be negative.")
-            self.stock_warning_label.grid()
-            return
         if shelf + back != qty:
             self.stock_warning_var.set(
                 f"⚠ Stock needs to be rechecked: shelf stock + back stock "
@@ -636,12 +631,14 @@ class DetailPopover(tk.Toplevel):
                   "shelf_stock": "Shelf stock", "back_stock": "Back stock"}
         for key in ("shelf_stock", "back_stock", "quantity_on_hand"):
             raw = str(fields.get(key, "")).strip()
+            if raw == "" and key == "quantity_on_hand":
+                return None, f"{labels[key]} must be a whole number."
             try:
-                n = int(raw) if raw != "" else (0 if key != "quantity_on_hand" else -1)
+                n = int(raw) if raw != "" else 0
             except (ValueError, OverflowError):
                 return None, f"{labels[key]} must be a whole number."
-            if n < 0:
-                return None, f"{labels[key]} cannot be negative."
+            if n < -MAX_QUANTITY:
+                return None, f"{labels[key]} is too small."
             if n > MAX_QUANTITY:
                 return None, f"{labels[key]} is too large."
             fields[key] = n
@@ -1285,11 +1282,14 @@ class InventoryAuditDialog(tk.Toplevel):
         old_back = max(0, int(self.row.get("back_stock") or 0))
         old_shelf = max(0, int(self.row.get("shelf_stock") or 0))
         old_qty = int(self.row.get("quantity_on_hand") or 0)
-        back = max(0, min(old_back, value))
-        shelf = max(0, value - back)
+        if int(value) < 0:
+            back, shelf = 0, int(value)
+        else:
+            back = max(0, min(old_back, int(value)))
+            shelf = max(0, int(value) - back)
         return {"prev_qty": old_qty, "prev_shelf": old_shelf,
                 "prev_back": old_back, "shelf": shelf, "back": back,
-                "total": value}
+                "total": int(value)}
 
     def _conflict(self, value: int) -> bool:
         if not self._spoilage_ok():
@@ -5675,7 +5675,7 @@ class ScannerApp:
         if len(codes) == 1:
             code = codes[0]
             row = self.db.get(code)
-            new_qty = max(0, (row["quantity_on_hand"] if row else 0) + delta)
+            new_qty = int((row["quantity_on_hand"] if row else 0) or 0) + delta
             self.db.set_quantity(code, new_qty)
             self._mirror_spoilage_after_stock_change(code)
             self._log(f"{code}: quantity set to {new_qty}")
@@ -5689,9 +5689,9 @@ class ScannerApp:
             if not row:
                 continue
             old_qty = int(row.get("quantity_on_hand") or 0)
-            new_qty = max(0, old_qty + delta)
-            if new_qty == old_qty:
-                skipped += 1
+            new_qty = old_qty + delta
+            if new_qty > MAX_QUANTITY or new_qty < -MAX_QUANTITY:
+                failures.append((code, "quantity out of range"))
                 continue
             try:
                 self.db.set_quantity(code, new_qty)
@@ -5701,7 +5701,7 @@ class ScannerApp:
         label = "+1" if delta > 0 else "−1"
         if updated:
             noun = "product" if updated == 1 else "products"
-            extra = f" ({skipped} already at 0)" if skipped else ""
+            extra = f" ({skipped} skipped)" if skipped else ""
             self._log(f"Adjusted quantity ({label}) for {updated} selected {noun}{extra}.")
             self._reconcile_spoilage_after_stock_changes(codes)
         elif skipped:

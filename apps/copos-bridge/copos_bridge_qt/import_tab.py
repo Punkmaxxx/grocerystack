@@ -23,8 +23,10 @@ from suiteqt.tableview import notify
 import qt_logic as ql
 from qt_models import (
     IMPORT_PLAN_COLUMNS,
+    MOVEMENT_TOP_COLUMNS,
     configure_app_table,
     import_plan_rows,
+    movement_top_rows,
 )
 from qt_widgets import ScopeBoxes, panel
 
@@ -186,6 +188,18 @@ class ImportTab(QWidget):
         self.import_status = label("No files selected", "muted")
         phead.addWidget(self.import_status)
         pl.addLayout(phead)
+        self.movement_top_label = label(
+            "Movement preview — top 10 products", "sectionTitle")
+        self.movement_top_label.setVisible(False)
+        pl.addWidget(self.movement_top_label)
+        self.movement_top_model = ListTableModel(MOVEMENT_TOP_COLUMNS, [])
+        self.movement_top_view = QTableView()
+        self.movement_top_view.setMinimumHeight(110)
+        configure_app_table(self.movement_top_view, self.movement_top_model,
+                            MOVEMENT_TOP_COLUMNS)
+        self.movement_top_card = table_card(self.movement_top_view)
+        self.movement_top_card.setVisible(False)
+        pl.addWidget(self.movement_top_card)
         self.import_model = ListTableModel(IMPORT_PLAN_COLUMNS, [])
         self.import_view = QTableView()
         self.import_view.setMinimumHeight(130)
@@ -197,6 +211,36 @@ class ImportTab(QWidget):
         root.addWidget(self.import_log_status)
 
     # -- shared state sync -----------------------------------------------
+    def _show_movement_top(self, rows, title: str = "Movement preview — top 10 products"):
+        """Render the movement top-10 breakdown above the import plan."""
+        normalized = movement_top_rows(list(rows or [])[:10])
+        if not normalized:
+            self._clear_movement_top()
+            return []
+        self.movement_top_label.setText(title)
+        self.movement_top_label.setVisible(True)
+        self.movement_top_model.set_rows(normalized)
+        self.movement_top_card.setVisible(True)
+        return normalized
+
+    def _clear_movement_top(self):
+        self.movement_top_model.set_rows([])
+        self.movement_top_card.setVisible(False)
+        self.movement_top_label.setVisible(False)
+
+    def _merge_movement_top(self, collected: list[dict], rows) -> list[dict]:
+        by_code = {str(r.get("code") or ""): r for r in collected}
+        for row in rows or []:
+            by_code[str(row.get("code") or "")] = row
+        merged = sorted(
+            by_code.values(),
+            key=lambda r: (
+                -float(r.get("units", r.get("qty_sold", r.get("sold_6mo")) or 0)),
+                str(r.get("code") or ""),
+            ),
+        )
+        return merged[:10]
+
     def current_barcode_dir(self) -> str:
         return self.barcode_edit.text().strip() or self.app.barcode_dir
 
@@ -441,6 +485,8 @@ class ImportTab(QWidget):
         store = ql.BridgeStore(app.store_path)
         try:
             collected_items: list[dict] = []
+            movement_top: list[dict] = []
+            movement_label = "Movement preview — top 10 products"
             for path in self.import_files:
                 base = os.path.basename(path)
                 low = path.lower()
@@ -471,8 +517,20 @@ class ImportTab(QWidget):
                                 if k in ("parsed", "added", "updated", "rows", "headers",
                                          "lines", "parsed_transactions", "count_month"))
                             app.log(f"{base}: {kind} imported ({bits})")
+                            if kind == "daily_movement":
+                                movement_label = (
+                                    "Movement preview — top 10 products by Qty Sold "
+                                    f"({res.get('period_start', '')} → {res.get('period_end', '')})")
+                                movement_top = self._merge_movement_top(
+                                    movement_top, res.get("top_products") or [])
+                            elif kind == "movement":
+                                movement_label = "Movement preview — top 10 products by 6-month units sold"
+                                movement_top = self._merge_movement_top(
+                                    movement_top, res.get("top_products") or [])
                 except Exception as exc:  # noqa: BLE001 - shown in the activity log
                     app.log(f"ERROR importing {base}: {exc}")
+            if movement_top:
+                self._show_movement_top(movement_top, movement_label)
             if not collected_items and store.items():
                 collected_items = [ql.stored_row_to_item(r) for r in store.items()]
                 app.log(f"No item file selected; previewing {len(collected_items)} staged "
@@ -719,14 +777,20 @@ class ImportTab(QWidget):
                 return {"error": str(exc)}
             self.daily_preview = preview
             t = preview["totals"]
+            neg_txt = (f", {t['negative_rows']} negative row(s) ({t['negative_units']} units)"
+                       if t.get("negative_rows") else "")
             message = (
                 f"Daily movement {preview['period_start']} → {preview['period_end']}: "
                 f"matched {t['matched']}, not found {t['not_found']}, "
                 f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
-                f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}, "
-                f"{len(preview['markers'])} spoilage marker(s) · "
+                f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}"
+                f"{neg_txt}, {len(preview['markers'])} spoilage marker(s) · "
                 f"spoilage DB {'found' if preview['spoilage_available'] else 'MISSING'}")
             app.log(message)
+            self._show_movement_top(
+                preview.get("top_products") or [],
+                "Movement preview — top 10 products by Qty Sold "
+                f"({preview['period_start']} → {preview['period_end']})")
             for entry in preview["entries"][:50]:
                 if entry["status"] == "not_found" or not entry.get("local"):
                     continue
@@ -778,7 +842,8 @@ class ImportTab(QWidget):
         message = (
             f"Applied daily movement: {res['updated']} inventory row(s) updated, "
             f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
-            f"{res['spoilage_markers']} marker change(s)")
+            f"{res['spoilage_markers']} marker change(s), "
+            f"{res.get('negative', 0)} negative stock row(s)")
         app.log(message)
         if hasattr(self, "daily_status"):
             self.daily_status.setText(message)
@@ -797,9 +862,10 @@ class ImportTab(QWidget):
         if res and "error" not in res:
             self.app.show_info(
                 "Daily movement applied",
-                f"Inventory rows updated: {res['updated']}\n"
+                f"\nInventory rows updated: {res['updated']}\n"
                 f"Spoilage lots reconciled: {res['spoilage_reconciled']}\n"
                 f"Spoilage markers changed: {res['spoilage_markers']}\n"
+                f"Negative stock rows exposed: {res.get('negative', 0)}\n"
                 f"Backup: {res['backup_dir']}")
         return res
 

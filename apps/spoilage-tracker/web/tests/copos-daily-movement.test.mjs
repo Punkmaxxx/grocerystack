@@ -5,7 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
-import { parseDailyMovementReport, buildDailyMovementPreview } from "../public/co-pos/lib/daily.js";
+import {
+  parseDailyMovementReport, buildDailyMovementPreview,
+  dailyMovementTopProducts, movementTopProducts,
+} from "../public/co-pos/lib/daily.js";
 import {
   handleDailyMovementPreview, handleDailyMovementApply, handleDailyMovementList,
 } from "../src/copos_daily_movement.js";
@@ -159,6 +162,24 @@ test("daily movement preview matches best stocked cloud rows and reports markers
   assert.equal(cheerios.target_qty, 6);
   assert.equal(cheerios.target_shelf, 4);
   assert.equal(cheerios.target_back, 2);
+  assert.equal(preview.top_products.length, 5);
+  assert.equal(preview.top_products[0].code, "999000000004");
+  assert.equal(preview.top_products[0].qty_sold, 4.5);
+  assert.equal(preview.top_products[0].matched, false);
+  assert.deepEqual(preview.top_products.map((r) => r.qty_sold),
+    [...preview.top_products.map((r) => r.qty_sold)].sort((a, b) => b - a));
+});
+
+test("daily and legacy movement top-10 helpers sort by units", () => {
+  assert.equal(typeof dailyMovementTopProducts, "function");
+  const legacy = movementTopProducts([
+    { code: "A", description: "low", sold_6mo: 2, sold_3mo: 1, sold_30d: 1, srp: 1, inactive: "" },
+    { code: "B", description: "top", sold_6mo: 20, sold_3mo: 9, sold_30d: 4, srp: 2, inactive: "Y" },
+  ], 1);
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].code, "B");
+  assert.equal(legacy[0].sold_6mo, 20);
+  assert.equal(legacy[0].status, "Y");
 });
 
 test("daily movement preview endpoint requires write permission and reports deltas", async () => {
@@ -174,6 +195,9 @@ test("daily movement preview endpoint requires write permission and reports delt
   assert.equal(body.totals.stock_sales_units, 6);
   assert.equal(body.totals.stock_spoiled_units, 3);
   assert.equal(body.markers.length, 3);
+  assert.equal(body.top_products.length, 5);
+  assert.equal(body.top_products[0].code, "999000000004");
+  assert.equal(body.top_products[0].matched, false);
   const cheerios = body.entries.find((e) => e.code === "012000161001");
   assert.equal(cheerios.current_qty, 10);
   assert.equal(cheerios.target_qty, 6);
@@ -279,6 +303,42 @@ test("daily movement list endpoint exposes stored daily numbers and filters", as
   assert.equal(body.movements[0].qty_sold, 3);
   assert.equal(body.movements[0].qty_spoiled, 1);
   assert.equal(body.movements[0].raw.code, "012000161001");
+});
+
+test("daily movement exposes negative stock when sold exceeds on hand", async () => {
+  const { env, db } = makeD1();
+  const rows = parsed.rows.map((r) => r.code === "012000161001"
+    ? { ...r, qty_sold: 15, qty_spoiled: 1 } : r); // 10 on hand - 15 - 1 = -6
+  const pvRes = await handleDailyMovementPreview(
+    post(payload(rows), "https://x.test/preview"), env, ADMIN);
+  assert.equal(pvRes.status, 200);
+  const pv = await pvRes.json();
+  assert.equal(pv.totals.negative_rows, 1);
+  assert.equal(pv.totals.negative_units, -6);
+  assert.equal(pv.top_products[0].code, "012000161001");
+  assert.equal(pv.top_products[0].matched, true);
+  assert.equal(pv.top_products[0].negative, true);
+  assert.equal(pv.top_products[0].target_qty, -6);
+  const entry = pv.entries.find((e) => e.code === "012000161001");
+  assert.equal(entry.target_qty, -6);
+  assert.equal(entry.target_shelf, -6);
+  assert.equal(entry.target_back, 0);
+
+  const res = await handleDailyMovementApply(
+    post(payload(rows, { final: true, marker_set: ["012000161001", "400123456003", "999000000004"] })),
+    env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.negative, 1);
+  assert.equal(body.negative_items[0].upc, "012000161001");
+  assert.equal(body.negative_items[0].new_qty, -6);
+  const row = db.prepare(
+    "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE upc='012000161001'").get();
+  assert.deepEqual({ ...row }, { quantity_on_hand: -6, shelf_stock: -6, back_stock: 0 });
+  // Spoilage stock lots clamp at zero while the informational marker remains.
+  const lots = db.prepare(
+    "SELECT location, quantity, thrown_away, entry_mode FROM expirations WHERE upc='012000161001' AND deleted=0").all();
+  assert.equal(stockTotalsFromRows(lots).total, 0);
 });
 
 test("spoilage stock totals ignore informational spoilage markers and reconcile leaves them zero", () => {

@@ -116,7 +116,7 @@ def repair_doubled_upcs(db, apply: bool = False) -> dict:
                     back = int(existing.get("back_stock") or 0) + int(row.get("back_stock") or 0)
                     if shelf + back != qty:
                         # keep the shelf+back = quantity invariant
-                        shelf = max(0, qty - back)
+                        shelf, back = split_stock_totals(qty, back)
                     db.conn.execute(
                         "UPDATE products SET quantity_on_hand = ?, shelf_stock = ?, "
                         "back_stock = ?, rev = COALESCE(rev, 0) + 1, updated_at = ? "
@@ -1172,6 +1172,20 @@ FLAG_FIELDS = ("discontinued", "manually_populated")
 MAX_QUANTITY = 100_000_000
 
 
+def split_stock_totals(total: int, old_back: int = 0) -> tuple[int, int]:
+    """Return ``(shelf, back)`` for a stock total, allowing negative stock.
+
+    A negative total (movement reported more units leaving than were on hand)
+    is exposed as negative shelf stock with zero back stock, so the stock split
+    always adds back up to ``quantity_on_hand``.
+    """
+    total = int(total)
+    if total < 0:
+        return total, 0
+    back = min(max(0, int(old_back or 0)), total)
+    return total - back, back
+
+
 def coerce_flag(value, field: str = "discontinued") -> int:
     """Normalize a yes/no product flag (checkbox, 0/1, true/false) to 0 or 1."""
     if isinstance(value, bool):
@@ -1884,7 +1898,7 @@ class InventoryDB:
                     cost = None if cost in (None, "") else float(cost)
                 except (TypeError, ValueError):
                     cost = None
-                qty = max(0, int(quantity_delta or 0))
+                qty = int(quantity_delta or 0)
                 cols = ("upc", *TEXT_FIELDS, "srp", "cost", "shelf_stock",
                         "back_stock", "lookup_status", "lookup_sources",
                         "quantity_on_hand", "last_scanned_at", "created_at",
@@ -1915,8 +1929,10 @@ class InventoryDB:
                     old_qty = int(row["quantity_on_hand"] or 0)
                     old_shelf = int(row["shelf_stock"] or 0)
                     old_back = int(row["back_stock"] or 0)
-                    new_total = max(0, old_qty + quantity_delta)
-                    if old_shelf + old_back == old_qty:
+                    new_total = old_qty + quantity_delta
+                    if new_total < 0:
+                        new_shelf, new_back = split_stock_totals(new_total, 0)
+                    elif old_shelf + old_back == old_qty:
                         if quantity_delta >= 0:
                             new_shelf = old_shelf + quantity_delta
                             new_back = old_back
@@ -1926,11 +1942,9 @@ class InventoryDB:
                             new_shelf = old_shelf - take
                             new_back = max(0, old_back - (reduce - take))
                         if new_shelf + new_back != new_total:
-                            new_back = min(new_back, new_total)
-                            new_shelf = new_total - new_back
+                            new_shelf, new_back = split_stock_totals(new_total, new_back)
                     else:
-                        new_back = min(old_back, new_total)
-                        new_shelf = new_total - new_back
+                        new_shelf, new_back = split_stock_totals(new_total, old_back)
                     sets.extend(["quantity_on_hand = ?", "shelf_stock = ?",
                                  "back_stock = ?"])
                     params.extend([new_total, new_shelf, new_back])
@@ -2023,7 +2037,7 @@ class InventoryDB:
                 return "skipped"
             cols_list = list(ALL_FIELDS) + ["rev", "created_by", "updated_by"]
             vals: list = []
-            qty_fallback = max(0, int(rec.get("quantity_on_hand") or 0))
+            qty_fallback = int(rec.get("quantity_on_hand") or 0)
             srp_raw = rec.get("srp")
             if srp_raw in (None, "") and rec.get("highest_price") not in (None, ""):
                 srp_raw = rec.get("highest_price")
@@ -2049,7 +2063,7 @@ class InventoryDB:
                         vals.append(0)
                     else:
                         try:
-                            vals.append(max(0, int(v or 0)))
+                            vals.append(int(v or 0))
                         except (TypeError, ValueError):
                             vals.append(0)
                 elif field in FLAG_FIELDS:
@@ -2118,17 +2132,17 @@ class InventoryDB:
         try:
             new_total = int(quantity)
         except (TypeError, ValueError, OverflowError):
-            raise ValueError("Quantity must be a whole number (0 or more)")
+            raise ValueError("Quantity must be a whole number")
         if new_total > MAX_QUANTITY:
             raise ValueError(f"Quantity is too large (max {MAX_QUANTITY:,})")
-        new_total = max(0, new_total)
+        if new_total < -MAX_QUANTITY:
+            raise ValueError(f"Quantity is too small (min -{MAX_QUANTITY:,})")
         with self._lock:
             before = self.get(code)
             row = self.conn.execute(
                 "SELECT back_stock FROM products WHERE upc = ?", (code,)).fetchone()
             old_back = max(0, int((row["back_stock"] if row else 0) or 0))
-            new_back = min(old_back, new_total)
-            new_shelf = new_total - new_back
+            new_shelf, new_back = split_stock_totals(new_total, old_back)
             self.conn.execute(
                 "UPDATE products SET quantity_on_hand = ?, shelf_stock = ?, "
                 "back_stock = ?, updated_at = ? WHERE upc = ?",
@@ -2183,9 +2197,10 @@ class InventoryDB:
 
         Unlike record_scan(), an explicit empty text value clears the field
         (the user meant it). Price fields accept None/blank for 'unset';
-        quantity_on_hand must be an integer (negatives clamp to 0). Unknown
-        or read-only keys are ignored. Returns the updated row, or None if
-        the UPC is not in the database. Raises ValueError for bad numbers.
+        quantity fields accept whole numbers including negative stock (to
+        expose over-sold / bad movement numbers). Unknown or read-only keys
+        are ignored. Returns the updated row, or None if the UPC is not in
+        the database. Raises ValueError for bad numbers.
         """
         updates: dict = {}
         for key, value in fields.items():
@@ -2220,15 +2235,14 @@ class InventoryDB:
                         label = {"quantity_on_hand": "quantity on hand",
                                  "shelf_stock": "shelf stock",
                                  "back_stock": "back stock"}[key]
-                        raise ValueError(
-                            f"{label} must be a whole number (0 or more)")
+                        raise ValueError(f"{label} must be a whole number")
                 label = {"quantity_on_hand": "quantity on hand",
                          "shelf_stock": "shelf stock",
                          "back_stock": "back stock"}[key]
-                if n < 0:
-                    raise ValueError(f"{label} cannot be negative")
                 if n > MAX_QUANTITY:
                     raise ValueError(f"{label} is too large (max {MAX_QUANTITY:,})")
+                if n < -MAX_QUANTITY:
+                    raise ValueError(f"{label} is too small (min -{MAX_QUANTITY:,})")
                 updates[key] = n
             else:
                 updates[key] = "" if value is None else str(value)

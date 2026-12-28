@@ -41,6 +41,17 @@ deli/service items) and are excluded from stock totals/allocation, so inventory
 checks, audit stock, undo and inventory overrides never allocate stock to them;
 tracked expiry-date lots still reconcile to the new inventory stock totals.
 
+**Movement preview + negative inventory exposure:** the bridge previews the
+report before import with a **top-10 products** breakdown (`Movement preview —
+top 10 products` on desktop Qt/Tk, `#dailyTopWrap` on web `/co-pos/bridge/`,
+CLI top-10 output; daily reports rank by `Qty Sold`, legacy movement reports by
+6-month units). Matched stock deductions are no longer clamped at zero, so sold
++ spoiled above on-hand writes a negative quantity into Barcode Inventory
+(shelf = negative total, back = 0); the inventory apps surface **Negative (N)**
+rows in red and let staff edit/bulk-set signed quantities to correct bad
+movement numbers. Spoilage lots still clamp at zero and remain with the
+informational thrown-away markers.
+
 **Merged shelf/backstock listing + Details + shared notes.** Shelf and backstock
 lots for the same product and expiration date are shown as **one listing row**
 (Stock column shows remaining units, Shelf / Back column shows `S n · B n`);

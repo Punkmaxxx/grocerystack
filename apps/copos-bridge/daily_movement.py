@@ -4,7 +4,9 @@ The daily report is the store's authoritative daily movement feed:
 
 * ``Qty Sold`` is deducted from the matched Barcode Inventory product
   (shelf first, then backstock; the shelf/back split always adds up to the new
-  quantity).
+  quantity).  Stock is **not clamped at zero**: negative on-hand quantities are
+  written into the inventory database so over-sold / bad movement numbers stay
+  visible and sortable (Spoilage Tracker lots still clamp to zero).
 * ``Qty Spoiled`` is also deducted from inventory on-hand (spoiled units are
   no longer stock), and recorded as a **thrown away** ``spoilage`` entry in
   Spoilage Tracker dated to the report's ``Thru Date`` so the daily spoilage
@@ -121,19 +123,100 @@ def _pick_local(code: str, by_key: dict, by_upc: dict) -> dict | None:
     ))
 
 
+def _split_for_target(target: int, old_back: int = 0) -> tuple[int, int]:
+    """Return ``(shelf, back)`` for a target total, allowing negative totals.
+
+    A negative total means the movement reported more units leaving than the
+    database had on hand.  Expose that as negative shelf stock with zero back
+    stock so ``shelf + back == quantity_on_hand`` still holds.
+    """
+    total = int(target)
+    if total < 0:
+        return total, 0
+    back = min(max(0, int(old_back or 0)), total)
+    return total - back, back
+
+
 def _row_stock(row: dict) -> tuple[int, int, int]:
     total = int(round(_float(row.get("quantity_on_hand", row.get("qty")))))
     has_split = "shelf_stock" in row and "back_stock" in row
-    if has_split:
+    if has_split and total >= 0:
         back = max(0, int(round(_float(row.get("back_stock")))))
         shelf = max(0, int(round(_float(row.get("shelf_stock")))))
         if shelf + back != total:
-            back = min(back, total)
-            shelf = total - back
+            shelf, back = _split_for_target(total, back)
     else:
-        back = 0
-        shelf = total
+        shelf, back = _split_for_target(total, 0)
     return total, shelf, back
+
+
+def top_daily_movement_products(entries: list[dict], rows: list[dict],
+                                limit: int = 10) -> list[dict]:
+    """Top N products by Qty Sold for the movement-preview breakdown."""
+    by_code = {}
+    for row in rows or []:
+        code = str(row.get("item_code") or row.get("code") or "").strip().lstrip("'").strip()
+        if code:
+            by_code.setdefault(code, row)
+    ranked = sorted(
+        entries,
+        key=lambda e: (
+            -float(e.get("qty_sold") or 0),
+            -float(e.get("qty_spoiled") or 0),
+            str(e.get("code") or ""),
+        ),
+    )
+    out = []
+    for index, entry in enumerate(ranked[:max(0, int(limit))], 1):
+        row = by_code.get(str(entry.get("code") or ""), {}) or {}
+        local = entry.get("local") or {}
+        out.append({
+            "rank": index,
+            "code": entry.get("code") or "",
+            "description": entry.get("description") or row.get("description") or "",
+            "brand": row.get("brand") or "",
+            "qty_sold": float(entry.get("qty_sold") or 0),
+            "sold_units": int(entry.get("sold_units") or 0),
+            "qty_sold_on_sale": _float(row.get("qty_sold_on_sale")),
+            "qty_spoiled": float(entry.get("qty_spoiled") or 0),
+            "spoiled_units": int(entry.get("spoiled_units") or 0),
+            "total_srp": _float(row.get("total_srp")),
+            "total_cogs": _float(row.get("total_cogs")),
+            "status": entry.get("status") or "",
+            "matched": bool(entry.get("status") != "not_found"),
+            "local_db": local.get("db") or "",
+            "current_qty": entry.get("current_qty"),
+            "target_qty": entry.get("target_qty"),
+            "negative": (entry.get("target_qty") is not None
+                         and int(entry.get("target_qty")) < 0),
+            "units": float(entry.get("qty_sold") or 0),
+            "secondary": _float(row.get("qty_sold_on_sale")),
+            "tertiary": float(entry.get("qty_spoiled") or 0),
+            "amount": _float(row.get("total_srp")),
+            "db": local.get("db") or "",
+            "stock": entry.get("target_qty"),
+        })
+    return out
+
+
+def top_daily_products_from_parsed(rows: list[dict], limit: int = 10) -> list[dict]:
+    """Report-only top N (for the generic import preview before matching)."""
+    entries = []
+    for row in rows or []:
+        code = str(row.get("item_code") or row.get("code") or "").strip().lstrip("'").strip()
+        if not code:
+            continue
+        entries.append({
+            "code": code,
+            "description": row.get("description") or "",
+            "qty_sold": _float(row.get("qty_sold")),
+            "qty_spoiled": _float(row.get("qty_spoiled")),
+            "sold_units": round_units(row.get("qty_sold")),
+            "spoiled_units": round_units(row.get("qty_spoiled")),
+            "status": "report",
+            "local": None,
+        })
+    return top_daily_movement_products(entries, rows, limit)
 
 
 def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
@@ -156,6 +239,7 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
         "matched_qty_sold": 0.0, "matched_qty_spoiled": 0.0,
         "stock_sales_units": 0, "stock_spoiled_units": 0,
         "stock_units_before": 0, "stock_units_after": 0,
+        "negative_rows": 0, "negative_units": 0,
     }
     markers: dict[str, dict] = {}
     for row in rows:
@@ -189,15 +273,17 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
             delta_sold = sold_units - prior_sold
             delta_spoiled = spoiled_units - prior_spoiled
             total, shelf, back = _row_stock(local)
-            target = max(0, total - delta_sold - delta_spoiled)
-            new_back = min(back, target)
-            new_shelf = target - new_back
+            target = total - delta_sold - delta_spoiled
+            new_shelf, new_back = _split_for_target(target, back)
             changed = (delta_sold != 0 or delta_spoiled != 0)
             totals["matched"] += 1
             totals["matched_qty_sold"] += sold_raw
             totals["matched_qty_spoiled"] += spoiled_raw
             totals["stock_units_before"] += total
             totals["stock_units_after"] += target
+            if target < 0:
+                totals["negative_rows"] += 1
+                totals["negative_units"] += target
             if changed:
                 totals["updates"] += 1
                 totals["stock_sales_units"] += delta_sold
@@ -241,6 +327,7 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
         "metadata": report.get("metadata") or {},
         "report_totals": report.get("totals") or {},
         "entries": entries, "markers": list(markers.values()),
+        "top_products": top_daily_movement_products(entries, rows, 10),
         "totals": totals,
         "spoilage_path": os.path.abspath(str(spoilage_path)) if spoilage_path else "",
         "spoilage_available": spoilage_exists,
@@ -294,9 +381,8 @@ def _write_inventory(preview: dict, actor: str = "copos-bridge daily movement") 
                 old_back = max(0, int(round(_float(data.get("back_stock")))))
                 if "back_stock" not in cols or "shelf_stock" not in cols:
                     old_back = 0
-                new_total = max(0, old_total - delta_sold - delta_spoiled)
-                new_back = min(old_back, new_total)
-                new_shelf = new_total - new_back
+                new_total = old_total - delta_sold - delta_spoiled
+                new_shelf, new_back = _split_for_target(new_total, old_back)
                 sets, vals = [], []
                 if "quantity_on_hand" in cols:
                     sets.append("quantity_on_hand=?"); vals.append(new_total)
@@ -334,7 +420,7 @@ def _write_inventory(preview: dict, actor: str = "copos-bridge daily movement") 
                     skipped += 1
                     continue
                 old_total = int(round(_float(row[0])))
-                new_total = max(0, old_total - delta_sold - delta_spoiled)
+                new_total = old_total - delta_sold - delta_spoiled
                 sets, vals = [f"{qty_col}=?"], [new_total]
                 if "updated_at" in item_cols:
                     sets.append("updated_at=?"); vals.append(ts)
@@ -772,6 +858,15 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
         "spoilage_markers": int(spoilage.get("markers") or 0),
         "spoilage_marker_count": int(spoilage.get("marker_count") or len([
             m for m in markers if int(m.get("spoiled_units") or 0) > 0])),
+        "negative": len([i for i in (inventory.get("items") or [])
+                         if int(i.get("new_qty") or 0) < 0]),
+        "negative_items": [
+            {"upc": i.get("upc") or "", "code": i.get("code") or "",
+             "db": i.get("db") or "", "new_qty": i.get("new_qty"),
+             "old_qty": i.get("old_qty"), "description": i.get("description") or ""}
+            for i in (inventory.get("items") or [])
+            if int(i.get("new_qty") or 0) < 0
+        ],
         "applied_recorded": recorded,
         "backup_dir": backup_dir,
         "backup_id": (backup_record or {}).get("id", ""),

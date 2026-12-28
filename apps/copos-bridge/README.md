@@ -220,10 +220,19 @@ A cloud sibling lives in `spoilage-tracker/web` at
     `Qty Sold`/`Qty Sold (While On Sale)`/`Qty Spoiled`/`Qty/Case` and report
     metadata/totals) → staged in `daily_movement_reports`/`daily_movement`;
     the Import tab adds **Preview daily movement** / **Apply daily movement**.
-    Matching uses the same canonical UPC/PLU rules and selected database scope
-    as counts.  Applying writes a BackupLedger snapshot of the touched aisle
-    DBs + local `spoilage.db`, then (1) subtracts `Qty Sold` and `Qty Spoiled`
-    from shelf first then backstock (`quantity_on_hand = shelf + back`),
+    Both preview and apply show a **Movement preview — top 10 products** table
+    above the import plan (ranked by Qty Sold, with on-sale/spoiled units, sales
+    dollars, match status, local DB and stock-after; unmatched report codes are
+    included; the legacy 18-column movement report uses the same top-10 table
+    ranked by 6-month units sold). Matching uses the same canonical UPC/PLU
+    rules and selected database scope as counts. Applying writes a BackupLedger
+    snapshot of the touched aisle DBs + local `spoilage.db`, then (1) subtracts
+    `Qty Sold` and `Qty Spoiled` from shelf first then backstock
+    (`quantity_on_hand = shelf + back`), **never clamping at zero**: when sold +
+    spoiled exceeds on hand the row is written with a negative quantity (and
+    negative shelf, back 0) so bad movement numbers are visible in Barcode
+    Inventory (preview counts expose `negative_rows` / `negative_units`, apply
+    returns `negative` / `negative_items`),
     (2) reconciles tracked Spoilage Tracker lots FIFO to the new shelf/back
     totals, (3) upserts one `entry_mode='spoilage'` throw-away marker per
     report UPC/period (`quantity == thrown_away`) so daily spoilage appears in
@@ -332,7 +341,7 @@ python3 copos_bridge_cli.py backups prune         # keep newest 20 per target
 | `import-tlog FILE...` | Import `txMMDDYY.txt` transaction logs; totals, top items, unmatched codes |
 | `import-counts FILE... [--month YYYY-MM] [--apply]` | Import `INYYYYMM.TXT`, compare with local QOH, optionally set matched local quantities |
 | `counts [--month YYYY-MM] [--apply]` | Re-compare imported counts with local catalog |
-| `import-daily-movement FILE... [--apply] [--spoilage-db PATH] [--date YYYY-MM-DD] [--db-scope DB]` | Parse + stage a CoPOS **Option 3.21 Daily Sales (Movement) By Item** report; without `--apply` only previews matched inventory + spoilage throw-away markers. With `--apply`, backs up then subtracts `Qty Sold` + `Qty Spoiled` from matched inventory rows and records Qty Spoiled as thrown-away markers in the local Spoilage Tracker (reconciling tracked lots). Re-import is delta-idempotent; `SPOILAGE_STORE` or sibling `../spoilage-tracker/spoilage.db` is the default spoilage DB |
+| `import-daily-movement FILE... [--apply] [--spoilage-db PATH] [--date YYYY-MM-DD] [--db-scope DB]` | Parse + stage a CoPOS **Option 3.21 Daily Sales (Movement) By Item** report; without `--apply` only previews matched inventory + spoilage throw-away markers and prints the top-10 products by Qty Sold. With `--apply`, backs up then subtracts `Qty Sold` + `Qty Spoiled` from matched inventory rows (negative quantity allowed so over-sold/bad movement is exposed), records Qty Spoiled as thrown-away markers in the local Spoilage Tracker (reconciling tracked lots). Re-import is delta-idempotent; `SPOILAGE_STORE` or sibling `../spoilage-tracker/spoilage.db` is the default spoilage DB |
 | `daily-movement [--date YYYY-MM-DD] [--upc CODE] [--json]` | Show staged daily movement report totals/metadata/rows (daily numbers for suite reporting) |
 | `import-file FILE... [--kind KIND]` | Import any non-item CoPOS file into staging |
 | `report` | Sales/returns/net/tax/gross-profit summary + top items from TLOG imports |
@@ -352,7 +361,7 @@ Run any subcommand with `--help` for details.
 | any `import-*` without `--apply` | staging store only (`copos-bridge.db`) |
 | `import-items --apply` / GUI Apply | matched local `databases/*.db` (fill-empty by default), new rows in `databases/<target>.db`, automatic backups, `links`/`audit_log` in staging store |
 | `counts --apply` | matched local rows' `quantity_on_hand` = counted value, automatic backups |
-| `import-daily-movement FILE --apply` | matched local rows −= `Qty Sold` + `Qty Spoiled` (shelf first, backstock preserved; shelf+back=total), tracked spoilage lots FIFO-reconciled, `entry_mode='spoilage'` throw-away markers for every report UPC with Qty Spoiled; automatic backups of touched aisle DBs + spoilage DB |
+| `import-daily-movement FILE --apply` | matched local rows −= `Qty Sold` + `Qty Spoiled` (shelf first, backstock preserved; shelf+back=total; negative stock is written rather than clamped so bad movement numbers are exposed), tracked spoilage lots FIFO-reconciled, `entry_mode='spoilage'` throw-away markers for every report UPC with Qty Spoiled; automatic backups of touched aisle DBs + spoilage DB |
 
 ## File layouts supported
 
@@ -525,7 +534,7 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_formats.py` | Tab-delimited codecs for all CoPOS layouts + TLOG field names/parser/writer + file-kind detection |
 | `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
 | `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, daily movement reports/rows/applied deltas, counts, sale sheet, links, audit |
-| `daily_movement.py` | Option 3.21 daily movement preview/apply: local inventory sales + spoilage deductions, FIFO lot reconciliation, `entry_mode='spoilage'` thrown-away markers, per-period delta idempotency, BackupLedger snapshot |
+| `daily_movement.py` | Option 3.21 daily movement preview/apply: top-10 product preview (Qty Sold ranking), local inventory sales + spoilage deductions with negative stock exposed (no clamp), FIFO lot reconciliation, `entry_mode='spoilage'` thrown-away markers, per-period delta idempotency, BackupLedger snapshot |
 | `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports, read-only per-UPC lookup (`lookup_copos_items`) |
 | `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
 | `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
@@ -536,14 +545,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 63 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, daily movement parse/preview/apply/idempotency/parity/CLI/GUI, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
+| `test_copos_bridge.py` | 65 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, daily movement parse/preview/top-10/negative-stock/apply/idempotency/parity/CLI/GUI, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 63 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 65 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

@@ -164,6 +164,7 @@
       <button id="chipNotFoundBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Show only products not found by lookup; unchecked hides them from the normal view">Not found (0)</button>
       <button id="chipMissingBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products missing lookup status, vendor, category, cost or SRP">Missing info</button>
       <button id="chipLowBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Low or out-of-stock quantities (≤2 units)">Low stock</button>
+      <button id="chipNegativeBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Show only products with negative quantity on hand (over-sold / bad movement)">Negative (0)</button>
       <button id="chipDiscontinuedBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products flagged discontinued">Discontinued</button>
       <button id="clearFiltersBtn" class="btn" type="button">Clear filters</button>
       <span id="matchCount" class="hint"></span>
@@ -232,13 +233,13 @@
             <input id="pfCost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
           </label>
           <label>Shelf stock
-            <input id="pfShelf" type="number" min="0" step="1" inputmode="numeric">
+            <input id="pfShelf" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric">
           </label>
-          <label>Back stock
-            <input id="pfBack" type="number" min="0" step="1" inputmode="numeric">
+          <label for="pfBack">Back stock
+            <input id="pfBack" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric">
           </label>
-          <label>Quantity on hand
-            <input id="pfQuantity" type="number" min="0" step="1" inputmode="numeric">
+          <label for="pfQuantity">Quantity on hand
+            <input id="pfQuantity" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric">
           </label>
           <label class="span-2 check-field">
             <input id="pfDiscontinued" type="checkbox">
@@ -414,7 +415,7 @@
       <h2 id="bulkQtyTitle">Edit quantity in bulk</h2>
       <p id="bulkQtyInfo" class="hint"></p>
       <label for="bulkQtyInput">Quantity on hand for selected products</label>
-      <input id="bulkQtyInput" type="number" min="0" max="100000000" step="1" value="0" inputmode="numeric">
+      <input id="bulkQtyInput" type="number" min="-100000000" max="100000000" step="1" value="0" inputmode="numeric">
       <p class="hint">This replaces quantity on hand for every selected product. Back stock is preserved up to the new quantity; any remaining units go to shelf stock so Shelf + Back = Qty.</p>
       <div id="bulkQtyError" class="error" role="alert"></div>
       <div class="modal-buttons">

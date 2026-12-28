@@ -63,6 +63,7 @@ STATUS_PILL_COLORS = {
     "ok": ("#166534", "#DCFCE7"),
     "low": ("#92400E", "#FEF3C7"),
     "out": ("#991B1B", "#FEE2E2"),
+    "negative": ("#7F1D1D", "#FECACA"),
     "new": ("#166534", "#DCFCE7"),
     "missing": ("#92400E", "#FEF3C7"),
     "not found": ("#92400E", "#FEF3C7"),
@@ -72,6 +73,7 @@ STATUS_PILL_COLORS_DARK = {
     "ok": ("#86EFAC", "#14532D"),
     "low": ("#FCD34D", "#4A3A12"),
     "out": ("#FCA5A5", "#5B1F1F"),
+    "negative": ("#FCA5A5", "#5B1F1F"),
     "new": ("#86EFAC", "#14532D"),
     "missing": ("#FCD34D", "#4A3A12"),
     "not found": ("#FCD34D", "#4A3A12"),
@@ -96,7 +98,9 @@ def status_display(row: dict) -> str:
         qty = int(row.get("quantity_on_hand") or 0)
     except (TypeError, ValueError):
         qty = 0
-    if qty <= 0:
+    if qty < 0:
+        return "NEGATIVE"
+    if qty == 0:
         return "OUT"
     if qty <= 2:
         return "LOW"

@@ -791,9 +791,9 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         dlg.set_field("quantity_on_hand", "5")
         self.assertEqual(dlg.stock_warning_text, "")
         self.assertTrue(dlg.stock_warning_label.isHidden())
-        # negative / non-numeric
+        # negative stock is allowed (exposed for bad movement); non-numeric still warns
         dlg.set_field("shelf_stock", "-1")
-        self.assertIn("cannot be negative", dlg.stock_warning_text)
+        self.assertIn("Stock needs to be rechecked", dlg.stock_warning_text)
         dlg.set_field("shelf_stock", "x")
         self.assertIn("whole numbers", dlg.stock_warning_text)
         dlg.set_field("shelf_stock", "3")
@@ -825,9 +825,12 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertEqual(err, "")
         for removed in ("allergens", "ingredients", "nutriments"):
             self.assertNotIn(removed, fields)
-        # quantity blank -> negative error
+        # quantity blank is rejected explicitly; negative stock is accepted
         dlg.set_field("quantity_on_hand", "")
-        self.assertIn("Quantity on hand cannot be negative", dlg._collect_fields()[1])
+        self.assertIn("Quantity on hand must be a whole number", dlg._collect_fields()[1])
+        dlg.set_field("quantity_on_hand", "-3")
+        self.assertEqual(dlg._collect_fields()[1], "")
+        self.assertEqual(dlg._collect_fields()[0]["quantity_on_hand"], -3)
         dlg.set_field("quantity_on_hand", "5")
         # flags + category + text fields
         dlg.discontinued_check.setChecked(True)
@@ -983,8 +986,10 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertIn("SRP must be a number", dlg._collect_fields()[1])
         dlg.line_edits["srp"].setText("2,50")
         dlg.line_edits["cost"].setText("1.10")
+        dlg.line_edits["shelf_stock"].setText("x")
+        self.assertIn("whole number", dlg._collect_fields()[1])
         dlg.line_edits["shelf_stock"].setText("-1")
-        self.assertIn("cannot be negative", dlg._collect_fields()[1])
+        self.assertEqual(dlg._collect_fields()[1], "")
         dlg.line_edits["shelf_stock"].setText("3")
         dlg.line_edits["back_stock"].setText("1")
         dlg.line_edits["quantity_on_hand"].setText("4")
@@ -3292,6 +3297,34 @@ class TestLiveMode(QtInventoryCase):
         dlg4.close()
         self.assertEqual(dlg4.choice, "keep")
         self.assertTrue(dlg4._closed)
+
+
+class TestNegativeStockFilter(QtInventoryCase):
+    def test_negative_stock_status_filter_and_scan_from_negative(self):
+        from inventory_qt.models import status_display
+        w = self.make_window()
+        self.seed_found(w, UPC_A, "Over-sold Snack", qty=2)
+        self.seed_found(w, UPC_B, "Normal Snack", qty=4)
+        w.db.set_quantity(UPC_A, -3)
+        w.refresh_list()
+        self.assertEqual(w.filter_chips["negative"].text(), "Negative (1)")
+        self.assertEqual(status_display(w.db.get(UPC_A)), "NEGATIVE")
+        w.filter_chips["negative"].setChecked(True)
+        self.assertEqual([r["upc"] for r in w.model.rows], [UPC_A])
+        self.assertEqual(w.model.rows[0]["quantity_on_hand"], -3)
+        w.filter_chips["negative"].setChecked(False)
+        w.refresh_list()
+        self.assertEqual(w.model.rowCount(), 2)
+        # +1 from -3 goes to -2 (no jump back to zero)
+        w._select_codes([UPC_A])
+        self.assertEqual(w._adjust_qty(1), -2)
+        self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], -2)
+        # bulk quantity dialog accepts negative values too
+        from dialogs import BulkQuantityDialog
+        dlg = BulkQuantityDialog(w, 1, initial=-3)
+        dlg.spin.setValue(-5)
+        self.assertEqual(dlg.quantity(), -5)
+        dlg.close()
 
 
 if __name__ == "__main__":

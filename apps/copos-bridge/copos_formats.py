@@ -608,6 +608,38 @@ def parse_movement_text(text: str) -> list[dict]:
     return out
 
 
+def top_movement_products(rows: list[dict], limit: int = 10) -> list[dict]:
+    """Top N products by 6-month units sold for the legacy movement preview."""
+    ranked = sorted(
+        rows or [],
+        key=lambda r: (
+            -float(r.get("sold_6mo") or 0),
+            -float(r.get("sold_3mo") or 0),
+            -float(r.get("sold_30d") or 0),
+            str(r.get("code") or ""),
+        ),
+    )
+    out = []
+    for index, row in enumerate(ranked[:max(0, int(limit))], 1):
+        out.append({
+            "rank": index,
+            "code": row.get("code") or "",
+            "description": row.get("description") or "",
+            "brand": row.get("brand") or "",
+            "units": float(row.get("sold_6mo") or 0),
+            "sold_6mo": float(row.get("sold_6mo") or 0),
+            "secondary": float(row.get("sold_3mo") or 0),
+            "sold_3mo": float(row.get("sold_3mo") or 0),
+            "tertiary": float(row.get("sold_30d") or 0),
+            "sold_30d": float(row.get("sold_30d") or 0),
+            "srp": row.get("srp"),
+            "amount": row.get("srp"),
+            "status": row.get("inactive") or "reference",
+            "inactive": row.get("inactive") or "",
+        })
+    return out
+
+
 def _parse_report_date(raw: str) -> str:
     """Parse CoPOS report dates like 'Dec 26, 2026' or '12/26/2026' to ISO."""
     s = re.sub(r"\s+", " ", str(raw or "").strip())
