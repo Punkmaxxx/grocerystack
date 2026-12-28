@@ -1290,7 +1290,7 @@ class SpoilageMainWindow(QMainWindow):
             "note": "",
         }
         try:
-            task = ss.create_short_date_task_cloud(info, config=ss.load_sync_config())
+            task = ss.create_short_date_task_cloud(info, config=self._load_sync_config())
             if task:
                 self._log(f"Urgent short-dated task created: {task.get('title', sd.SHORT_DATE_TASK_TITLE)}"
                           + (f" [aisle {task.get('db_slug')}]" if task.get("db_slug") else ""))
