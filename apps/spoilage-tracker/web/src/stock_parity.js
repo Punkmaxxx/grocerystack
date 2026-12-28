@@ -292,7 +292,7 @@ export async function reconcileSpoilageStockFromInventory(env, {
       }
       return env.DB.prepare(
         `UPDATE expirations
-            SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+            SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
           WHERE id = ? AND deleted = 0 AND rev = ?`
       ).bind(rev, now, who, Number(row.id), Number(row.rev || 0));
     });

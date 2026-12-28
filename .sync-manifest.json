@@ -261,6 +261,7 @@
     "web/migrations/0020_report_schedule.sql",
     "web/migrations/0021_copos_daily_movement.sql",
     "web/migrations/0022_short_date_flags.sql",
+    "web/migrations/0023_trash_retention.sql",
     "web/package-lock.json",
     "web/package.json",
     "web/public/_headers",

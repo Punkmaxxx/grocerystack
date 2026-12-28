@@ -43,6 +43,7 @@ SOON_DAYS = 2        # entries this close (inclusive of today) are color-coded
 RED_FLAG_DAYS = (3, 4)  # days ahead that trigger a sale-planning red flag
 RED_FLAG_UNITS = 12     # minimum units expiring in RED_FLAG_DAYS to flag
 SHORT_DATE_DAYS = 8     # deliveries expiring this many days (or fewer) are short-dated
+TRASH_RETENTION_DAYS = 14  # deleted entries stay restorable in Trash for 14 days
 SHORT_DATE_WARNING = (
     "YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. PLEASE CONTACT YOUR MANAGER "
     "AND APPROPRIATE VENDOR, TO REPORT THIS INCIDENT AND RECIEVE CREDIT."
@@ -460,6 +461,15 @@ CREATE TABLE IF NOT EXISTS expirations (
 );
 CREATE INDEX IF NOT EXISTS idx_expirations_date ON expirations(expiration_date);
 CREATE INDEX IF NOT EXISTS idx_expirations_upc  ON expirations(upc);
+CREATE TABLE IF NOT EXISTS trash (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id      INTEGER,
+    client_key    TEXT NOT NULL DEFAULT '',
+    cloud_id      INTEGER,
+    deleted_at    TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trash_deleted_at ON trash(deleted_at);
 CREATE TABLE IF NOT EXISTS sync_deleted (
     client_key  TEXT PRIMARY KEY,
     cloud_id    INTEGER,
@@ -541,6 +551,7 @@ class SpoilageStore:
             self._migrate_columns_locked()
             self._ensure_client_keys_locked()
             self.conn.commit()
+            self.purge_expired_trash()
 
     def _migrate_columns_locked(self) -> None:
         """Add later columns to an existing local database in place."""
@@ -572,6 +583,16 @@ class SpoilageStore:
                    client_key TEXT PRIMARY KEY,
                    cloud_id INTEGER,
                    deleted_at TEXT NOT NULL)""")
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS trash (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   entry_id INTEGER,
+                   client_key TEXT NOT NULL DEFAULT '',
+                   cloud_id INTEGER,
+                   deleted_at TEXT NOT NULL,
+                   snapshot_json TEXT NOT NULL)""")
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trash_deleted_at ON trash(deleted_at)")
 
     def _ensure_client_keys_locked(self) -> int:
         """Give every local entry a stable client_key for cloud sync."""
@@ -788,6 +809,7 @@ class SpoilageStore:
         if cloud_id:
             self.conn.execute(
                 "DELETE FROM sync_deleted WHERE cloud_id = ?", (int(cloud_id),))
+        self._drop_trash_for_snapshot_locked(snap)
         self._mark_dirty_locked()
         self.conn.commit()
         return self.get_entry(snap.get("id")) or {}
@@ -1110,6 +1132,8 @@ class SpoilageStore:
                      new_key, cloud_id if cloud_id > 0 else row["cloud_id"],
                      cloud_rev, fields["updated_at"] or now_local, now_local,
                      base_json, local_id))
+                self._drop_trash_for_keys_locked(
+                    str(new_key or ""), cloud_id if cloud_id > 0 else None, local_id)
                 self.conn.commit()
                 return {"id": local_id, "status": "updated" if changed else "synced"}
             new_key = client_key or f"cloud:{cloud_id}"
@@ -1127,29 +1151,38 @@ class SpoilageStore:
                  fields["updated_at"] or now_local, new_key,
                  cloud_id if cloud_id > 0 else None, cloud_rev,
                  fields["updated_at"] or now_local, now_local, base_json))
+            local_id = int(cur.lastrowid)
+            self._drop_trash_for_keys_locked(
+                str(new_key or ""), cloud_id if cloud_id > 0 else None, local_id)
             self.conn.commit()
-            return {"id": int(cur.lastrowid), "status": "inserted"}
+            return {"id": local_id, "status": "inserted"}
 
-    def remove_cloud_deleted(self, cloud_id=None, client_key=None) -> bool:
-        """Delete a local row that was tombstoned on the cloud side.
+    def remove_cloud_deleted(self, cloud_id=None, client_key=None,
+                             deleted_at=None) -> bool:
+        """Apply a cloud-side tombstone to the local row.
 
-        Rows awaiting an explicit undo-restore are left in place so the next
-        sync can send `restore: true` instead of losing the undone entry.
+        A tombstone carrying ``deleted_at`` (an explicit web delete) moves the
+        local row's snapshot into Trash for 14-day restore instead of dropping
+        it immediately.  Rows awaiting an explicit undo-restore are left in
+        place so the next sync can send `restore: true`.
         """
         with self._lock:
             row = None
             if cloud_id:
                 row = self.conn.execute(
-                    "SELECT id, cloud_restore_pending FROM expirations WHERE cloud_id = ?",
+                    "SELECT * FROM expirations WHERE cloud_id = ?",
                     (int(cloud_id),)).fetchone()
             if row is None and client_key:
                 row = self.conn.execute(
-                    "SELECT id, cloud_restore_pending FROM expirations WHERE client_key = ?",
+                    "SELECT * FROM expirations WHERE client_key = ?",
                     (str(client_key),)).fetchone()
             if row is None:
                 return False
             if int(row["cloud_restore_pending"] or 0):
                 return False
+            stamp = str(deleted_at or "").strip()
+            if stamp:
+                self._add_trash_locked(row, deleted_at=stamp)
             self.conn.execute(
                 "DELETE FROM expirations WHERE id = ?", (int(row["id"]),))
             self.conn.commit()
@@ -1715,6 +1748,7 @@ class SpoilageStore:
             if row is None:
                 return False
             before = self._entry_snapshot(row)
+            self._add_trash_locked(row)
             self._add_tombstone_locked(row)
             cur = self.conn.execute(
                 "DELETE FROM expirations WHERE id = ?", (int(entry_id),))
@@ -1728,6 +1762,191 @@ class SpoilageStore:
                     before, None, {},
                 )
             return cur.rowcount > 0
+
+    # -- Trash (deleted entries kept 14 days, restorable) ----------------
+    @staticmethod
+    def _trash_time(value) -> datetime | None:
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(timezone.utc)
+
+    @classmethod
+    def _trash_days_left(cls, deleted_at, now: datetime | None = None) -> int:
+        stamp = cls._trash_time(deleted_at)
+        if stamp is None:
+            return 0
+        base = now or datetime.now(timezone.utc)
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        remaining = TRASH_RETENTION_DAYS * 86400 - (base - stamp).total_seconds()
+        if remaining <= 0:
+            return 0
+        return max(1, int((remaining + 86399) // 86400))
+
+    @classmethod
+    def _trash_cutoff(cls, now: datetime | None = None,
+                      days: int | None = None) -> str:
+        base = now or datetime.now(timezone.utc)
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        keep = TRASH_RETENTION_DAYS if days is None else max(0, int(days))
+        return (base.astimezone(timezone.utc) - timedelta(days=keep)).isoformat(
+            timespec="seconds")
+
+    def _drop_trash_for_keys_locked(self, client_key: str = "",
+                                    cloud_id=None, entry_id=None) -> int:
+        """Remove matching Trash snapshots (entry active again or replaced)."""
+        key = str(client_key or "").strip()
+        cid = int(cloud_id) if cloud_id not in (None, "") else 0
+        eid = int(entry_id) if entry_id not in (None, "") else 0
+        clauses, params = [], []
+        if eid > 0:
+            clauses.append("entry_id = ?")
+            params.append(eid)
+        if key:
+            clauses.append("client_key = ?")
+            params.append(key)
+        if cid > 0:
+            clauses.append("cloud_id = ?")
+            params.append(cid)
+        if not clauses:
+            return 0
+        cur = self.conn.execute(
+            "DELETE FROM trash WHERE " + " OR ".join(clauses), params)
+        return int(cur.rowcount or 0)
+
+    def _drop_trash_for_snapshot_locked(self, snapshot: dict) -> int:
+        if not isinstance(snapshot, dict):
+            return 0
+        return self._drop_trash_for_keys_locked(
+            client_key=str(snapshot.get("client_key") or ""),
+            cloud_id=snapshot.get("cloud_id"),
+            entry_id=snapshot.get("id"),
+        )
+
+    def _add_trash_locked(self, row, deleted_at=None):
+        """Store a deleted entry snapshot in Trash (14-day retention)."""
+        snap = self._entry_snapshot(row)
+        if snap is None:
+            return None
+        snap = dict(snap)
+        snap.pop("deleted_at", None)
+        entry_id = int(snap.get("id") or 0)
+        key = str(snap.get("client_key") or "").strip()
+        cloud_id = snap.get("cloud_id")
+        self._drop_trash_for_keys_locked(key, cloud_id, entry_id)
+        cur = self.conn.execute(
+            "INSERT INTO trash (entry_id, client_key, cloud_id, deleted_at, snapshot_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (entry_id or None, key, int(cloud_id) if cloud_id else None,
+             deleted_at or now_iso(),
+             json.dumps(snap, ensure_ascii=False, sort_keys=True)))
+        return int(cur.lastrowid)
+
+    def purge_expired_trash(self, now: datetime | None = None,
+                            days: int | None = None) -> int:
+        """Permanently delete Trash snapshots older than 14 days."""
+        cutoff = self._trash_cutoff(now=now, days=days)
+        with self._lock:
+            cur = self.conn.execute(
+                "DELETE FROM trash WHERE deleted_at <= ?", (cutoff,))
+            self.conn.commit()
+        return int(cur.rowcount or 0)
+
+    def trash_count(self) -> int:
+        self.purge_expired_trash()
+        with self._lock:
+            row = self.conn.execute("SELECT COUNT(*) AS n FROM trash").fetchone()
+        return int(row["n"] if row is not None else 0)
+
+    def trash_deleted_at(self, client_key=None, cloud_id=None) -> str:
+        """Deletion timestamp for a matching explicit-delete Trash snapshot."""
+        key = str(client_key or "").strip()
+        cid = int(cloud_id) if cloud_id not in (None, "") else 0
+        clauses, params = [], []
+        if key:
+            clauses.append("client_key = ?")
+            params.append(key)
+        if cid > 0:
+            clauses.append("cloud_id = ?")
+            params.append(cid)
+        if not clauses:
+            return ""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT deleted_at FROM trash WHERE " + " OR ".join(clauses) +
+                " ORDER BY deleted_at DESC LIMIT 1", params).fetchone()
+        return str(row["deleted_at"] or "") if row is not None else ""
+
+    def list_trash(self) -> list[dict]:
+        """Trash snapshots newest-deleted first, with retention countdowns."""
+        self.purge_expired_trash()
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM trash ORDER BY deleted_at DESC, id DESC").fetchall()
+        out: list[dict] = []
+        for row in rows:
+            try:
+                snap = json.loads(row["snapshot_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(snap, dict):
+                continue
+            item = dict(snap)
+            item["trash_id"] = int(row["id"])
+            item["deleted_at"] = str(row["deleted_at"] or "")
+            item["days_left"] = self._trash_days_left(item["deleted_at"], now=now)
+            out.append(item)
+        return out
+
+    def restore_trash(self, trash_id):
+        """Restore one Trash snapshot if it is still within 14 days."""
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM trash WHERE id = ?", (int(trash_id),)).fetchone()
+            if row is None:
+                return None, "That deleted entry is no longer in Trash."
+            stamp = self._trash_time(row["deleted_at"])
+            now = datetime.now(timezone.utc)
+            if stamp is not None and (now - stamp).total_seconds() >= TRASH_RETENTION_DAYS * 86400:
+                self.conn.execute("DELETE FROM trash WHERE id = ?", (int(trash_id),))
+                self.conn.commit()
+                return None, ("Trash keeps deleted entries for 14 days — "
+                              "this one has been permanently removed.")
+            try:
+                snap = json.loads(row["snapshot_json"] or "{}")
+            except (TypeError, ValueError):
+                snap = None
+            if not isinstance(snap, dict):
+                self.conn.execute("DELETE FROM trash WHERE id = ?", (int(trash_id),))
+                self.conn.commit()
+                return None, "That Trash snapshot is unreadable and was removed."
+            entry_id = int(snap.get("id") or 0)
+            key = str(snap.get("client_key") or "").strip()
+            if entry_id and self.get_entry(entry_id) is not None:
+                return None, f"Entry #{entry_id} is already active."
+            if key:
+                clash = self.conn.execute(
+                    "SELECT id FROM expirations WHERE client_key = ? "
+                    "AND (? <= 0 OR id != ?)", (key, entry_id, entry_id)).fetchone()
+                if clash is not None:
+                    return None, "Another active entry already uses this Trash entry's sync key."
+            try:
+                restored = self._restore_entry_snapshot_locked(
+                    snap, mark_restore=bool(snap.get("cloud_id") or key))
+            except ValueError as exc:
+                return None, f"Could not restore from Trash: {exc}"
+            self.conn.execute("DELETE FROM trash WHERE id = ?", (int(trash_id),))
+            self.conn.commit()
+            return restored, ""
 
     # -- reads ------------------------------------------------------------
     def get_entry(self, entry_id) -> dict | None:
@@ -1885,6 +2104,42 @@ def enrich_entry(row: dict, catalog: ReferenceCatalog | None,
         "recorded_at": row.get("recorded_at") or "",
         "updated_at": row.get("updated_at") or "",
     }
+
+
+def is_thrown_away_group(group: dict) -> bool:
+    """True when a grouped entry has no remaining stock (fully thrown away).
+
+    Fully thrown-away lots (including daily movement ``entry_mode='spoilage'``
+    markers) are hidden from the normal table and isolated by the Thrown away
+    quick filter, mirroring the Not found hidden/view state in Barcode Inventory.
+    Partially thrown-away lots with stock left stay visible.
+    """
+    remaining = int((group or {}).get("remaining_quantity") or 0)
+    if remaining > 0:
+        return False
+    if int((group or {}).get("thrown_away") or 0) > 0:
+        return True
+    for lot in (group or {}).get("lots") or []:
+        if normalize_entry_mode((lot or {}).get("entry_mode")) == "spoilage":
+            return True
+    return False
+
+
+def trash_entries(store: SpoilageStore, catalog: ReferenceCatalog | None,
+                  today: date | None = None) -> list[dict]:
+    """Enrich Trash snapshots for the desktop Trash dialogs."""
+    today = today or date.today()
+    out: list[dict] = []
+    for item in store.list_trash():
+        snap = {k: v for k, v in item.items()
+                if k not in ("trash_id", "deleted_at", "days_left")}
+        enriched = enrich_entry(snap, catalog, today)
+        enriched["trash_id"] = int(item.get("trash_id") or 0)
+        enriched["entry_id"] = int(snap.get("id") or 0)
+        enriched["deleted_at"] = str(item.get("deleted_at") or "")
+        enriched["days_left"] = int(item.get("days_left") or 0)
+        out.append(enriched)
+    return out
 
 
 def group_entries(rows: list[dict]) -> list[dict]:

@@ -190,6 +190,15 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/expirations" && method === "GET") {
     return spoilage.handleListEntries(env, url);
   }
+  if (path === "/api/expirations/trash" && method === "GET") {
+    return spoilage.handleListTrash(env);
+  }
+  if (path === "/api/expirations/trash/restore" && method === "POST") {
+    if (!auth.permissions.canDeleteSpoilage) {
+      return forbid("Admin permission is required to restore a deleted entry.");
+    }
+    return spoilage.handleRestoreTrash(request, env, auth);
+  }
   if (path === "/api/expirations" && method === "POST") {
     if (!auth.permissions.canWriteSpoilage) return forbid();
     return spoilage.handleCreateEntry(request, env, auth);

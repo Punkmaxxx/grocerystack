@@ -10,6 +10,7 @@ import { handleUpdateProduct } from "../src/inventory_products.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
   handleSyncSpoilage, handleSetEntryNote, handleAuditStock, handleReport,
+  handleDeleteEntry, handleListTrash, handleRestoreTrash,
 } from "../src/spoilage.js";
 import { todayInTZ, addDaysIso } from "../src/util.js";
 
@@ -38,6 +39,7 @@ function makeD1() {
       client_key TEXT UNIQUE,
       rev INTEGER NOT NULL DEFAULT 1,
       deleted INTEGER NOT NULL DEFAULT 0,
+      deleted_at TEXT NOT NULL DEFAULT '',
       created_by TEXT NOT NULL DEFAULT '',
       updated_by TEXT NOT NULL DEFAULT '',
       location TEXT NOT NULL DEFAULT 'backstock',
@@ -810,4 +812,107 @@ test("spoilage cloud sync with skip_inventory_mirror updates lots without overwr
   ).all();
   assert.equal(lots.length, 1);
   assert.equal(lots[0].quantity, 7);
+});
+
+test("spoilage Trash can keeps deletes for 14 days, restores, and purges older entries", async () => {
+  const { env, db } = makeD1();
+  db.prepare(
+    `INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                              location, entry_mode, thrown_away, note, deleted, deleted_at, rev, client_key)
+     VALUES ('036000291452', '2027-02-01', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+             'shelf', 'delivery', 0, '', 0, '', 1, 'trash-web-1')`
+  ).run();
+  const id = Number(db.prepare("SELECT id FROM expirations WHERE client_key='trash-web-1'").get().id);
+
+  const del = await handleDeleteEntry(post({ op_id: "trash-del-1" }), env, id, ADMIN);
+  assert.equal(del.status, 200);
+  let row = db.prepare("SELECT deleted, deleted_at FROM expirations WHERE id = ?").get(id);
+  assert.equal(Number(row.deleted), 1);
+  assert.ok(row.deleted_at);
+
+  let res = await handleListTrash(env);
+  let data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.retention_days, 14);
+  assert.equal(data.entries.length, 1);
+  assert.equal(data.entries[0].id, id);
+  assert.equal(data.entries[0].upc, "036000291452");
+  assert.equal(data.entries[0].quantity, 4);
+  assert.ok(data.entries[0].deleted_at);
+  assert.ok(data.entries[0].days_left >= 13);
+
+  const staff = { ...ADMIN, permissions: { ...ADMIN.permissions, canDeleteSpoilage: false } };
+  const denied = await handleRestoreTrash(post({ id, op_id: "trash-restore-denied" }), env, staff);
+  assert.equal(denied.status, 403);
+
+  const restore = await handleRestoreTrash(post({ id, op_id: "trash-restore-1" }), env, ADMIN);
+  assert.equal(restore.status, 200);
+  const restored = await restore.json();
+  assert.equal(restored.ok, true);
+  assert.equal(restored.entry.id, id);
+  assert.equal(restored.entry.upc, "036000291452");
+  row = db.prepare("SELECT deleted, deleted_at FROM expirations WHERE id = ?").get(id);
+  assert.equal(Number(row.deleted), 0);
+  assert.equal(row.deleted_at, "");
+  data = await (await handleListTrash(env)).json();
+  assert.equal(data.entries.length, 0);
+
+  // Delete again and age the Trash snapshot past 14 days -> auto purged.
+  await handleDeleteEntry(post({ op_id: "trash-del-2" }), env, id, ADMIN);
+  const old = new Date(Date.now() - 15 * 86400000).toISOString();
+  db.prepare("UPDATE expirations SET deleted_at = ? WHERE id = ?").run(old, id);
+  data = await (await handleListTrash(env)).json();
+  assert.equal(data.purged, 1);
+  assert.equal(data.entries.length, 0);
+  assert.equal(db.prepare("SELECT id FROM expirations WHERE id = ?").get(id), undefined);
+  const gone = await handleRestoreTrash(post({ id, op_id: "trash-restore-old" }), env, ADMIN);
+  assert.equal(gone.status, 404);
+});
+
+test("spoilage cloud sync carries deleted_at for Trash and excludes non-trash tombstones", async () => {
+  const { env, db } = makeD1();
+  db.prepare(
+    `INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                              location, entry_mode, thrown_away, note, deleted, deleted_at, rev, client_key)
+     VALUES ('036000291452', '2027-02-02', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+             'shelf', 'delivery', 0, '', 0, '', 1, 'sync-trash-1')`
+  ).run();
+  const stamp = "2026-12-20T12:00:00Z";
+  const res = await handleSyncSpoilage(post({
+    skip_inventory_mirror: true,
+    entries: [],
+    deleted: [{ cloud_id: 0, client_key: "sync-trash-1", deleted_at: stamp }],
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.applied.deleted, 1);
+  const row = db.prepare("SELECT deleted, deleted_at FROM expirations WHERE client_key = 'sync-trash-1'").get();
+  assert.equal(Number(row.deleted), 1);
+  assert.equal(row.deleted_at, stamp);
+  const list = await (await handleListTrash(env)).json();
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].deleted_at, stamp);
+  assert.equal(list.entries[0].client_key, "sync-trash-1");
+  assert.ok(list.entries[0].days_left >= 1);
+
+  // A tombstone without deleted_at (audit/lot replacement) is not Trash.
+  db.prepare(
+    `INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                              location, entry_mode, thrown_away, note, deleted, deleted_at, rev, client_key)
+     VALUES ('012000161155', '2027-02-03', 2, 'Chips', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+             'shelf', 'delivery', 0, '', 0, '', 1, 'sync-nontrash-1')`
+  ).run();
+  const res2 = await handleSyncSpoilage(post({
+    skip_inventory_mirror: true,
+    entries: [],
+    deleted: [{ cloud_id: 0, client_key: "sync-nontrash-1", deleted_at: "" }],
+  }), env, ADMIN);
+  assert.equal(res2.status, 200);
+  const row2 = db.prepare("SELECT deleted, deleted_at FROM expirations WHERE client_key = 'sync-nontrash-1'").get();
+  assert.equal(Number(row2.deleted), 1);
+  assert.equal(row2.deleted_at, "");
+  const list2 = await (await handleListTrash(env)).json();
+  assert.equal(list2.entries.length, 1);
+  assert.equal(list2.entries[0].client_key, "sync-trash-1");
 });

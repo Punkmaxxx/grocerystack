@@ -554,6 +554,8 @@ def cloud_sync_now(config: SyncConfig | None = None,
         deleted = [{
             "client_key": str(d.get("client_key") or ""),
             "cloud_id": int(d.get("cloud_id") or 0),
+            "deleted_at": store_obj.trash_deleted_at(
+                client_key=d.get("client_key"), cloud_id=d.get("cloud_id")),
         } for d in store_obj.list_sync_deleted()]
         payload = {"entries": entries, "deleted": deleted, "device": device}
         if isinstance(extra_payload, dict) and extra_payload:
@@ -601,7 +603,8 @@ def cloud_sync_now(config: SyncConfig | None = None,
             except Exception:
                 removed_upc = ""
             if store_obj.remove_cloud_deleted(
-                    cloud_id=tomb.get("id"), client_key=tomb.get("client_key")):
+                    cloud_id=tomb.get("id"), client_key=tomb.get("client_key"),
+                    deleted_at=tomb.get("deleted_at")):
                 removed_local += 1
                 _note_upc(removed_upc)
 

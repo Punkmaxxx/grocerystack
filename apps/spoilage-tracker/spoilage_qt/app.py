@@ -66,6 +66,7 @@ from dialogs import (
     StockAuditDialog,
     TextReportDialog,
     ThrowawayDialog,
+    TrashDialog,
     UndoHistoryDialog,
 )
 from dashboard import SpoilageDashboard, build_dashboard_data
@@ -217,6 +218,7 @@ class SpoilageMainWindow(QMainWindow):
                 chip.blockSignals(True)
                 chip.setChecked(True)
                 chip.blockSignals(False)
+        self._sync_thrown_controls()
         saved_sort = self._window_state.value("sort_col")
         if saved_sort and str(saved_sort) in COL_INDEX:
             self._sort_col = str(saved_sort)
@@ -338,7 +340,7 @@ class SpoilageMainWindow(QMainWindow):
         b1.addWidget(self.source_combo)
 
         self.entries_btn, entries_menu = menu_button(
-            "Entries ▾", tooltip="Entry actions: details, edit, throw away, delete, audit, undo")
+            "Entries ▾", tooltip="Entry actions: details, edit, throw away, delete, trash, audit, undo")
         self.details_btn = add_menu_action(entries_menu, "Details…",
                                            self._show_details_selected)
         self.edit_btn = add_menu_action(entries_menu, "Edit entry…", self._edit_selected)
@@ -346,6 +348,13 @@ class SpoilageMainWindow(QMainWindow):
                                         self._throw_away_selected)
         self.delete_btn = add_menu_action(entries_menu, "Delete",
                                          self._delete_selected)
+        self.trash_btn = add_menu_action(
+            entries_menu, "Trash can…", self._show_trash_dialog,
+            tooltip="Deleted entries stay restorable for 14 days, then are deleted permanently")
+        self.show_thrown_action = add_menu_action(
+            entries_menu, "Show thrown away (0)", self._toggle_show_thrown,
+            checkable=True,
+            tooltip="Off by default — fully thrown-away entries are hidden; turn on to show only those entries")
         entries_menu.addSeparator()
         self.audit_btn = add_menu_action(entries_menu, "Audit stock…",
                                         self._audit_stock_selected)
@@ -455,6 +464,8 @@ class SpoilageMainWindow(QMainWindow):
             ("expired", "Expired", "Already expired lots only"),
             ("backstock", "Backstock only", "Rows with remaining backstock and no shelf stock"),
             ("shelf", "Shelf only", "Rows with remaining shelf stock and no backstock"),
+            ("thrown", "Thrown away (0)",
+             "Disabled by default — full thrown-away entries are hidden; turn on to show only those entries"),
         ):
             chip = QPushButton(title)
             chip.setObjectName("filterChip")
@@ -578,6 +589,7 @@ class SpoilageMainWindow(QMainWindow):
         for attr, key in (("scan_edit", "canWriteSpoilage"), ("enter_btn", "canWriteSpoilage"),
                           ("edit_btn", "canWriteSpoilage"), ("throw_btn", "canWriteSpoilage"),
                           ("undo_btn", "canWriteSpoilage"), ("delete_btn", "canDeleteSpoilage"),
+                          ("trash_btn", "canDeleteSpoilage"),
                           ("email_btn", "canSendReportEmail"),
                           ("recipients_btn", "canManageRecipients"),
                           ("sync_btn", "canSyncWrite"), ("audit_btn", "canAuditStock")):
@@ -681,10 +693,40 @@ class SpoilageMainWindow(QMainWindow):
         return {key for key, chip in getattr(self, "filter_chips", {}).items()
                 if chip.isChecked()}
 
+    def _set_thrown_count(self, count: int) -> None:
+        label = f"Thrown away ({max(0, int(count))})"
+        chip = getattr(self, "filter_chips", {}).get("thrown")
+        if chip is not None and chip.text() != label:
+            chip.setText(label)
+        action = getattr(self, "show_thrown_action", None)
+        if action is not None:
+            action.setText(f"Show thrown away ({max(0, int(count))})")
+
+    def _sync_thrown_controls(self) -> None:
+        chip = getattr(self, "filter_chips", {}).get("thrown")
+        action = getattr(self, "show_thrown_action", None)
+        if chip is None or action is None:
+            return
+        if action.isChecked() != chip.isChecked():
+            action.blockSignals(True)
+            action.setChecked(chip.isChecked())
+            action.blockSignals(False)
+
+    def _toggle_show_thrown(self) -> None:
+        chip = getattr(self, "filter_chips", {}).get("thrown")
+        action = getattr(self, "show_thrown_action", None)
+        if chip is None or action is None:
+            return
+        chip.blockSignals(True)
+        chip.setChecked(action.isChecked())
+        chip.blockSignals(False)
+        self._on_quick_filter_toggled()
+
     def _on_quick_filter_toggled(self) -> None:
         if getattr(self, "_window_state", None) is not None:
             self._window_state.set_value(
                 "quick_filters", ",".join(sorted(self._active_quick_filters())))
+        self._sync_thrown_controls()
         self.refresh_list()
 
     def _clear_quick_filters(self) -> None:
@@ -692,6 +734,7 @@ class SpoilageMainWindow(QMainWindow):
             chip.blockSignals(True)
             chip.setChecked(False)
             chip.blockSignals(False)
+        self._sync_thrown_controls()
         if getattr(self, "_window_state", None) is not None:
             self._window_state.set_value("quick_filters", "")
         self._dashboard_day_filter = None
@@ -854,7 +897,12 @@ class SpoilageMainWindow(QMainWindow):
         query = self.search_edit.text() if hasattr(self, "search_edit") else ""
         rows = sd.filter_entries(rows, query)
         rows = sd.group_entries(rows)
+        self._set_thrown_count(sum(1 for r in rows if sd.is_thrown_away_group(r)))
         active = self._active_quick_filters()
+        if "thrown" in active:
+            rows = [r for r in rows if sd.is_thrown_away_group(r)]
+        else:
+            rows = [r for r in rows if not sd.is_thrown_away_group(r)]
         if active:
             if "expiring" in active:
                 rows = [r for r in rows
@@ -962,6 +1010,7 @@ class SpoilageMainWindow(QMainWindow):
             return None
 
     def refresh_list(self, prefer_id=None, prefer_key=None) -> None:
+        self._update_trash_button()
         keep_key = prefer_key
         if keep_key is None and prefer_id is None and self.current_group is not None:
             keep_key = self.current_group.get("key")
@@ -1811,6 +1860,58 @@ class SpoilageMainWindow(QMainWindow):
         else:
             self._log("Inventory check cancelled — nothing changed.")
         self.scan_edit.setFocus()
+
+    # ── Trash can (deleted entries kept 14 days) ─────────────────────
+    def _update_trash_button(self) -> None:
+        btn = getattr(self, "trash_btn", None)
+        if btn is None:
+            return
+        try:
+            count = int(self.store.trash_count())
+        except Exception:
+            count = 0
+        label = "Trash can…" if count <= 0 else f"Trash can ({count})…"
+        if btn.text() != label:
+            btn.setText(label)
+
+    def _show_trash_dialog(self) -> None:
+        if not self._workflow_perm("canDeleteSpoilage", True):
+            self._log("Workflow: admin or manager permission is required to open the Trash can.")
+            return
+        self.modal_open = True
+        restored_any = False
+        try:
+            dlg = TrashDialog(
+                self, self.store, self.catalog,
+                on_restored=self._after_trash_restored,
+                can_restore=self._workflow_perm("canDeleteSpoilage", True))
+            dlg.exec()
+            if dlg.last_message:
+                self._log(dlg.last_message)
+                restored_any = dlg.last_message.startswith("Restored ")
+        finally:
+            self.modal_open = False
+            self._buf, self._times = [], []
+        self._update_trash_button()
+        self.refresh_list()
+        if restored_any:
+            self._maybe_sync_auto()
+        self.scan_edit.setFocus()
+
+    def _after_trash_restored(self, entries: list[dict]) -> None:
+        upcs: set[str] = set()
+        for entry in entries or []:
+            upc = str(entry.get("upc") or "")
+            if upc:
+                upcs.add(upc)
+            product = self.catalog.lookup(upc) or {}
+            title = product.get("title") or entry.get("title") or upc or "(unknown product)"
+            self._log(
+                f"Restored from Trash: {title} · UPC {upc} · expires {entry.get('expiration_date')} · "
+                f"stock {entry.get('quantity')} unit(s)")
+        if upcs:
+            self._sync_changed_inventory_stocks(sorted(upcs), log=False)
+        self.refresh_list()
 
     # ── undo history ─────────────────────────────────────────────────
     def _show_undo_history(self) -> None:

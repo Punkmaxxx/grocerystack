@@ -46,10 +46,12 @@ import tkinter as tk
 import tkinter.font as tkfont
 
 from spoilage_db import (APP_NAME, EXPORT_FIELDS, NOTE_MAX_LEN, REPORT_DAYS,
+                         TRASH_RETENTION_DAYS,
                          ReferenceCatalog, SpoilageStore, build_entries,
                          combine_notes, csv_safe, daily_report_text,
                          expiring_entries, export_rows,
                          filter_entries, group_entries, is_valid_gtin,
+                         is_thrown_away_group, trash_entries,
                          normalize_code, normalize_location, normalize_note,
                          parse_date_input, parse_quantity, parse_split_quantity,
                          red_flag_items, short_date_items, is_short_dated,
@@ -1479,6 +1481,164 @@ class ReportDialog(tk.Toplevel):
             pass
 
 
+class TrashDialog(tk.Toplevel):
+    """Trash can listing deleted entries kept for 14 days, with restore."""
+
+    def __init__(self, parent, store, catalog=None, on_restored=None,
+                 can_restore=True):
+        super().__init__(parent)
+        self.store = store
+        self.catalog = catalog
+        self.on_restored = on_restored
+        self.can_restore = bool(can_restore)
+        self.last_message = ""
+        self._by_iid: dict[str, int] = {}
+        self.title("Trash can")
+        self.configure(bg=MAC["bg"])
+        self.transient(parent)
+        self.geometry("940x400")
+        self.minsize(700, 320)
+
+        fam = font_family("font")
+        wrap = tk.Frame(self, bg=MAC["bg"])
+        wrap.pack(fill="both", expand=True, padx=18, pady=16)
+        tk.Label(wrap, text="Trash can", font=(fam, 17, "bold"),
+                 fg=MAC["text"], bg=MAC["bg"]).pack(anchor="w")
+        tk.Label(
+            wrap,
+            text="Deleted entries stay in Trash for 14 days, then are deleted "
+                 "permanently. Select one or more deleted entries "
+                 "(Ctrl/Shift-click) to restore them to the inventory.",
+            font=(fam, 11), fg=MAC["secondary"], bg=MAC["bg"],
+            justify="left", wraplength=860,
+        ).pack(anchor="w", pady=(3, 10))
+
+        table = tk.Frame(wrap, bg=MAC["bg"])
+        table.pack(fill="both", expand=True)
+        cols = ("deleted", "kept", "product", "upc", "expires", "units", "source")
+        self.tree = ttk.Treeview(table, columns=cols, show="headings",
+                                 height=8, selectmode="extended")
+        for col, title, width, stretch in (
+            ("deleted", "Deleted", 140, False), ("kept", "Kept for", 88, False),
+            ("product", "Product", 220, True), ("upc", "UPC", 115, False),
+            ("expires", "Expires", 92, False), ("units", "Units", 80, False),
+            ("source", "Source", 90, False),
+        ):
+            self.tree.heading(col, text=title, anchor="w")
+            self.tree.column(col, width=width, minwidth=60, stretch=stretch, anchor="w")
+        yscroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=yscroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+
+        self.status_var = tk.StringVar(value="")
+        self.status_label = tk.Label(
+            wrap, textvariable=self.status_var, font=(fam, 11),
+            fg=MAC["secondary"], bg=MAC["bg"], justify="left", wraplength=860)
+        self.status_label.pack(anchor="w", pady=(8, 8))
+
+        buttons = tk.Frame(wrap, bg=MAC["bg"])
+        buttons.pack(fill="x")
+        self.restore_btn = ExpiryDialog._mac_button(
+            buttons, "Restore selected entry", self._restore_selected, primary=True)
+        self.restore_btn.configure(state="disabled")
+        self.restore_btn.pack(side="left")
+        ExpiryDialog._mac_button(buttons, "Close", self.destroy).pack(side="right")
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.refresh()
+        self._focus_job = self.after(30, self._focus_dialog)
+
+    def destroy(self) -> None:
+        try:
+            self.after_cancel(self._focus_job)
+        except Exception:
+            pass
+        super().destroy()
+
+    def _focus_dialog(self) -> None:
+        try:
+            self.focus_force()
+            self.tree.focus_set()
+        except tk.TclError:
+            pass
+
+    def refresh(self) -> None:
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._by_iid.clear()
+        entries = trash_entries(self.store, self.catalog)
+        if not entries:
+            self.status_var.set(
+                "Trash is empty. Deleted entries stay here for 14 days before they are permanently removed.")
+            self.status_label.configure(fg=MAC["secondary"])
+            self.restore_btn.configure(state="disabled")
+            return
+        for entry in entries:
+            tid = int(entry.get("trash_id") or 0)
+            if tid <= 0:
+                continue
+            iid = f"t{tid}"
+            self._by_iid[iid] = tid
+            when = str(entry.get("deleted_at") or "").replace("T", " ")[:19]
+            days = int(entry.get("days_left") or 0)
+            kept = f"{days} day(s) left" if days else "<1 day left"
+            remaining = int(entry.get("remaining_quantity") or 0)
+            thrown = int(entry.get("thrown_away") or 0)
+            units = f"{remaining} left" + (f" (-{thrown})" if thrown > 0 else "")
+            self.tree.insert("", "end", iid=iid, values=(
+                when, kept, entry.get("title") or "(unknown product)",
+                str(entry.get("upc") or ""), str(entry.get("expiration_date") or ""),
+                units, str(entry.get("source_db") or "")))
+        if self.can_restore:
+            self.status_var.set(
+                f"{len(entries)} deleted entr{'y' if len(entries) == 1 else 'ies'} in Trash. "
+                "Select one or more and press Restore selected entry.")
+        else:
+            self.status_var.set(
+                f"{len(entries)} deleted entr{'y' if len(entries) == 1 else 'ies'} in Trash. "
+                "Admin or manager permission is required to restore entries.")
+        self.status_label.configure(fg=MAC["secondary"])
+        self.restore_btn.configure(state="disabled")
+
+    def _selected_ids(self) -> list[int]:
+        return [self._by_iid[iid] for iid in self.tree.selection() if iid in self._by_iid]
+
+    def _on_select(self, _event=None) -> None:
+        state = "normal" if (self.can_restore and self._selected_ids()) else "disabled"
+        self.restore_btn.configure(state=state)
+
+    def _restore_selected(self) -> None:
+        if not self.can_restore:
+            return
+        ids = self._selected_ids()
+        if not ids:
+            return
+        restored, errors = [], []
+        for tid in ids:
+            entry, message = self.store.restore_trash(tid)
+            if entry is not None:
+                restored.append(entry)
+            elif message:
+                errors.append(message)
+        parts = []
+        if restored:
+            parts.append(f"Restored {len(restored)} entr{'y' if len(restored) == 1 else 'ies'} from Trash.")
+        parts.extend(errors)
+        message = " ".join(parts).strip() or "Nothing was restored."
+        self.last_message = message
+        if restored and self.on_restored is not None:
+            try:
+                self.on_restored(restored)
+            except Exception:
+                pass
+        self.refresh()
+        self.status_var.set(message)
+        self.status_label.configure(
+            fg=MAC["green"] if restored and not errors else MAC["red"])
+
+
 class UndoHistoryDialog(tk.Toplevel):
     """Query window listing the last ten edits for this desktop user."""
 
@@ -1822,6 +1982,9 @@ class SpoilageApp:
         self.details_btn.pack(side="left", padx=(0, 4))
         self.delete_btn = self._mac_button(toolbar, "Delete", self._delete_selected)
         self.delete_btn.pack(side="left", padx=(0, 4))
+        self.trash_btn = self._mac_button(toolbar, "Trash can…",
+                                          self._show_trash_dialog)
+        self.trash_btn.pack(side="left", padx=(0, 4))
         self._mac_button(toolbar, "Expiring report…", self._show_report).pack(
             side="left", padx=(0, 4))
         self.email_btn = self._mac_button(toolbar, "Send email",
@@ -1893,6 +2056,11 @@ class SpoilageApp:
         tk.Label(search_row, text="product, brand, UPC, category, source",
                  font=(fam, 10), fg=MAC["secondary"],
                  bg=MAC["bg"]).pack(side="left", padx=(10, 0))
+        self.show_thrown_var = tk.BooleanVar(value=False)
+        self.show_thrown_btn = ttk.Checkbutton(
+            search_row, text="Show thrown away (0)", variable=self.show_thrown_var,
+            command=self._on_show_thrown_toggled)
+        self.show_thrown_btn.pack(side="right")
 
         # Expiration status table
         table_wrap = tk.Frame(root, bg=MAC["card"], highlightthickness=1,
@@ -2035,9 +2203,29 @@ class SpoilageApp:
         query = self.search_var.get() if hasattr(self, "search_var") else ""
         rows = filter_entries(rows, query)
         rows = group_entries(rows)
+        self._update_thrown_control(
+            sum(1 for r in rows if is_thrown_away_group(r)))
+        show_thrown = bool(getattr(self, "show_thrown_var", None)
+                           and self.show_thrown_var.get())
+        if show_thrown:
+            rows = [r for r in rows if is_thrown_away_group(r)]
+        else:
+            rows = [r for r in rows if not is_thrown_away_group(r)]
         if sorted_for_display:
             rows = sort_rows(rows, self._sort_col, self._sort_desc)
         return rows
+
+    def _update_thrown_control(self, count: int) -> None:
+        label = f"Show thrown away ({max(0, int(count))})"
+        btn = getattr(self, "show_thrown_btn", None)
+        if btn is not None:
+            try:
+                btn.configure(text=label)
+            except tk.TclError:
+                pass
+
+    def _on_show_thrown_toggled(self) -> None:
+        self.refresh_list()
 
     @staticmethod
     def _shelfback_text(row: dict) -> str:
@@ -2060,6 +2248,7 @@ class SpoilageApp:
         return None
 
     def refresh_list(self, prefer_id=None) -> None:
+        self._update_trash_button()
         rows = self._filtered_rows()
         self._display_rows = rows
         for iid in self.tree.get_children():
@@ -2548,6 +2737,65 @@ class SpoilageApp:
             self.root.update_idletasks()
         except Exception:
             pass
+
+    def _update_trash_button(self) -> None:
+        btn = getattr(self, "trash_btn", None)
+        if btn is None:
+            return
+        try:
+            count = int(self.store.trash_count())
+        except Exception:
+            count = 0
+        label = "Trash can…" if count <= 0 else f"Trash can ({count})…"
+        try:
+            if str(btn.cget("text")) != label:
+                btn.configure(text=label)
+        except tk.TclError:
+            pass
+
+    def _show_trash_dialog(self) -> None:
+        if not self._workflow_write_ok("manage Trash") or not self._workflow_perm(
+                "canDeleteSpoilage", True):
+            return
+        self._modal_open = True
+        dlg = TrashDialog(self.root, self.store, self.catalog,
+                          on_restored=self._after_trash_restored,
+                          can_restore=self._workflow_perm("canDeleteSpoilage", True))
+        self._center_dialog(dlg)
+        try:
+            dlg.grab_set()
+        except Exception:
+            pass
+        dlg.wait_window()
+        self._modal_open = False
+        self._buf, self._times = [], []
+        restored_any = bool(dlg.last_message.startswith("Restored "))
+        if dlg.last_message:
+            self._log(dlg.last_message)
+        self._update_trash_button()
+        self.refresh_list()
+        if restored_any:
+            self._maybe_sync_auto()
+        try:
+            self.scan_entry.focus_set()
+        except Exception:
+            pass
+
+    def _after_trash_restored(self, entries: list[dict]) -> None:
+        upcs: set[str] = set()
+        for entry in entries or []:
+            upc = str(entry.get("upc") or "")
+            if upc:
+                upcs.add(upc)
+            product = self.catalog.lookup(upc) or {}
+            title = (product.get("title") or entry.get("title") or upc
+                     or "(unknown product)")
+            self._log(
+                f"Restored from Trash: {title} · UPC {upc} · expires "
+                f"{entry.get('expiration_date')} · stock {entry.get('quantity')} unit(s)")
+        if upcs:
+            self._sync_changed_inventory_stocks(sorted(upcs), log=False)
+        self.refresh_list()
 
     def _show_undo_history(self) -> None:
         if not self._workflow_write_ok("undo changes"):

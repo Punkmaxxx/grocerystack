@@ -10,7 +10,7 @@ import smtplib
 import sqlite3
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2592,6 +2592,56 @@ class TestDesktopWorkflow(TempDirCase):
                 pass
 
 
+    def test_thrown_away_hidden_filter_and_trash_dialog_restore(self):
+        app = self.app
+        upc = "036000291452"
+        entry = app.store.add_entry(upc, "2027-01-15", 3, "Dairy", location="shelf")
+        app.refresh_list()
+        self.assertTrue(app.tree.get_children())
+        app.store.update_entry(entry["id"], thrown_away=3)
+        app.refresh_list()
+        self.assertEqual(app.tree.get_children(), ())
+        self.assertIn("Show thrown away (1)", str(app.show_thrown_btn.cget("text")))
+        self.assertFalse(app.show_thrown_var.get())
+        app.show_thrown_var.set(True)
+        app.refresh_list()
+        self.assertEqual(len(app.tree.get_children()), 1)
+        app.show_thrown_var.set(False)
+        app.refresh_list()
+        self.assertEqual(app.tree.get_children(), ())
+
+        # Delete -> Trash button badge updates and dialog restores snapshot.
+        self.assertTrue(app.store.delete_entry(entry["id"]))
+        app.refresh_list()
+        self.assertIn("(1)", str(app.trash_btn.cget("text")))
+        restored = []
+        dlg = self.spoilage_app.TrashDialog(
+            self.root, app.store, app.catalog,
+            on_restored=restored.append, can_restore=True)
+        try:
+            self.root.update()
+            children = dlg.tree.get_children()
+            self.assertEqual(len(children), 1)
+            dlg.tree.selection_set(children[0])
+            dlg._on_select()
+            self.assertEqual(str(dlg.restore_btn.cget("state")), "normal")
+            dlg._restore_selected()
+            self.assertEqual(len(restored), 1)
+            self.assertIn("Restored 1 entry", dlg.last_message)
+            self.assertEqual(len(app.store.list_entries()), 1)
+            self.assertEqual(app.store.trash_count(), 0)
+            self.assertEqual(len(dlg.tree.get_children()), 0)
+        finally:
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+        app._after_trash_restored(restored[0])
+        app.refresh_list()
+        self.assertIn("Restored from Trash", app.log_text.get("1.0", "end"))
+        self.assertNotIn("(1)", str(app.trash_btn.cget("text")))
+
+
 class InventoryOverrideStockSyncTests(unittest.TestCase):
     def test_apply_inventory_override_preserves_dates_and_undoes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2702,6 +2752,162 @@ class InventoryOverrideStockSyncTests(unittest.TestCase):
                         if r.get("entry_mode") != "spoilage"), 3)
             finally:
                 store.close()
+
+
+class TestTrashCan(TempDirCase):
+    def _store(self):
+        return sd.SpoilageStore(self.tmp / "trash.db")
+
+    def test_delete_moves_snapshot_to_trash_and_restore_revives_entry(self):
+        store = self._store()
+        try:
+            entry = store.add_entry("036000291452", "2027-01-15", 5, "Dairy",
+                                    location="shelf", today=date(2026, 12, 28))
+            self.assertTrue(store.delete_entry(entry["id"]))
+            self.assertIsNone(store.get_entry(entry["id"]))
+            self.assertEqual(store.list_entries(), [])
+            rows = store.list_trash()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["upc"], "036000291452")
+            self.assertEqual(rows[0]["quantity"], 5)
+            self.assertTrue(rows[0]["deleted_at"])
+            self.assertEqual(rows[0]["days_left"], 14)
+            self.assertEqual(store.trash_count(), 1)
+            # Undo-style tombstone still exists while the entry is in Trash.
+            key = rows[0]["client_key"]
+            self.assertTrue(any(d["client_key"] == key
+                                for d in store.list_sync_deleted()))
+            restored, message = store.restore_trash(rows[0]["trash_id"])
+            self.assertIsNotNone(restored, message)
+            self.assertEqual(restored["id"], entry["id"])
+            self.assertEqual(restored["quantity"], 5)
+            self.assertEqual(store.list_trash(), [])
+            self.assertIsNotNone(store.get_entry(entry["id"]))
+            self.assertEqual(int(store.get_entry(entry["id"])["cloud_restore_pending"]), 1)
+            self.assertFalse(any(d["client_key"] == key
+                                 for d in store.list_sync_deleted()))
+        finally:
+            store.close()
+
+    def test_trash_keeps_entries_13_days_and_purges_after_14(self):
+        store = self._store()
+        try:
+            old = store.add_entry("036000291452", "2027-01-20", 2, "Dairy")
+            recent = store.add_entry("012000161155", "2027-01-21", 3, "Chips")
+            store.delete_entry(old["id"])
+            store.delete_entry(recent["id"])
+            now = datetime.now(timezone.utc)
+            rows = store.list_trash()
+            self.assertEqual(len(rows), 2)
+            by_id = {int(r["id"]): r for r in rows}
+            # 15 days old -> purged automatically by list_trash / app open.
+            store.conn.execute(
+                "UPDATE trash SET deleted_at = ? WHERE id = ?",
+                ((now - timedelta(days=15)).isoformat(timespec="seconds"),
+                 by_id[old["id"]]["trash_id"]))
+            # 13 days old -> still restorable with a day left.
+            store.conn.execute(
+                "UPDATE trash SET deleted_at = ? WHERE id = ?",
+                ((now - timedelta(days=13)).isoformat(timespec="seconds"),
+                 by_id[recent["id"]]["trash_id"]))
+            store.conn.commit()
+            remaining = store.list_trash()
+            self.assertEqual([int(r["id"]) for r in remaining], [recent["id"]])
+            self.assertEqual(remaining[0]["days_left"], 1)
+            self.assertIsNone(store.get_entry(old["id"]))
+            restored, msg = store.restore_trash(remaining[0]["trash_id"])
+            self.assertIsNotNone(restored, msg)
+            self.assertEqual(restored["id"], recent["id"])
+            self.assertEqual(store.trash_count(), 0)
+        finally:
+            store.close()
+
+    def test_trash_restore_refuses_expired_or_already_active_snapshot(self):
+        store = self._store()
+        try:
+            entry = store.add_entry("036000291452", "2027-01-25", 4, "Dairy")
+            store.delete_entry(entry["id"])
+            row = store.list_trash()[0]
+            store.conn.execute(
+                "UPDATE trash SET deleted_at = ? WHERE id = ?",
+                ((datetime.now(timezone.utc) - timedelta(days=14, minutes=1)
+                  ).isoformat(timespec="seconds"), row["trash_id"]))
+            store.conn.commit()
+            restored, msg = store.restore_trash(row["trash_id"])
+            self.assertIsNone(restored)
+            self.assertIn("14 days", msg or "")
+            self.assertEqual(store.list_trash(), [])
+            self.assertIsNone(store.get_entry(entry["id"]))
+
+            entry2 = store.add_entry("012000161155", "2027-02-01", 1, "Chips")
+            store.delete_entry(entry2["id"])
+            row2 = store.list_trash()[0]
+            # Re-add an active row with the same original id -> refuse overwrite.
+            store.conn.execute(
+                """INSERT INTO expirations(upc, expiration_date, quantity,
+                       source_db, recorded_at, updated_at, location, client_key)
+                   VALUES (?, ?, ?, ?, ?, ?, 'shelf', 'manual-active')""",
+                (entry2["upc"], entry2["expiration_date"], 1, entry2["source_db"],
+                 sd.now_iso(), sd.now_iso()))
+            store.conn.execute("UPDATE expirations SET id = ? WHERE client_key = 'manual-active'",
+                               (entry2["id"],))
+            store.conn.commit()
+            self.assertIsNotNone(store.get_entry(entry2["id"]))
+            restored2, msg2 = store.restore_trash(row2["trash_id"])
+            self.assertIsNone(restored2)
+            self.assertIn("already active", msg2 or "")
+            self.assertEqual(len(store.list_trash()), 1)
+        finally:
+            store.close()
+
+    def test_cloud_tombstone_captures_local_row_in_trash_and_excludes_non_trash(self):
+        store = self._store()
+        try:
+            entry = store.add_entry("036000291452", "2027-02-10", 6, "Dairy",
+                                    location="shelf")
+            stamp = "2026-12-27T10:00:00+00:00"
+            store.conn.execute(
+                "UPDATE expirations SET cloud_id = 777 WHERE id = ?", (entry["id"],))
+            store.conn.commit()
+            self.assertTrue(store.remove_cloud_deleted(
+                cloud_id=777, client_key=entry["client_key"], deleted_at=stamp))
+            self.assertIsNone(store.get_entry(entry["id"]))
+            rows = store.list_trash()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["deleted_at"], stamp)
+            self.assertEqual(rows[0]["quantity"], 6)
+            self.assertEqual(rows[0]["cloud_id"], 777)
+            restored, msg = store.restore_trash(rows[0]["trash_id"])
+            self.assertIsNotNone(restored, msg)
+            self.assertEqual(int(restored["cloud_restore_pending"]), 1)
+
+            # A tombstone without deleted_at (audit/lot replacement) is not Trash.
+            entry2 = store.add_entry("012000161155", "2027-02-11", 3, "Chips",
+                                     location="shelf")
+            store.replace_count_lots("012000161155", "shelf",
+                                     [{"expiration_date": "2027-03-01", "quantity": 2}])
+            tombstones = [d for d in store.list_sync_deleted()
+                          if d["client_key"] == entry2["client_key"]]
+            self.assertEqual(len(tombstones), 1)
+            self.assertEqual(store.trash_deleted_at(
+                client_key=entry2["client_key"]), "")
+            self.assertEqual(len(store.list_trash()), 0)
+        finally:
+            store.close()
+
+    def test_undo_delete_clears_matching_trash_snapshot(self):
+        store = self._store()
+        try:
+            entry = store.add_entry("036000291452", "2027-02-15", 4, "Dairy")
+            store.delete_entry(entry["id"])
+            self.assertEqual(len(store.list_trash()), 1)
+            delete = next(x for x in store.recent_edits(10) if x["action"] == "delete")
+            ok, msg = store.undo_history_entry(delete["id"])
+            self.assertTrue(ok, msg)
+            self.assertIsNotNone(store.get_entry(entry["id"]))
+            self.assertEqual(len(store.list_trash()), 0)
+        finally:
+            store.close()
 
 
 if __name__ == "__main__":

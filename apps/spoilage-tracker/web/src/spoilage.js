@@ -20,6 +20,27 @@ export const SHORT_DATE_WARNING = "YOU MAY HAVE BEEN SHORT-DATED BY THE VENDOR. 
 export const DEFAULT_RED_FLAG_UNITS = 12;
 export const LOCATIONS = ["shelf", "backstock"];
 export const NOTE_MAX_LEN = 1000;
+export const TRASH_RETENTION_DAYS = 14;
+
+export function trashDaysLeft(deletedAt, now = Date.now()) {
+  const stamp = Date.parse(String(deletedAt || ""));
+  const base = now instanceof Date ? now.getTime()
+    : (typeof now === "number" ? now : Date.parse(String(now || "")));
+  if (!Number.isFinite(stamp) || !Number.isFinite(base)) return 0;
+  const remaining = TRASH_RETENTION_DAYS * 86400000 - (base - stamp);
+  if (remaining <= 0) return 0;
+  return Math.max(1, Math.ceil(remaining / 86400000));
+}
+
+export async function purgeExpiredTrash(env, now = nowIso()) {
+  const base = Number.isFinite(Date.parse(String(now || ""))) ? String(now) : nowIso();
+  const cutoff = new Date(Date.parse(base) - TRASH_RETENTION_DAYS * 86400000).toISOString();
+  const res = await env.DB.prepare(
+    "DELETE FROM expirations WHERE deleted = 1 AND deleted_at != '' " +
+    "AND julianday(deleted_at) <= julianday(?)"
+  ).bind(cutoff).run();
+  return Number(res.meta?.changes || 0);
+}
 
 export function normalizeNote(value) {
   const s = String(value ?? "").replace(/\r\n/g, "\n").trim();
@@ -263,6 +284,7 @@ export function mapEntry(row) {
     recorded_at: row.recorded_at || "",
     updated_at: row.updated_at || "",
     rev: Number(row.rev || 0),
+    deleted_at: String(row.deleted_at || ""),
     created_by: row.created_by || "",
     updated_by: row.updated_by || "",
     client_key: row.client_key || "",
@@ -410,6 +432,7 @@ export async function handleMeta(env) {
 }
 
 export async function handleListEntries(env, url) {
+  await purgeExpiredTrash(env);
   const source = (url.searchParams.get("source") || "").trim();
   let sql = `${ENTRY_SELECT} WHERE e.deleted = 0`;
   const params = [];
@@ -667,7 +690,7 @@ export async function handleInventoryCheck(request, env, auth = null) {
   }
   const stmts = [
     env.DB.prepare(
-      `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+      `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
        WHERE upc = ? AND deleted = 0
          AND COALESCE(entry_mode, 'delivery') != 'spoilage'
          AND (location = ? OR (location = '' AND ? = 'backstock'))`
@@ -920,12 +943,12 @@ export async function handleDeleteEntry(request, env, id, auth = null) {
   let rev = await nextRev(env);
   let now = nowIso();
   let delRes = await env.DB.prepare(
-    "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
-  ).bind(rev, now, actorLabel(auth), Number(id), Number(existing.rev || 0)).run();
+    "UPDATE expirations SET deleted = 1, deleted_at = ?, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
+  ).bind(now, rev, now, actorLabel(auth), Number(id), Number(existing.rev || 0)).run();
   if (Number(delRes.meta?.changes || 0) === 0 && force) {
     delRes = await env.DB.prepare(
-      "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0"
-    ).bind(rev, now, actorLabel(auth), Number(id)).run();
+      "UPDATE expirations SET deleted = 1, deleted_at = ?, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0"
+    ).bind(now, rev, now, actorLabel(auth), Number(id)).run();
   }
   if (Number(delRes.meta?.changes || 0) === 0) {
     const latest = await getEntry(env, id);
@@ -952,6 +975,64 @@ export async function handleDeleteEntry(request, env, id, auth = null) {
   });
   const inventory = await syncInventoryStock(env, existing.upc, existing.source_db || "", auth);
   const resp = { ok: true, id: Number(id), inventory };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+export async function handleListTrash(env) {
+  const purged = await purgeExpiredTrash(env);
+  const res = await env.DB.prepare(
+    `${ENTRY_SELECT} WHERE e.deleted = 1 AND e.deleted_at != ''
+      ORDER BY e.deleted_at DESC, e.id DESC`
+  ).all();
+  const now = nowIso();
+  return json({
+    retention_days: TRASH_RETENTION_DAYS,
+    purged,
+    entries: (res.results || []).map((r) => ({
+      ...mapEntry(r),
+      deleted_at: String(r.deleted_at || ""),
+      days_left: trashDaysLeft(r.deleted_at, now),
+    })),
+  });
+}
+
+/** POST /api/expirations/trash/restore — restore a deleted entry within 14 days. */
+export async function handleRestoreTrash(request, env, auth = null) {
+  if (!auth || !auth.permissions?.canDeleteSpoilage) {
+    return apiError("forbidden", "Admin permission is required to restore a deleted entry.", 403);
+  }
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+  const id = Number.parseInt(body.id, 10);
+  if (!Number.isFinite(id) || id <= 0) return apiError("bad_input", "Invalid Trash entry id.", 400);
+  await purgeExpiredTrash(env);
+  const row = await env.DB.prepare(
+    "SELECT * FROM expirations WHERE id = ? AND deleted = 1 AND deleted_at != ''"
+  ).bind(id).first();
+  if (!row) {
+    return apiError("not_found", "This deleted entry is no longer in Trash (entries older than 14 days are deleted automatically).", 404);
+  }
+  const rev = await nextRev(env);
+  const now = nowIso();
+  const actor = actorLabel(auth);
+  const res = await env.DB.prepare(
+    `UPDATE expirations SET deleted = 0, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
+      WHERE id = ? AND deleted = 1 AND rev = ?`
+  ).bind(rev, now, actor, id, Number(row.rev || 0)).run();
+  if (Number(res.meta?.changes || 0) === 0) {
+    return apiError("conflict", "This deleted entry changed while restoring — reload Trash and try again.", 409);
+  }
+  const entry = await getEntry(env, id);
+  const inventory = await syncInventoryStock(env, row.upc, row.source_db || "", auth);
+  await logActivity(env, auth, "restore-checkin", {
+    target: String(row.upc || ""),
+    detail: `restored entry #${id} from Trash: ${row.upc} · expires ${row.expiration_date} · ${row.quantity} unit(s)`,
+  });
+  const resp = { ok: true, id: Number(id), entry, inventory };
   await rememberOp(env, opId, resp);
   return json(resp);
 }
@@ -1079,7 +1160,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
             const res = await env.DB.prepare(
               `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?,
                       source_db = ?, location = ?, entry_mode = ?, thrown_away = ?, note = ?,
-                      short_dated = ?, recorded_at = ?, updated_at = ?, deleted = 0, rev = ?,
+                      short_dated = ?, recorded_at = ?, updated_at = ?, deleted = 0, deleted_at = '', rev = ?,
                       updated_by = ?, client_key = ?
                 WHERE id = ? AND deleted = 1 AND rev = ?`
             ).bind(
@@ -1261,9 +1342,11 @@ export async function handleSyncSpoilage(request, env, auth = null) {
         }
         if (!row || Number(row.deleted || 0) === 1) continue;
         const rev = await nextRev(env);
+        const hasStamp = Object.prototype.hasOwnProperty.call(del, "deleted_at");
+        const delNow = hasStamp ? String(del.deleted_at || "") : nowIso();
         await env.DB.prepare(
-          "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ?"
-        ).bind(rev, nowIso(), actor, Number(row.id)).run();
+          "UPDATE expirations SET deleted = 1, deleted_at = ?, rev = ?, updated_at = ?, updated_by = ? WHERE id = ?"
+        ).bind(delNow, rev, nowIso(), actor, Number(row.id)).run();
         touchedUpcs.add(String(row.upc || ""));
         deletedCount += 1;
       }
@@ -1290,7 +1373,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
     `${ENTRY_SELECT} WHERE e.deleted = 0 ORDER BY e.expiration_date ASC, e.id ASC`
   ).all();
   const deletedRes = await env.DB.prepare(
-    "SELECT id, client_key, rev, updated_at FROM expirations WHERE deleted = 1 ORDER BY id ASC"
+    "SELECT id, client_key, rev, updated_at, deleted_at FROM expirations WHERE deleted = 1 ORDER BY id ASC"
   ).all();
 
   return json({
@@ -1299,7 +1382,7 @@ export async function handleSyncSpoilage(request, env, auth = null) {
     entries: (activeRes.results || []).map(mapEntry),
     deleted: (deletedRes.results || []).map((r) => ({
       id: Number(r.id), client_key: r.client_key || "", rev: Number(r.rev || 0),
-      updated_at: r.updated_at || "",
+      updated_at: r.updated_at || "", deleted_at: r.deleted_at || "",
     })),
     applied: { created, updated, unchanged, deleted: deletedCount, conflicts: conflicts.length },
     conflicts,
@@ -1371,7 +1454,7 @@ async function restoreEntrySnapshot(env, snapshot, auth) {
     await env.DB.prepare(
       `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
               location = ?, entry_mode = ?, thrown_away = ?, note = ?, recorded_at = ?, updated_at = ?,
-              deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?,
+              deleted = 0, deleted_at = '', rev = ?, client_key = ?, created_by = ?, updated_by = ?,
               field_updates = ?
         WHERE id = ?`
     ).bind(
@@ -1532,7 +1615,7 @@ export async function handleAuditStock(request, env, auth = null) {
   const targetKey = `${upc}|${expDate}`;
   const stmts = [
     env.DB.prepare(
-      `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+      `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
         WHERE upc = ? AND expiration_date = ? AND deleted = 0
           AND COALESCE(entry_mode, 'delivery') != 'spoilage'`
     ).bind(rev, now, actor, upc, expDate),
@@ -1628,12 +1711,12 @@ export async function handleUndoSpoilage(request, env, auth = null) {
       const stmts = [];
       stmts.push(expDate
         ? env.DB.prepare(
-          `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+          `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
             WHERE upc = ? AND expiration_date = ? AND deleted = 0
               AND COALESCE(entry_mode, 'delivery') != 'spoilage'`
         ).bind(rev, now, actor, upc, expDate)
         : env.DB.prepare(
-          `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+          `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
             WHERE upc = ? AND deleted = 0
               AND COALESCE(entry_mode, 'delivery') != 'spoilage'
               AND (location = ? OR (location = '' AND ? = 'backstock'))`
@@ -1647,7 +1730,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
         stmts.push(env.DB.prepare(
           `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
                   location = ?, entry_mode = ?, thrown_away = ?, note = ?, recorded_at = ?, updated_at = ?,
-                  deleted = 0, rev = ?, client_key = ?, created_by = ?, updated_by = ?, field_updates = ?
+                  deleted = 0, deleted_at = '', rev = ?, client_key = ?, created_by = ?, updated_by = ?, field_updates = ?
             WHERE id = ?`
         ).bind(
           String(snap.upc || upc), String(snap.expiration_date || ""), Number(snap.quantity || 0),
@@ -1711,9 +1794,10 @@ export async function handleUndoSpoilage(request, env, auth = null) {
       const fresh = await getEntryRaw(env, id, false);
       if (!fresh) return conflict(`Cannot undo this addition: entry #${id} changed meanwhile.`);
       const rev = await nextRev(env);
+      const undoNow = nowIso();
       const res = await env.DB.prepare(
-        "UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
-      ).bind(rev, nowIso(), actor, id, Number(fresh.rev || 0)).run();
+        "UPDATE expirations SET deleted = 1, deleted_at = ?, rev = ?, updated_at = ?, updated_by = ? WHERE id = ? AND deleted = 0 AND rev = ?"
+      ).bind(undoNow, rev, undoNow, actor, id, Number(fresh.rev || 0)).run();
       if (Number(res.meta?.changes || 0) > 0) applied = true;
     }
     if (!applied) return conflict(`Cannot undo this addition: entry #${id} changed on another device. Reload and try again.`);

@@ -604,7 +604,7 @@ export async function handleDailyMovementApply(request, env, auth) {
       if (!upc || markerSet.has(upc)) continue;
       if (!String(ex.client_key || "").startsWith(prefix)) continue;
       statements.push(env.DB.prepare(
-        `UPDATE expirations SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+        `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
           WHERE id = ? AND deleted = 0 AND COALESCE(entry_mode, 'delivery') = 'spoilage'`
       ).bind(rev, now, actor, Number(ex.id)));
       markersChanged += 1;

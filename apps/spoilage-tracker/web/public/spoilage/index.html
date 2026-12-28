@@ -82,6 +82,7 @@
             <button id="editBtn" class="btn menu-item" type="button" disabled>Edit entry…</button>
             <button id="throwBtn" class="btn menu-item" type="button" disabled>Thrown away…</button>
             <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
+            <button id="trashBtn" class="btn menu-item" type="button" disabled title="Deleted entries kept for 14 days — restore a deleted entry before it is permanently removed">Trash can…</button>
             <button id="auditBtn" class="btn menu-item" type="button" disabled title="Admin only — quick shelf/backstock recount">Audit stock…</button>
             <button id="undoBtn" class="btn undo-btn menu-item" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
           </div>
@@ -138,6 +139,7 @@
       <button id="chipExpiredBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Already expired lots only">Expired</button>
       <button id="chipBackstockBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Rows with remaining backstock and no shelf stock">Backstock only</button>
       <button id="chipShelfBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Rows with remaining shelf stock and no backstock">Shelf only</button>
+      <button id="chipThrownBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Disabled by default — full thrown-away entries are hidden from the normal view; turn on to show only those entries">Thrown away (0)</button>
       <button id="clearFiltersBtn" class="btn" type="button">Clear filters</button>
       <span id="matchCount" class="hint"></span>
       <span id="dashboardFilterHint" class="hint"></span>
@@ -448,6 +450,21 @@
       <div class="modal-buttons">
         <button id="undoCancelBtn" class="btn" type="button">Close</button>
         <button id="undoApplyBtn" class="btn primary" type="button" disabled>Undo selected change</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Trash can modal -->
+  <div id="trashModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="trashTitle">
+    <div class="modal-card card trash-card">
+      <h2 id="trashTitle">Trash can</h2>
+      <p id="trashSummary" class="hint">Deleted entries stay here for 14 days, then are automatically deleted permanently. Select an entry to restore it to the inventory.</p>
+      <div id="trashList" class="undo-list"></div>
+      <div id="trashEmpty" class="empty hidden"></div>
+      <div id="trashError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="trashCloseBtn" class="btn" type="button">Close</button>
+        <button id="trashRestoreBtn" class="btn primary" type="button" disabled>Restore selected entry</button>
       </div>
     </div>
   </div>

@@ -30,6 +30,7 @@ function makeD1() {
       client_key TEXT UNIQUE,
       rev INTEGER NOT NULL DEFAULT 1,
       deleted INTEGER NOT NULL DEFAULT 0,
+      deleted_at TEXT NOT NULL DEFAULT '',
       created_by TEXT NOT NULL DEFAULT '',
       updated_by TEXT NOT NULL DEFAULT '',
       location TEXT NOT NULL DEFAULT 'backstock',

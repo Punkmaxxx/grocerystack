@@ -37,6 +37,7 @@ function makeD1() {
       quantity INTEGER NOT NULL DEFAULT 0, source_db TEXT NOT NULL DEFAULT '',
       recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL, client_key TEXT UNIQUE,
       rev INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0,
+      deleted_at TEXT NOT NULL DEFAULT '',
       created_by TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '',
       location TEXT NOT NULL DEFAULT 'backstock', entry_mode TEXT NOT NULL DEFAULT 'delivery',
       thrown_away INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',

@@ -42,6 +42,50 @@ Spoiled stock can be **marked thrown away**: selecting an entry and pressing
 **Thrown away…** opens a popup asking *how many units were thrown away*; on
 confirm the row stays visible with **strikethrough**, stock/report quantities
 subtract the thrown units, and fully thrown entries drop out of reports.
+Fully thrown-away entries (no remaining stock, including CoPOS daily spoilage
+markers) are hidden from the normal table behind a default-off **Thrown away
+(N)** quick filter (desktop Qt also has **Entries ▾ → Show thrown away (N)**;
+legacy Tk has a **Show thrown away** checkbutton), mirroring Barcode
+Inventory's hidden/view **Not found (N)** filter; partially thrown lots with
+stock left stay visible.
+
+Deleting an entry moves it to the **Trash can** instead of removing it
+immediately. Trash entries stay restorable for **14 days** (desktop Qt/Tk:
+**Entries ▾ → Trash can (N)…**; web: **Entries ▾ → Trash can…**), then are
+permanently deleted automatically. Restoring puts the entry back in the
+inventory (and cloud sync brings the deleted cloud row back); the Trash shows
+the deletion time and days left.
+
+## Trash can and hidden thrown-away filter (2026-12-28)
+
+- **14-day Trash:** deleting an entry stores a snapshot locally in a `trash`
+  table (auto-created) and on the web as a soft-deleted D1 row with
+  `deleted_at` (migration `web/migrations/0023_trash_retention.sql`). Trash
+  dialogs (Qt/Tk `TrashDialog`) and the web `#trashModal` list deleted entries
+  newest first with deletion time, days left, product, UPC, expiration and
+  units; **Restore** re-inserts/reactivates the entry and removes the matching
+  snapshot. Entries older than 14 days are purged automatically on app
+  open/list, Trash open, web list/restore and sync. Explicit deletes carry
+  `deleted_at`; inventory-check/audit stock lot replacements are not Trash.
+- **Cross-device sync:** desktop↔D1 sync sends `deleted_at` only for
+  explicit-delete tombstones; a cloud tombstone with `deleted_at` moves a
+  desktop's local row into its Trash, and restoring locally sets
+  `cloud_restore_pending` / `restore: true` so the next sync revives the cloud
+  row. Undo of a delete clears the matching Trash snapshot.
+- **Hidden thrown-away filter:** fully thrown-away groups are hidden by default
+  on Qt, legacy Tk and web `/spoilage/`; a `Thrown away (N)` chip (plus a
+  synchronized **Show thrown away (N)** Qt action) isolates only them and
+  persists with the other quick filters. Counts update after source/search
+  filtering.
+- **Tests:** spoilage Tk **72/72**, spoilage Qt **59/59**, web **147/147**
+  (new Trash lifecycle/sync tests in `tests/stock-parity.test.mjs` and UI
+  parity markers). Live deploy 2026-12-28: Worker
+  **`REDACTED-DEPLOYMENT-ID`**, shell
+  **`spoilage-tracker-shell-v67`** (slim shell **`groceryslim-shell-v16`**);
+  D1 migration `0023_trash_retention.sql` applied after pre-migration export
+  `pre-0023-trash-retention.sql`; `GET /api/expirations/trash` returns
+  `{"retention_days":14,"purged":0,"entries":[]}` and unauthorized restore
+  returns 401. No production rows were created by the feature deploy.
 
 **Daily thrown-away markers (CoPOS Bridge daily movement):** the CoPOS Bridge
 imports the POS Option 3.21 daily sales/movement report and records each
@@ -186,9 +230,9 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
   tests/screenshots: `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`,
   `SUITEQT_FONT_PT`, `SUITEQT_FONT_SCALE` (and `SUITEQT_DISABLE_SYSTEM_FONT=1`).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  spoilage_qt/tests` (**57/57**) and `QT_QPA_PLATFORM=offscreen python3 -m
+  spoilage_qt/tests` (**59/59**) and `QT_QPA_PLATFORM=offscreen python3 -m
   unittest discover -s suiteqt/tests` (**54/54**). Needs PySide6. The
-  existing `test_spoilage.py` (**66/66**, `xvfb-run -a python3 -m unittest
+  existing `test_spoilage.py` (**72/72**, `xvfb-run -a python3 -m unittest
   test_spoilage -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
@@ -1136,7 +1180,7 @@ name in barcode-inventory shows up here automatically.
 | `web/public/camera-scan.js` | Shared mobile camera scanner overlay: mobile detection, `getUserMedia`, viewfinder + torch/flip, native BarcodeDetector + ZXing WASM fallback, permission recovery |
 | `web/public/camera-scan.css` | Camera overlay + mobile-only app redesign (scan card, card tables, bottom action bar, bottom-sheet modals, safe areas) |
 | `web/public/vendor/` | Self-hosted barcode-detector IIFE + `zxing_reader.wasm` (+ third-party licenses) |
-| `web/tests/` | Node test suite (`npm test`, 144 tests): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries/schedule due-gates + handler delivery tests, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
+| `web/tests/` | Node test suite (`npm test`, 147 tests, including Trash retention/restore/sync and hidden thrown-away markers): fields/conflicts/meta/notices, lookup parity, offline outbox, report/recipients/mapEntry/groupEntries/schedule due-gates + handler delivery tests, shared notes, admin audit stock + parity, camera mobile detection, session cookies, undo history, inventory all-databases + data quality, CoPOS codecs/bridge import plans (target isolation, multi-target, safety), price batches draft/approval/schedule/apply/rollback/permissions, category parity/audit/approval preview+apply/reject, multi-user workflow roles/per-aisle/tasks/notes/inbox/conflict+email, admin-only access log |
 | `HANDOFF.md` | Handoff notes: cloud architecture, deploy/run, offline/sync, pitfalls, next steps |
 
 ## Tests

@@ -589,14 +589,25 @@ class SpoilageNewWaveTests(unittest.TestCase):
         for row in entries:
             self.assertEqual(row["thrown_away"], row["quantity"])
         self.assertIn("selected entry", w.log_edit.toPlainText().lower())
-        # bulk delete removes every lot in selected groups
+        # fully thrown-away entries are hidden behind the default-off filter
         w.refresh_list()
+        self.assertEqual(w.table_model.rowCount(), 0)
+        self.assertEqual(w.filter_chips["thrown"].text(), "Thrown away (3)")
+        self.assertFalse(w.show_thrown_action.isChecked())
+        w.filter_chips["thrown"].setChecked(True)
+        w.refresh_list()
+        self.assertTrue(w.show_thrown_action.isChecked())
+        self.assertEqual(w.table_model.rowCount(), 3)
+        # bulk delete removes every lot in selected groups
         rows = list(range(w.table_model.rowCount()))
         self._select_rows(rows)
         deleted = w._delete_groups(w.selected_groups())
         self.assertEqual(deleted, 3)
         self.assertEqual(w.store.list_entries(), [])
+        self.assertEqual(len(w.store.list_trash()), 3)
         self.assertIn("Deleted 3 selected", w.log_edit.toPlainText())
+        w.filter_chips["thrown"].setChecked(False)
+        w.refresh_list()
         # keyboard-ish entry point picks the bulk path when multiple rows are selected
         ok, rec1 = w.save_entry(_product(_valid_upc("99900026210"), "One"), None,
                                 TODAY.isoformat(), 1, "shelf")
@@ -608,6 +619,76 @@ class SpoilageNewWaveTests(unittest.TestCase):
         w._throw_away_selected()
         self.assertEqual(sum(1 for r in w.store.list_entries()
                              if int(r.get("thrown_away") or 0) > 0), 2)
+
+    def test_thrown_away_hidden_filter_and_show_action(self):
+        w = self.win
+        w._window_state.settings = QSettings(
+            str(self.tmp / "ui-settings.ini"), QSettings.Format.IniFormat)
+        self._seed()
+        self._select_rows([0, 1, 2])
+        w._confirm_prompt = lambda title, text: True
+        self.assertEqual(w._throw_away_groups(w.selected_groups()), 3)
+        w.refresh_list()
+        self.assertEqual(w.table_model.rowCount(), 0)
+        self.assertEqual(w.filter_chips["thrown"].text(), "Thrown away (3)")
+        self.assertFalse(w.filter_chips["thrown"].isChecked())
+        self.assertFalse(w.show_thrown_action.isChecked())
+        self.assertIn("Show thrown away (3)", w.show_thrown_action.text())
+        # Hidden by default like Barcode Inventory's Not found filter.
+        w.show_thrown_action.trigger()
+        APP.processEvents()
+        self.assertTrue(w.filter_chips["thrown"].isChecked())
+        self.assertEqual(w.table_model.rowCount(), 3)
+        self.assertEqual(w._window_state.value("quick_filters"), "thrown")
+        w.show_thrown_action.trigger()
+        APP.processEvents()
+        self.assertFalse(w.filter_chips["thrown"].isChecked())
+        self.assertEqual(w.table_model.rowCount(), 0)
+        self.assertEqual(w._window_state.value("quick_filters"), "")
+        w.filter_chips["thrown"].click()
+        APP.processEvents()
+        self.assertTrue(w.show_thrown_action.isChecked())
+        self.assertEqual(w.table_model.rowCount(), 3)
+        w.clear_filters_btn.click()
+        APP.processEvents()
+        self.assertEqual(w.table_model.rowCount(), 0)
+        self.assertFalse(w.show_thrown_action.isChecked())
+
+    def test_trash_can_dialog_restores_deleted_entry(self):
+        from dialogs import TrashDialog
+        w = self.win
+        self._seed()
+        self._select_rows([0])
+        w._confirm_prompt = lambda title, text: True
+        row = w.store.get_entry(int(self.recs[0]["id"]))
+        self.assertTrue(w._delete_single_row(row))
+        self.assertEqual(len(w.store.list_entries()), 2)
+        self.assertEqual(len(w.store.list_trash()), 1)
+        self._select_rows([0])
+        row2 = w.store.get_entry(int(self.recs[1]["id"]))
+        self.assertTrue(w._delete_single_row(row2))
+        self.assertEqual(w.store.trash_count(), 2)
+        w.refresh_list()
+        self.assertIn("(2)", w.trash_btn.text())
+        restored_calls = []
+        dlg = TrashDialog(w, w.store, w.catalog,
+                          on_restored=restored_calls.append, can_restore=True)
+        self.assertEqual(dlg.tree.rowCount(), 2)
+        self.assertEqual(dlg.tree.horizontalHeaderItem(0).text(), "Deleted")
+        self.assertTrue(dlg.tree.item(0, 0).text().startswith(str(TODAY.year)))
+        dlg.tree.selectRow(0)
+        self.assertTrue(dlg.restore_btn.isEnabled())
+        dlg._restore_selected()
+        self.assertEqual(len(restored_calls), 1)
+        self.assertIn("Restored 1 entry", dlg.last_message)
+        self.assertEqual(len(w.store.list_trash()), 1)
+        self.assertEqual(len(w.store.list_entries()), 2)
+        self.assertEqual(dlg.tree.rowCount(), 1)
+        w._after_trash_restored(restored_calls[0])
+        w.refresh_list()
+        self.assertIn("Restored from Trash", w.log_edit.toPlainText())
+        self.assertIn("(1)", w.trash_btn.text())
+        dlg.close()
 
     def test_compact_menus_settings_confirm_and_toggles(self):
         from PySide6.QtGui import QAction

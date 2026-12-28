@@ -296,7 +296,27 @@ test("mobile card layout constrains long product titles and dialogs within the v
   assert.ok(invCss.includes("body.is-mobile .dq-controls select { width: 100%; max-width: 100%; min-width: 0; }"));
 });
 
+test("spoilage Trash can and hidden thrown-away filter are shipped on web", () => {
+  const html = readFileSync(path.join(ROOT, "public/spoilage/index.html"), "utf8");
+  const appJs = readFileSync(path.join(ROOT, "public/spoilage/app.js"), "utf8");
+  const css = readFileSync(path.join(ROOT, "public/spoilage/style.css"), "utf8");
+  assert.match(html, /id="trashBtn"[^>]*>Trash can…/);
+  assert.match(html, /id="trashModal"/);
+  assert.match(html, /id="trashRestoreBtn"/);
+  assert.match(html, /Deleted entries stay here for 14 days/);
+  assert.match(html, /id="chipThrownBtn"[^>]*>Thrown away \(0\)</);
+  assert.match(appJs, /function isThrownAwayGroup/);
+  assert.match(appJs, /function setThrownFilterCount/);
+  assert.match(appJs, /\["expiring", "expired", "backstock", "shelf", "thrown"\]/);
+  assert.match(appJs, /showingThrown \? isThrownAwayGroup\(g\) : !isThrownAwayGroup\(g\)/);
+  assert.match(appJs, /function openTrashModal/);
+  assert.match(appJs, /function applyTrashRestore/);
+  assert.match(appJs, /\/api\/expirations\/trash\/restore/);
+  assert.match(appJs, /Restored \$\{restored\} deleted entr/);
+  assert.match(css, /\.trash-card \{ width: min\(760px, 100%\); \}/);
+});
+
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v66|groceryslim-shell-v15)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v67|groceryslim-shell-v16)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

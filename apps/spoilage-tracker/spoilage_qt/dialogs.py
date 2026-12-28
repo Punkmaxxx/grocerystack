@@ -1081,6 +1081,149 @@ class UndoHistoryDialog(_BaseDialog):
             f"color: {PAL['green'] if ok else PAL['red']};")
 
 
+# ── Trash can dialog ─────────────────────────────────────────────────
+class TrashDialog(_BaseDialog):
+    """Deleted entries kept for 14 days; restore selected snapshots."""
+
+    def __init__(self, parent, store, catalog=None, on_restored=None,
+                 can_restore: bool = True):
+        super().__init__(parent)
+        self.store = store
+        self.catalog = catalog
+        self.on_restored = on_restored
+        self.can_restore = bool(can_restore)
+        self.last_message = ""
+        self.entries: list[dict] = []
+        self.setWindowTitle("Trash can")
+        self.resize(960, 420)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(8)
+        outer.addWidget(_label("Trash can", "dialogTitle"))
+        outer.addWidget(_label(
+            "Deleted entries stay in Trash for 14 days, then are deleted permanently. "
+            "Select one or more deleted entries (Ctrl/Shift-click) to restore them "
+            "to the inventory.", "muted", wrap=True))
+
+        self.tree = QTableWidget(0, 7)
+        self.tree.setHorizontalHeaderLabels(
+            ["Deleted", "Kept for", "Product", "UPC", "Expires", "Units", "Source"])
+        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tree.verticalHeader().setVisible(False)
+        header = self.tree.horizontalHeader()
+        header.setHighlightSections(False)
+        for col, width in ((0, 150), (1, 95), (2, 230), (3, 120), (4, 95), (5, 80)):
+            self.tree.setColumnWidth(col, width)
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        outer.addWidget(self.tree, 1)
+
+        self.status_label = _label("", "muted", wrap=True)
+        outer.addWidget(self.status_label)
+
+        buttons = QHBoxLayout()
+        self.restore_btn = _button("Restore selected entry", self._restore_selected, primary=True)
+        self.restore_btn.setEnabled(False)
+        buttons.addWidget(self.restore_btn)
+        buttons.addStretch(1)
+        buttons.addWidget(_button("Close", self.reject))
+        outer.addLayout(buttons)
+
+        self.tree.itemSelectionChanged.connect(self._on_select)
+        self.refresh()
+        QTimer.singleShot(30, self.tree.setFocus)
+
+    def refresh(self) -> None:
+        self.tree.setRowCount(0)
+        self.entries = sd.trash_entries(self.store, self.catalog)
+        if not self.entries:
+            self.status_label.setText(
+                "Trash is empty. Deleted entries stay here for 14 days before they are permanently removed.")
+            self.status_label.setStyleSheet(f"color: {PAL['secondary']};")
+            self.restore_btn.setEnabled(False)
+            return
+        self.tree.setRowCount(len(self.entries))
+        for r, entry in enumerate(self.entries):
+            when = str(entry.get("deleted_at") or "").replace("T", " ")[:19]
+            days = int(entry.get("days_left") or 0)
+            kept = f"{days} day(s) left" if days else "<1 day left"
+            remaining = int(entry.get("remaining_quantity") or 0)
+            quantity = int(entry.get("quantity") or 0)
+            thrown = int(entry.get("thrown_away") or 0)
+            units = f"{remaining} left"
+            if thrown > 0:
+                units += f" (-{thrown})"
+            elif quantity and remaining == quantity:
+                units = f"{remaining} left"
+            values = [when, kept, entry.get("title") or "(unknown product)",
+                      str(entry.get("upc") or ""), str(entry.get("expiration_date") or ""),
+                      units, str(entry.get("source_db") or "")]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, int(entry.get("trash_id") or 0))
+                self.tree.setItem(r, col, item)
+        if self.can_restore:
+            self.status_label.setText(
+                f"{len(self.entries)} deleted entr{'y' if len(self.entries) == 1 else 'ies'} in Trash. "
+                "Select one or more and press Restore selected entry.")
+        else:
+            self.status_label.setText(
+                f"{len(self.entries)} deleted entr{'y' if len(self.entries) == 1 else 'ies'} in Trash. "
+                "Admin or manager permission is required to restore entries.")
+        self.status_label.setStyleSheet(f"color: {PAL['secondary']};")
+        self.restore_btn.setEnabled(False)
+
+    def _selected_ids(self) -> list[int]:
+        rows = sorted({idx.row() for idx in self.tree.selectionModel().selectedRows()})
+        ids: list[int] = []
+        for r in rows:
+            item = self.tree.item(r, 0)
+            if item is not None:
+                tid = int(item.data(Qt.ItemDataRole.UserRole) or 0)
+                if tid > 0:
+                    ids.append(tid)
+        return ids
+
+    def _on_select(self) -> None:
+        self.restore_btn.setEnabled(self.can_restore and bool(self._selected_ids()))
+
+    def _restore_selected(self) -> None:
+        if not self.can_restore:
+            return
+        ids = self._selected_ids()
+        if not ids:
+            return
+        self.restore_btn.setEnabled(False)
+        restored: list[dict] = []
+        errors: list[str] = []
+        for tid in ids:
+            entry, message = self.store.restore_trash(tid)
+            if entry is not None:
+                restored.append(entry)
+            elif message:
+                errors.append(message)
+        parts = []
+        if restored:
+            parts.append(f"Restored {len(restored)} entr{'y' if len(restored) == 1 else 'ies'} from Trash.")
+        if errors:
+            parts.extend(errors)
+        message = " ".join(parts).strip() or "Nothing was restored."
+        self.last_message = message
+        if restored and self.on_restored is not None:
+            try:
+                self.on_restored(restored)
+            except Exception:
+                pass
+        self.refresh()
+        self.status_label.setText(message)
+        self.status_label.setStyleSheet(
+            f"color: {PAL['green'] if restored and not errors else PAL['red']};")
+
+
 # ── Expiring report dialog ───────────────────────────────────────────
 class ReportDialog(_BaseDialog):
     def __init__(self, parent, text: str, subtitle: str = ""):

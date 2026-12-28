@@ -53,6 +53,10 @@
     details: null,
     audit: null,
     recipients: [],
+    trashEntries: [],
+    trashSelected: new Set(),
+    trashBusy: false,
+    trashActor: "",
   };
   const el = {};
   let noticeTimer = null;
@@ -164,6 +168,12 @@ function effectivePermissions() {
     if (el.editBtn) el.editBtn.disabled = !p.canWriteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
     if (el.deleteBtn) el.deleteBtn.disabled = !p.canDeleteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
     if (el.throwBtn) el.throwBtn.disabled = !p.canWriteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
+    if (el.trashBtn) {
+      el.trashBtn.disabled = !p.canDeleteSpoilage;
+      el.trashBtn.title = p.canDeleteSpoilage
+        ? "Deleted entries stay for 14 days — restore an entry before it is permanently removed"
+        : "Admin permission required to open the Trash can";
+    }
     if (el.reportBtn) el.reportBtn.disabled = false;
     if (el.refreshBtn) el.refreshBtn.disabled = false;
     if (el.recipientsBtn) {
@@ -679,8 +689,23 @@ function effectivePermissions() {
     return rows;
   }
 
+  function isThrownAwayGroup(g) {
+    const remaining = Number(g.remaining_quantity != null
+      ? g.remaining_quantity : (g._remaining != null ? g._remaining : 0)) || 0;
+    if (remaining > 0) return false;
+    if (Number(g.thrown_away || 0) > 0) return true;
+    return (g.lots || []).some((lot) =>
+      String((lot && lot.entry_mode) || "").toLowerCase() === "spoilage");
+  }
+
+  function setThrownFilterCount(count) {
+    if (!el.chipThrownBtn) return;
+    el.chipThrownBtn.textContent = `Thrown away (${Math.max(0, Number(count) || 0)})`;
+  }
+
   function groupMatchesFilters(g) {
     const active = state.quickFilters;
+    if (active && active.has("thrown") && !isThrownAwayGroup(g)) return false;
     if (active && active.size) {
       const level = g._level || statusInfo(daysUntil(g.expiration_date, state.today), state.meta.report_days).level;
       if (active.has("expiring") && !["expired", "today", "tomorrow", "two_days"].includes(level)) {
@@ -711,7 +736,12 @@ function effectivePermissions() {
   }
 
   function filteredGroups() {
-    return sortDisplayRows(groupEntries(baseFilteredEntries())).filter(groupMatchesFilters);
+    const base = sortDisplayRows(groupEntries(baseFilteredEntries()));
+    setThrownFilterCount(base.filter(isThrownAwayGroup).length);
+    const showingThrown = Boolean(state.quickFilters && state.quickFilters.has("thrown"));
+    return base
+      .filter((g) => (showingThrown ? isThrownAwayGroup(g) : !isThrownAwayGroup(g)))
+      .filter(groupMatchesFilters);
   }
 
   function selectedGroupForState() {
@@ -740,6 +770,7 @@ function effectivePermissions() {
       expired: el.chipExpiredBtn,
       backstock: el.chipBackstockBtn,
       shelf: el.chipShelfBtn,
+      thrown: el.chipThrownBtn,
     };
     for (const [key, btn] of Object.entries(map)) {
       if (btn) btn.setAttribute("aria-pressed", String(state.quickFilters.has(key)));
@@ -1385,10 +1416,11 @@ function effectivePermissions() {
     if (shortDateResolver) resolveShortDateWarning(false);
     [el.entryModal, el.reportModal, el.passwordModal, el.checkModal,
       el.recipientsModal, el.throwModal, el.undoModal, el.detailsModal,
-      el.auditModal, el.shortDateModal].forEach((modal) => {
+      el.auditModal, el.shortDateModal, el.trashModal].forEach((modal) => {
       if (modal) modal.classList.add("hidden");
     });
     undoBusy = false;
+    state.trashBusy = false;
     state.modal = null;
     state.editing = null;
     state.product = null;
@@ -1547,6 +1579,137 @@ function effectivePermissions() {
         updateUndoApplyState();
       }
     }
+  }
+
+  function updateTrashRestoreState() {
+    if (!el.trashRestoreBtn) return;
+    const count = state.trashSelected.size;
+    el.trashRestoreBtn.disabled = state.trashBusy || count === 0;
+    el.trashRestoreBtn.textContent = count > 1
+      ? `Restore selected entries (${count})`
+      : "Restore selected entry";
+  }
+
+  function renderTrashEntries() {
+    if (!el.trashList) return;
+    el.trashList.textContent = "";
+    el.trashError.textContent = "";
+    if (!state.trashEntries.length) {
+      el.trashEmpty.textContent = "Trash is empty. Deleted entries stay here for 14 days before they are permanently removed.";
+      el.trashEmpty.classList.remove("hidden");
+    } else {
+      el.trashEmpty.classList.add("hidden");
+      for (const entry of state.trashEntries) {
+        const tid = Number(entry.trash_id || entry.id);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "undo-item trash-item" + (state.trashSelected.has(tid) ? " selected" : "");
+        btn.dataset.id = String(tid);
+        btn.setAttribute("aria-pressed", state.trashSelected.has(tid) ? "true" : "false");
+        const when = document.createElement("span");
+        when.className = "undo-time";
+        const left = entry.days_left != null ? `${Number(entry.days_left)} day(s) left` : "14 days";
+        when.textContent = `Deleted ${formatUndoTime(entry.deleted_at)} · ${left}`;
+        const summary = document.createElement("span");
+        summary.className = "undo-summary";
+        const title = entry.title || "(unknown product)";
+        const remaining = Math.max(0, Number(entry.remaining_quantity != null
+          ? entry.remaining_quantity : (Number(entry.quantity || 0) - Number(entry.thrown_away || 0))));
+        const bits = [title, `expires ${entry.expiration_date || ""}`
+          + ` · ${remaining} unit(s)`, `UPC ${entry.upc || ""}`];
+        if (entry.source_db) bits.push(String(entry.source_db));
+        summary.textContent = bits.join(" — ");
+        btn.append(when, summary);
+        btn.addEventListener("click", () => {
+          if (state.trashSelected.has(tid)) state.trashSelected.delete(tid);
+          else state.trashSelected.add(tid);
+          renderTrashEntries();
+        });
+        el.trashList.appendChild(btn);
+      }
+    }
+    updateTrashRestoreState();
+  }
+
+  async function loadTrashEntries() {
+    el.trashSummary.textContent = "Loading Trash…";
+    try {
+      const data = await api("/api/expirations/trash");
+      if (state.modal !== "trash") return;
+      state.trashEntries = Array.isArray(data.entries) ? data.entries : [];
+      state.trashSelected = new Set();
+      const keep = Number(data.retention_days || 14);
+      const purged = Number(data.purged || 0);
+      el.trashSummary.textContent =
+        `Deleted entries stay in Trash for ${keep} days, then are deleted permanently.` +
+        (purged ? ` ${purged} expired entr${purged === 1 ? "y was" : "ies were"} just removed.` : "") +
+        " Select an entry to restore it to the inventory.";
+      renderTrashEntries();
+    } catch (err) {
+      if (state.modal !== "trash") return;
+      state.trashEntries = [];
+      state.trashSelected = new Set();
+      el.trashSummary.textContent = "Trash can";
+      el.trashError.textContent = (err && err.offline)
+        ? "Trash needs a connection." : (err && err.message) || "Could not load Trash.";
+      renderTrashEntries();
+    }
+  }
+
+  async function openTrashModal() {
+    if (!state.authed) return;
+    const perms = effectivePermissions();
+    if (!perms.canDeleteSpoilage) {
+      notice("Admin permission is required to open the Trash can.", true);
+      return;
+    }
+    state.modal = "trash";
+    state.trashEntries = [];
+    state.trashSelected = new Set();
+    state.trashBusy = false;
+    el.trashSummary.textContent = "Loading Trash…";
+    el.trashList.textContent = "";
+    el.trashEmpty.classList.add("hidden");
+    el.trashError.textContent = "";
+    updateTrashRestoreState();
+    showModal(el.trashModal);
+    await loadTrashEntries();
+  }
+
+  async function applyTrashRestore() {
+    if (!state.trashSelected.size || state.trashBusy) return;
+    state.trashBusy = true;
+    updateTrashRestoreState();
+    el.trashError.textContent = "";
+    const ids = [...state.trashSelected].sort((a, b) => a - b);
+    let restored = 0;
+    let lastError = null;
+    for (const tid of ids) {
+      try {
+        await api("/api/expirations/trash/restore", {
+          method: "POST",
+          body: { id: tid, op_id: opId() },
+        });
+        restored += 1;
+      } catch (err) {
+        lastError = err;
+        if (!err || !err.offline) break;
+      }
+    }
+    state.trashBusy = false;
+    if (restored > 0) {
+      closeModal();
+      notice(`Restored ${restored} deleted entr${restored === 1 ? "y" : "ies"} from Trash.`);
+      scheduleActivityRefresh();
+      try { await loadData({ quiet: true }); } catch (_) { /* next refresh will pick it up */ }
+      return;
+    }
+    const message = (lastError && lastError.offline)
+      ? "Restoring from Trash needs a connection."
+      : (lastError && lastError.message) || "Could not restore that deleted entry.";
+    el.trashError.textContent = message;
+    if (lastError && lastError.status === 404) await loadTrashEntries();
+    else updateTrashRestoreState();
   }
 
   function stockSummary(upc) {
@@ -3326,6 +3489,9 @@ function effectivePermissions() {
     if (el.undoBtn) el.undoBtn.addEventListener("click", openUndoModal);
     if (el.undoCancelBtn) el.undoCancelBtn.addEventListener("click", closeModal);
     if (el.undoApplyBtn) el.undoApplyBtn.addEventListener("click", applyUndoSelected);
+    if (el.trashBtn) el.trashBtn.addEventListener("click", openTrashModal);
+    if (el.trashCloseBtn) el.trashCloseBtn.addEventListener("click", closeModal);
+    if (el.trashRestoreBtn) el.trashRestoreBtn.addEventListener("click", applyTrashRestore);
     el.throwCancelBtn.addEventListener("click", closeModal);
     el.throwSaveBtn.addEventListener("click", submitThrowaway);
     el.throwInput.addEventListener("keydown", (ev) => {
@@ -3372,6 +3538,7 @@ function effectivePermissions() {
     if (el.chipExpiredBtn) el.chipExpiredBtn.addEventListener("click", () => toggleQuickFilter("expired"));
     if (el.chipBackstockBtn) el.chipBackstockBtn.addEventListener("click", () => toggleQuickFilter("backstock"));
     if (el.chipShelfBtn) el.chipShelfBtn.addEventListener("click", () => toggleQuickFilter("shelf"));
+    if (el.chipThrownBtn) el.chipThrownBtn.addEventListener("click", () => toggleQuickFilter("thrown"));
     if (el.clearFiltersBtn) el.clearFiltersBtn.addEventListener("click", clearAllFilters);
     if (el.dashboardRedCard) el.dashboardRedCard.addEventListener("click", () => {
       state.dashboardRedFlagOnly = !state.dashboardRedFlagOnly;
@@ -3396,7 +3563,7 @@ function effectivePermissions() {
 
     for (const m of [el.entryModal, el.reportModal, el.passwordModal,
       el.checkModal, el.recipientsModal, el.throwModal, el.undoModal,
-      el.detailsModal, el.auditModal]) {
+      el.detailsModal, el.auditModal, el.trashModal]) {
       m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -3461,16 +3628,17 @@ function effectivePermissions() {
       "userBadge", "changePwBtn", "activityPanel", "activityList",
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
-      "editBtn", "detailsBtn", "deleteBtn", "throwBtn", "auditBtn", "undoBtn", "reportBtn", "refreshBtn",
+      "editBtn", "detailsBtn", "deleteBtn", "trashBtn", "throwBtn", "auditBtn", "undoBtn", "reportBtn", "refreshBtn",
       "detailsModal", "detailsTitle", "detailsProduct", "detailsUpc", "detailsSummary",
       "detailsLots", "detailsNote", "detailsNoteStatus", "detailsNoteSaveBtn", "detailsCloseBtn",
       "auditModal", "auditTitle", "auditProduct", "auditUpc", "auditCurrent",
       "auditShelfInput", "auditBackstockInput", "auditResult", "auditError",
       "auditCancelBtn", "auditSaveBtn",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
+      "trashModal", "trashSummary", "trashList", "trashEmpty", "trashError", "trashCloseBtn", "trashRestoreBtn",
       "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "scanModeHint",
       "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "exportSelCsvBtn", "exportSelJsonBtn",
-      "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn",
+      "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn", "chipThrownBtn",
       "clearFiltersBtn", "matchCount", "dashboardFilterHint",
       "spoilageDashboard", "dashboardBars", "dashboardRedCard", "dashboardRedValue",
       "dashboardRedSub", "dashboardWasteValue", "dashboardWasteDelta",
@@ -3580,7 +3748,7 @@ function effectivePermissions() {
     const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
     state.quickFilters = new Set(
       Array.isArray(savedQuick)
-        ? savedQuick.filter((k) => ["expiring", "expired", "backstock", "shelf"].includes(k))
+        ? savedQuick.filter((k) => ["expiring", "expired", "backstock", "shelf", "thrown"].includes(k))
         : []);
     buildHeader();
     initMobileCamera();
