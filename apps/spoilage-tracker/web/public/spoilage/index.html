@@ -120,11 +120,9 @@
 
     <div class="scan-row">
       <span class="mode-toggle" role="group" aria-label="Check-in mode">
-        <label for="modeSelect" class="hint">Mode:</label>
-        <select id="modeSelect" class="mode-select" aria-label="Check-in mode">
-          <option value="delivery">Delivery check-in</option>
-          <option value="inventory">Inventory check</option>
-        </select>
+        <span class="hint">Mode:</span>
+        <button id="modeDeliveryBtn" class="btn mode-btn active" type="button">Delivery check-in</button>
+        <button id="modeInventoryBtn" class="btn mode-btn" type="button">Inventory check</button>
       </span>
       <label for="scanInput">Scan or enter UPC/EAN:</label>
       <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
@@ -329,7 +327,7 @@
         <p class="hint">Enter the full physical count for this location (0 clears its stored lots).</p>
         <div class="modal-buttons check-total-actions">
           <button id="checkTotalBackBtn" class="btn" type="button">Back</button>
-          <button id="checkCancelMobileBtn" class="btn" type="button">Cancel check</button>
+          <button id="checkCancelMobileBtn" class="btn check-inline-cancel" type="button">Cancel check</button>
           <button id="checkTotalNextBtn" class="btn primary" type="button">Continue</button>
         </div>
       </div>
@@ -346,8 +344,9 @@
           <input id="checkQty" type="number" min="1" step="1" inputmode="numeric">
           <span class="field-hint">units at this date</span>
         </div>
-        <div class="modal-buttons check-left">
+        <div class="modal-buttons check-lots-actions">
           <button id="checkRemoveBtn" class="btn" type="button" disabled>Remove last</button>
+          <button id="checkCancelLotsBtn" class="btn check-inline-cancel" type="button">Cancel check</button>
           <button id="checkAddBtn" class="btn primary" type="button">Add lot</button>
         </div>
         <div id="checkLotsList" class="check-lots"></div>
@@ -362,7 +361,7 @@
         </div>
       </div>
       <div id="checkError" class="error" role="alert"></div>
-      <div class="modal-buttons">
+      <div class="modal-buttons check-footer-cancel">
         <button id="checkCancelBtn" class="btn" type="button">Cancel check</button>
       </div>
     </div>

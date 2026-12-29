@@ -56,7 +56,13 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
-## Local↔web UI & feature parity wave (2026-12-28 — latest)
+## Mobile inventory-check action row + spoilage mode toggle buttons (2026-12-28 — latest)
+
+- **Inventory check steps (mobile ≤700px):** the total step shows **Back** (left) + **Cancel check** (right) on the top row and the full-width blue **Continue** button below; the lots step shows **Remove last** (left) + **Cancel check** (right) on the top row and the full-width blue **Add lot** button below. The footer Cancel check is hidden on those mobile steps (`#checkModal[data-step]`) so exactly one Cancel check is visible per step; desktop hides the inline mobile cancels (`.check-inline-cancel`) and keeps the single footer Cancel check.
+- **Mode control:** the spoilage toolbar mode toggle is again two buttons — **Delivery check-in** / **Inventory check** (`#modeDeliveryBtn` / `#modeInventoryBtn`, active button accented, disabled for read-only roles) instead of the `<select>` dropdown.
+- **Verified/deploy:** web tests **156/156**, `node --check` clean. Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v73`**; live `/api/health` 200, live `/sw.js` v73 (cache-busted), `/spoilage/` has `modeDeliveryBtn`/`modeInventoryBtn` and no `modeSelect`, has `checkCancelLotsBtn` + `check-footer-cancel`; mobile 390px geometry verified (total: Back/Cancel y=446, Continue y=496 w=312; lots: Remove last/Cancel y=495, Add lot y=545 w=312; 1 visible Cancel check each; desktop 1280: footer Cancel only). No D1 migration; no production rows written.
+
+## Local↔web UI & feature parity wave (2026-12-28)
 
 - **Barcode Inventory web parity:** `/inventory/` now exposes bulk category editing directly in the toolbar/search area — a **Category:** dropdown plus **Bulk ▾ → Set category ▾** list that applies the chosen category to every selected product through the normal PATCH/CAS path (including offline queueing). Added **+ Add product…** manual-add modal matching desktop `ManualAddDialog`, backed by new `POST /api/inventory/products` (`handleCreateProduct`); **Tools ▾ → Populate from CoPOS…** now sits under Tools exactly like desktop; menus follow desktop order **Databases ▾ / Sync ▾ / Product ▾ / Tools ▾ / Categories ▾ / Audit ▾**; Product has **+1 Qty / −1 Qty** (desktop Qt also gained those two actions); Audit has **Reset audit marks**. Web keeps platform-specific column resize/hide and mobile layouts.
 - **Spoilage web parity:** Data menu ordering matches desktop (`Sync now`, `↻ Reload`, separator, `Expiring report…`, exports); hidden **Show thrown away (N)** count uses grouped entries; mobile remains intentionally different.

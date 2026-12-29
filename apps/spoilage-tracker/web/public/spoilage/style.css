@@ -210,7 +210,6 @@ label { font-size: 13px; color: var(--text); }
   margin: 8px 0;
 }
 .mode-toggle { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.mode-select { width: auto; min-width: 190px; }
 .mode-btn { background: var(--sidebar); color: var(--text); }
 .mode-btn.active { background: var(--accent); color: #fff; }
 .mode-btn.active:hover { background: var(--accent-hover); }
@@ -458,16 +457,25 @@ td.empty-title { color: #999; }
 
 body.modal-open { overflow: hidden; }
 
-/* Inventory-check total step: mobile puts Continue full-width at the bottom;
-   Back and a mobile-only Cancel check sit above it. */
+/* Inventory-check total/lots steps: mobile puts the primary action (Continue /
+   Add lot) full-width at the bottom; Back or Remove last sits left with a single
+   Cancel check right-aligned above it. The footer Cancel check is hidden on
+   those mobile steps so only one Cancel check is ever shown. */
 .check-total-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-@media (min-width: 701px) { #checkCancelMobileBtn { display: none; } }
+.check-lots-actions { justify-content: flex-start; }
+@media (min-width: 701px) { .check-inline-cancel { display: none; } }
 @media (max-width: 700px) {
-  #checkCancelMobileBtn { display: inline-flex; min-width: 148px; }
-  #checkStepTotal .check-total-actions { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 14px; }
-  #checkStepTotal .check-total-actions #checkTotalBackBtn { order: 1; align-self: flex-start; width: auto; min-width: 120px; }
-  #checkStepTotal .check-total-actions #checkCancelMobileBtn { order: 2; align-self: flex-end; }
-  #checkStepTotal .check-total-actions #checkTotalNextBtn { order: 3; width: 100%; min-height: 44px; }
+  .check-inline-cancel { display: inline-flex; min-width: 148px; }
+  #checkModal[data-step="total"] .check-footer-cancel,
+  #checkModal[data-step="lots"] .check-footer-cancel { display: none; }
+  #checkStepTotal .check-total-actions,
+  #checkStepLots .check-lots-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+  #checkStepTotal .check-total-actions #checkTotalBackBtn,
+  #checkStepLots .check-lots-actions #checkRemoveBtn { order: 1; width: auto; min-width: 120px; }
+  #checkStepTotal .check-total-actions #checkCancelMobileBtn,
+  #checkStepLots .check-lots-actions #checkCancelLotsBtn { order: 2; margin-left: auto; }
+  #checkStepTotal .check-total-actions #checkTotalNextBtn,
+  #checkStepLots .check-lots-actions #checkAddBtn { order: 3; flex: 0 0 100%; width: 100%; min-height: 44px; }
 }
 
 @media (max-width: 700px) {
