@@ -337,7 +337,12 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
     }
     if (!cands.length) return null;
     return cands.map((p, idx) => ({
-      p, idx, score: [Number(p.qty || 0) > 0 ? 1 : 0, p.title ? 1 : 0, Number(p.qty || 0)],
+      p, idx, score: [
+        Number(p.qty || 0) > 0 ? 1 : 0,
+        cleanText(p.source_slug || p.db_slug).toLowerCase() !== "default" ? 1 : 0,
+        p.title ? 1 : 0,
+        Number(p.qty || 0),
+      ],
     })).sort((a, b) => {
       for (let i = 0; i < a.score.length; i += 1) if (a.score[i] !== b.score[i]) return b.score[i] - a.score[i];
       return a.idx - b.idx;

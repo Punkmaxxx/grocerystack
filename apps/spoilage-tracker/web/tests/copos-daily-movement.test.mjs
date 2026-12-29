@@ -472,3 +472,32 @@ test("daily movement uses current spoilage shelf split and subtracts sold shelf 
   assert.equal(totals.shelf, 0);
   assert.equal(totals.backstock, 9);
 });
+
+test("daily movement prefers proper aisle database over a Default duplicate and goes negative there", async () => {
+  const { env, db } = makeD1();
+  db.prepare("INSERT INTO inventory_databases (slug, label, sort_order) VALUES ('default', 'Default', 0)").run();
+  db.prepare(`INSERT INTO inventory_products
+      (db_slug, upc, title, brand, category, size, shelf_stock, back_stock, quantity_on_hand, rev, field_updates)
+    VALUES
+      ('default', '099999000022', '', '', '', '', 0, 0, 0, 11, '{}'),
+      ('grocery', '099999000022', '', '', '', '', 0, 0, 0, 11, '{}')`).run();
+  const rows = [{ code: "099999000022", description: "Duplicate Test", qty_sold: 4, qty_spoiled: 0 }];
+  const pvRes = await handleDailyMovementPreview(
+    post(payload(rows, { db_slugs: ["grocery", "default"] }), "https://x.test/preview"), env, ADMIN);
+  assert.equal(pvRes.status, 200);
+  const pv = await pvRes.json();
+  const entry = pv.entries.find((e) => e.upc === "099999000022");
+  assert.equal(entry.db_slug, "grocery");
+  assert.equal(entry.target_qty, -4);
+  assert.equal(entry.target_shelf, -4);
+  assert.equal(entry.target_back, 0);
+  const apRes = await handleDailyMovementApply(
+    post(payload(rows, { db_slugs: ["grocery", "default"], final: true })), env, ADMIN);
+  assert.equal(apRes.status, 200);
+  const aisle = db.prepare(
+    "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE db_slug='grocery' AND upc='099999000022'").get();
+  assert.deepEqual({ ...aisle }, { quantity_on_hand: -4, shelf_stock: -4, back_stock: 0 });
+  const def = db.prepare(
+    "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE db_slug='default' AND upc='099999000022'").get();
+  assert.deepEqual({ ...def }, { quantity_on_hand: 0, shelf_stock: 0, back_stock: 0 });
+});

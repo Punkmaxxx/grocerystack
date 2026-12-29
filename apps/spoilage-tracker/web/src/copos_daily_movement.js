@@ -112,6 +112,7 @@ function pickProduct(index, code) {
   return candidates.map((p, idx) => ({
     p, idx, score: [
       Number(p.quantity_on_hand ?? p.qty ?? 0) > 0 ? 1 : 0,
+      cleanText(p.db_slug).toLowerCase() !== "default" ? 1 : 0,
       p.title ? 1 : 0,
       Number(p.quantity_on_hand ?? p.qty ?? 0),
     ],

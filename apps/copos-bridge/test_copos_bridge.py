@@ -1968,6 +1968,50 @@ class DailyMovementTests(unittest.TestCase):
         self.assertEqual(sum(q for loc, q in lots if loc == "shelf"), 0)
         self.assertEqual(sum(q for loc, q in lots if loc == "backstock"), 9)
 
+    def test_daily_movement_prefers_proper_database_over_default_duplicate(self):
+        """A duplicate UPC in Default must not steal movement updates from its aisle DB."""
+        defp = os.path.join(self.bdir, "default.db")
+        c = sqlite3.connect(defp)
+        c.executescript("""
+            CREATE TABLE products(
+              upc TEXT PRIMARY KEY, title TEXT, brand TEXT, vendor TEXT, category TEXT,
+              size TEXT, srp REAL, cost REAL, shelf_stock INTEGER, back_stock INTEGER,
+              quantity_on_hand INTEGER, updated_at TEXT, updated_by TEXT, lookup_status TEXT
+            );
+        """)
+        c.execute("INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("099999000022", "", "", "", "", "", None, None, 0, 0, 0, "", "", "not_found"))
+        c.commit(); c.close()
+        c = sqlite3.connect(self.inv)
+        c.execute("INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("099999000022", "", "", "", "", "", None, None, 0, 0, 0, "", "", "not_found"))
+        c.commit(); c.close()
+        parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))
+        for row in parsed["rows"]:
+            row["qty_sold"] = 0.0
+            row["qty_spoiled"] = 0.0
+        parsed["rows"].append({"code": "099999000022", "description": "Duplicate Test",
+                               "qty_sold": 4.0, "qty_spoiled": 0.0})
+        self.store.upsert_daily_movement(parsed["rows"], parsed["metadata"],
+                                        parsed["totals"], source_file="daily-dup.txt")
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
+        entry = next(e for e in pv["entries"] if e["code"] == "099999000022")
+        self.assertEqual(entry["local"]["db"], "Grocery")
+        self.assertEqual((entry["target_qty"], entry["target_shelf"], entry["target_back"]),
+                         (-4, -4, 0))
+        dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp)
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products WHERE upc='099999000022'"
+        ).fetchone(), (-4, -4, 0))
+        c.close()
+        c = sqlite3.connect(defp)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products WHERE upc='099999000022'"
+        ).fetchone(), (0, 0, 0))
+        c.close()
+
     def test_daily_movement_exposes_negative_stock(self):
         """Over-sold movement quantities write negative stock (no clamp at 0)."""
         parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))

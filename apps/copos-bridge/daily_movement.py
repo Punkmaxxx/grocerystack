@@ -131,6 +131,9 @@ def _pick_local(code: str, by_key: dict, by_upc: dict,
         return None
     return max(candidates, key=lambda r: (
         1 if _float(r.get("qty", r.get("quantity_on_hand"))) > 0 else 0,
+        # Prefer the proper aisle database over a stale Default duplicate so
+        # movement updates the sorted product and Default stays a staging area.
+        1 if str(r.get("source_slug") or "").lower() != "default" else 0,
         1 if r.get("title") else 0,
         _float(r.get("qty", r.get("quantity_on_hand"))),
     ))
