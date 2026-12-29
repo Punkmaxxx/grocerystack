@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-29T00:27:30+00:00",
+  "generated_at": "2026-12-29T01:39:04+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
   "upstreams": {
     "barcode-inventory": {
-      "commit": "c90ff4abd3c156dac4749a48351648452325fdc3",
+      "commit": "c05e1f58d7e04161edd2a52fc0f87505f46c6ace",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -23,20 +23,28 @@
           {
             "index": 1,
             "count": 1
+          },
+          {
+            "index": 2,
+            "count": 1
+          },
+          {
+            "index": 3,
+            "count": 1
           }
         ],
-        "total": 8
+        "total": 10
       },
       "source": "../barcode-inventory",
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "5b5c6ed721746ad0b338990dcf8d28092f002a1c",
+      "commit": "57887fe5422cde0e4d3de8a28935c995e0e53870",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
-      "tracked_files": 170,
-      "synced_files": 168,
+      "tracked_files": 171,
+      "synced_files": 169,
       "excluded_files": 2,
       "snapshot_source": "head",
       "stripped_changes": [],
@@ -56,7 +64,7 @@
           },
           {
             "index": 3,
-            "count": 5
+            "count": 6
           },
           {
             "index": 4,
@@ -64,7 +72,7 @@
           },
           {
             "index": 5,
-            "count": 5
+            "count": 6
           },
           {
             "index": 6,
@@ -91,13 +99,13 @@
             "count": 1
           }
         ],
-        "total": 81
+        "total": 83
       },
       "source": "../spoilage-tracker",
       "dest": "apps/spoilage-tracker"
     },
     "copos-sim": {
-      "commit": "aa33c6be8977f68bc929d99161106fd7566c7b9b",
+      "commit": "0abe3beaea93fba4841f8901959eeaf08b27866e",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -131,7 +139,7 @@
       "dest": "apps/copos-sim"
     },
     "copos-bridge": {
-      "commit": "61cb5045985cb73af682dcaa2d00d999ef89491f",
+      "commit": "7eecdfb0b40b85af3eed1d9904edcccfe0877959",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -148,7 +156,7 @@
           },
           {
             "index": 1,
-            "count": 2
+            "count": 3
           },
           {
             "index": 2,
@@ -156,10 +164,10 @@
           },
           {
             "index": 3,
-            "count": 2
+            "count": 3
           }
         ],
-        "total": 7
+        "total": 9
       },
       "source": "../copos-bridge",
       "dest": "apps/copos-bridge"

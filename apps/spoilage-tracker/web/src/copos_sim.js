@@ -4,7 +4,8 @@ import {
   ITEM_KEYS, ITEM_DEFAULTS, cleanText, cleanDescription, parseNumber, yn,
   parseDateIso, formatDateUs, flagYes, categoryCodeFor, categoryDescription,
   guessRandomWeight, canonicalCode, displayUpc, ITEM_COLUMNS, CATEGORY_COLUMNS,
-  PRICING_COLUMNS, writeTableText, ITEM_PREAMBLE, CATEGORY_PREAMBLE,
+  PRICING_COLUMNS, MOVEMENT_COLUMNS, TLOG_LAYOUTS, writeTableText,
+  sanitizeCell, ITEM_PREAMBLE, CATEGORY_PREAMBLE,
   pluCrossCheckCandidates,
 } from "../public/co-pos/lib/format.js";
 import { loadAppCatalogItems, findAppItem } from "./copos_app_source.js";
@@ -790,9 +791,45 @@ export async function handleSimReport(env, url) {
   const today = todayInTZ(env.STORE_TZ || "America/New_York");
   const from = parseDateIso(url.searchParams.get("from") || "") || today;
   const to = parseDateIso(url.searchParams.get("to") || "") || today;
-  if (source === "app" && kind !== "valuation") {
+  if (source === "app" && kind !== "valuation" && kind !== "missing-cost" && kind !== "on-sale") {
     return json({ kind, source, from, to, empty: true, rows: [], totals: {},
       message: "App database mode is read-only and has no sales history." });
+  }
+  if (kind === "missing-cost" || kind === "on-sale") {
+    let items;
+    if (source === "app") {
+      const app = await loadAppCatalogItems(env);
+      items = app.items;
+    } else {
+      const rs = await env.COPOS_DB.prepare(
+        "SELECT * FROM copos_items WHERE COALESCE(active,'Y') != 'N' ORDER BY code COLLATE NOCASE"
+      ).all();
+      items = rs.results || [];
+    }
+    if (kind === "missing-cost") {
+      const rows = items
+        .filter((r) => r.unit_cost === null || r.unit_cost === undefined || r.unit_cost === "" || Number(r.unit_cost) <= 0)
+        .map((r) => ({
+          item_code: r.code, description: r.description || "",
+          category_code: r.category_code || "",
+          unit_srp: round2(r.unit_srp || 0),
+        }));
+      return json({ kind, source, from, to, rows });
+    }
+    const onDate = from || todayInTZ(env.STORE_TZ || "America/New_York");
+    const rows = items
+      .filter((r) => r.sale_price !== null && r.sale_price !== undefined && Number(r.sale_price) > 0)
+      .map((r) => {
+        const starts = parseDateIso(r.sale_starts || "");
+        const ends = parseDateIso(r.sale_ends || "");
+        const inWindow = (!starts || onDate >= starts) && (!ends || onDate <= ends);
+        return {
+          item_code: r.code, description: r.description || "",
+          unit_srp: round2(r.unit_srp || 0), sale_price: round2(r.sale_price || 0),
+          sale_starts: starts, sale_ends: ends, active_sale: inWindow ? "YES" : "no",
+        };
+      });
+    return json({ kind, source, from: onDate, to: onDate, rows });
   }
   if (kind === "valuation") {
     if (source === "app") {
@@ -919,6 +956,76 @@ export async function handleSimReport(env, url) {
     }));
     return json({ kind, source, from, to, rows });
   }
+  if (kind === "returns") {
+    const res = await env.COPOS_DB.prepare(
+      `SELECT l.sale_date, l.txn_no, l.item_code, COALESCE(i.description,'') AS description,
+              l.qty, l.price_used, l.extension
+         FROM copos_sales_lines l LEFT JOIN copos_items i ON i.code = l.item_code
+        WHERE l.txn_type='R' AND l.sale_date >= ? AND l.sale_date <= ?
+        ORDER BY l.sale_date, l.txn_no, l.line_no LIMIT 2000`
+    ).bind(from, to).all();
+    const rows = (res.results || []).map((r) => ({
+      sale_date: r.sale_date, txn_no: r.txn_no, item_code: r.item_code,
+      description: r.description || "", qty: round2(r.qty || 0),
+      price_used: round2(r.price_used || 0), extension: round2(r.extension || 0),
+    }));
+    return json({ kind, source, from, to, rows });
+  }
+  if (kind === "movement") {
+    const anchor = to || todayInTZ(env.STORE_TZ || "America/New_York");
+    const shift = (days) => {
+      const d = new Date(`${anchor}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - days);
+      return d.toISOString().slice(0, 10);
+    };
+    const cut180 = shift(183), cut90 = shift(92), cut30 = shift(30);
+    const statsRes = await env.COPOS_DB.prepare(
+      `SELECT l.item_code,
+              COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS all_qty,
+              COALESCE(MAX(l.sale_date), '') AS all_last,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s6,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s3,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s30,
+              COALESCE(MAX(CASE WHEN l.sale_date >= ? THEN l.sale_date ELSE '' END), '') AS last6
+         FROM copos_sales_lines l
+         JOIN copos_sales_headers h ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+              AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+        WHERE COALESCE(h.void_flag,'') != 'Y'
+        GROUP BY l.item_code`
+    ).bind(cut180, cut90, cut30, cut180).all();
+    const stats = new Map((statsRes.results || []).map((r) => [r.item_code, r]));
+    const itemsRes = await env.COPOS_DB.prepare(
+      "SELECT * FROM copos_items ORDER BY code COLLATE NOCASE"
+    ).all();
+    const rows = (itemsRes.results || []).map((r) => {
+      const st = stats.get(r.code);
+      const s6 = Number(st?.s6 || 0), s3 = Number(st?.s3 || 0), s30 = Number(st?.s30 || 0);
+      const last = st ? (st.last6 || st.all_last || "") : "";
+      const cost = Number(r.unit_cost || 0), srp = Number(r.unit_srp || 0);
+      const revenue = s6 * srp, cogs = s6 * cost, gp = revenue - cogs;
+      const achieved = revenue ? gp / revenue * 100 : 0;
+      let applied = r.margin;
+      if (applied === null || applied === undefined) {
+        applied = srp ? (srp - cost) / srp * 100 : 0;
+      }
+      return {
+        item_code: r.code, description: r.description || "",
+        department: r.department || "", category: r.category_code || "",
+        brand: r.brand_code || "", vendor: r.vendor_code || "",
+        cost: round2(cost), srp: round2(srp), cogs: round2(cogs), gross_profit: round2(gp),
+        achieved_margin: Math.round(achieved * 10) / 10,
+        applied_margin: Math.round(Number(applied || 0) * 10) / 10,
+        date_added: r.date_added || "", date_last_sold: last || "",
+        sold_6mo: round2(s6), sold_3mo: round2(s3), sold_30d: round2(s30),
+        inactive: String(r.active || "").toUpperCase() === "N" ? "Y" : "",
+      };
+    });
+    return json({ kind, source, from: cut180, to: anchor,
+      rows, summary: { items: rows.length, cut_6mo: cut180, cut_3mo: cut90, cut_30d: cut30 } });
+  }
   return apiError("bad_input", `Unknown report kind: ${kind}.`, 400);
 }
 
@@ -947,6 +1054,28 @@ function fmtNum(v) {
   return Number.isFinite(n) ? String(Math.round(n * 1e6) / 1e6) : String(v);
 }
 
+function isoShift(anchor, days) {
+  const d = new Date(`${anchor}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatTlogTxns(txns) {
+  const lines = [];
+  const recordLine = (ttype, rec, values) => {
+    const names = TLOG_LAYOUTS[`${ttype}${rec}`] || [];
+    const row = names.map((name) => sanitizeCell(values[name] ?? ""));
+    if (row.length >= 2) { row[0] = ttype; row[1] = rec; }
+    return row.join("\t");
+  };
+  for (const txn of txns) {
+    const ttype = txn.txn_type;
+    if (txn.header) lines.push(recordLine(ttype, "H", txn.header));
+    for (const line of txn.lines || []) lines.push(recordLine(ttype, "L", line));
+  }
+  return lines.join("\n") + "\n";
+}
+
 function itemTemplateRow(r) {
   const out = {};
   for (const key of ITEM_KEYS) {
@@ -970,7 +1099,9 @@ export async function handleSimExport(request, env, url, auth) {
   let itemsRows = [];
   let categoryRows = [];
   if (source === "app") {
-    if (kind === "counts") return apiError("read_only", "Count exports require CoPOS database mode.", 403);
+    if (kind === "counts" || kind === "movement" || kind === "tlog") {
+      return apiError("read_only", "This export requires CoPOS database mode.", 403);
+    }
     const app = await loadAppCatalogItems(env);
     itemsRows = app.items;
     categoryRows = app.categories;
@@ -1019,6 +1150,134 @@ export async function handleSimExport(request, env, url, auth) {
       department: r.department || "", category: r.category_code || "",
     }));
     text = writeTableText(COUNT_COLUMNS, rows, { preamble: [] });
+  } else if (kind === "movement") {
+    filename = "MOVEMENT.TXT";
+    const today = todayInTZ(env.STORE_TZ || "America/New_York");
+    const cut180 = isoShift(today, 183), cut90 = isoShift(today, 92), cut30 = isoShift(today, 30);
+    const statsRes = await env.COPOS_DB.prepare(
+      `SELECT l.item_code,
+              COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS all_qty,
+              COALESCE(MAX(l.sale_date), '') AS all_last,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s6,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s3,
+              COALESCE(SUM(CASE WHEN l.sale_date >= ? THEN
+                  CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END ELSE 0 END), 0) AS s30,
+              COALESCE(MAX(CASE WHEN l.sale_date >= ? THEN l.sale_date ELSE '' END), '') AS last6
+         FROM copos_sales_lines l
+         JOIN copos_sales_headers h ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+              AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+        WHERE COALESCE(h.void_flag,'') != 'Y'
+        GROUP BY l.item_code`
+    ).bind(cut180, cut90, cut30, cut180).all();
+    const stats = new Map((statsRes.results || []).map((r) => [r.item_code, r]));
+    const rows = itemsRows.map((r) => {
+      const st = stats.get(r.code);
+      const s6 = Number(st?.s6 || 0), s3 = Number(st?.s3 || 0), s30 = Number(st?.s30 || 0);
+      const last = st ? (st.last6 || st.all_last || "") : "";
+      const cost = Number(r.unit_cost || 0), srp = Number(r.unit_srp || 0);
+      const revenue = s6 * srp, cogs = s6 * cost, gp = revenue - cogs;
+      const achieved = revenue ? gp / revenue * 100 : 0;
+      let applied = r.margin;
+      if (applied === null || applied === undefined) applied = srp ? (srp - cost) / srp * 100 : 0;
+      return {
+        code: r.code, description: r.description || "", department: r.department || "",
+        category: r.category_code || "", brand: r.brand_code || "", vendor: r.vendor_code || "",
+        cost: fmtMoney(r.unit_cost), srp: fmtMoney(r.unit_srp),
+        cogs: cogs.toFixed(2), gross_profit: gp.toFixed(2),
+        achieved_margin: achieved.toFixed(1), applied_margin: fmtNum(applied),
+        date_added: formatDateUs(r.date_added || ""), date_last_sold: formatDateUs(last || ""),
+        sold_6mo: fmtNum(s6), sold_3mo: fmtNum(s3), sold_30d: fmtNum(s30),
+        inactive: String(r.active || "").toUpperCase() === "N" ? "Y" : "",
+      };
+    });
+    text = writeTableText(MOVEMENT_COLUMNS, rows, { preamble: [] });
+  } else if (kind === "tlog") {
+    const wanted = parseDateIso(url.searchParams.get("date") || "");
+    let saleDate = wanted;
+    if (!saleDate) {
+      const latest = await env.COPOS_DB.prepare(
+        "SELECT COALESCE(MAX(sale_date), '') AS d FROM copos_sales_headers"
+      ).first();
+      saleDate = latest?.d || todayInTZ(env.STORE_TZ || "America/New_York");
+    }
+    const [y, m, d] = saleDate.split("-");
+    filename = `tx${m}${d}${y.slice(2)}.txt`;
+    const headers = await env.COPOS_DB.prepare(
+      "SELECT * FROM copos_sales_headers WHERE sale_date = ? ORDER BY txn_type, txn_no, register_no"
+    ).bind(saleDate).all();
+    const catRes = await env.COPOS_DB.prepare("SELECT code, category_int FROM copos_categories").all();
+    const catInt = new Map((catRes.results || []).map((r) => [r.code, Number(r.category_int || 0)]));
+    const txns = [];
+    for (const h of headers.results || []) {
+      const lineRes = await env.COPOS_DB.prepare(
+        `SELECT * FROM copos_sales_lines
+          WHERE txn_type = ? AND sale_date = ? AND txn_no = ? AND register_no = ?
+          ORDER BY line_no`
+      ).bind(h.txn_type, saleDate, h.txn_no, h.register_no).all();
+      const rawLines = lineRes.results || [];
+      if (h.txn_type === "S") {
+        const header = {
+          txn_type: "S", record_type: "H",
+          sale_date: formatDateUs(saleDate), sale_no: String(h.txn_no),
+          gross_sale: fmtMoney(h.gross_sale),
+          total_discount: Number(h.total_discount) ? fmtMoney(h.total_discount) : "",
+          total_sale: fmtMoney(h.total_sale), sales_tax_total: fmtMoney(h.sales_tax),
+          net_sale: fmtMoney(h.net_sale),
+          cash_paid_in: (h.tender || "cash") === "cash" ? fmtMoney(h.total_sale) : "",
+          credit_card_paid_in: h.tender === "card" ? fmtMoney(h.total_sale) : "",
+          check_paid_in: h.tender === "check" ? fmtMoney(h.total_sale) : "",
+          sale_time: h.sale_time || "",
+          items_in_sale: String(h.items_count ?? 0), seconds_to_ring: String(h.seconds_to_ring || 0),
+          register_session: "1", cashier: h.cashier || "", register_no: String(h.register_no || "1"),
+          member_no: h.member_no || "", member_internal: h.member_internal || "",
+          cogs: fmtMoney(h.cogs), gross_profit: fmtMoney(h.gross_profit), void_flag: h.void_flag || "",
+        };
+        const lines = rawLines.map((l) => ({
+          txn_type: "S", record_type: "L", sale_date: formatDateUs(saleDate),
+          sale_no: String(h.txn_no), item_code: l.item_code,
+          item_internal: l.item_int !== null && l.item_int !== undefined && l.item_int !== "" ? String(l.item_int) : "",
+          units_of_sale: l.units_of_sale || "EA", department: l.department || "",
+          category_code: l.category_code || "",
+          category_internal: String(catInt.get(l.category_code || "") || 0),
+          food_item: l.food_item || "Y", random_weight: l.random_weight || "N",
+          base_price: fmtMoney(l.base_price), price_used: fmtMoney(l.price_used),
+          sale_indicator: l.sale_indicator || "", qty_sold: fmtNum(l.qty),
+          extension: fmtMoney(l.extension), sales_tax: fmtMoney(l.sales_tax),
+          cogs: fmtMoney(l.cogs), gross_profit: fmtMoney(l.gross_profit),
+        }));
+        txns.push({ txn_type: "S", header, lines });
+      } else {
+        const header = {
+          txn_type: "R", record_type: "H", return_date: formatDateUs(saleDate),
+          return_no: String(h.txn_no), gross_return: fmtMoney(h.gross_sale),
+          total_return: fmtMoney(h.total_sale), sales_tax_total: fmtMoney(h.sales_tax),
+          net_return: fmtMoney(h.net_sale), register_no: String(h.register_no || "1"),
+          return_time: h.sale_time || "", cashier: h.cashier || "",
+          returned_items: String(h.items_count || 0),
+          basic_member_discount: Number(h.total_discount) ? fmtMoney(h.total_discount) : "",
+          member_no: h.member_no || "", member_internal: h.member_internal || "",
+          return_method_code: String(h.return_method || 1),
+        };
+        const lines = rawLines.map((l) => ({
+          txn_type: "R", record_type: "L", return_date: formatDateUs(saleDate),
+          return_no: String(h.txn_no), item_code: l.item_code,
+          item_internal: l.item_int !== null && l.item_int !== undefined && l.item_int !== "" ? String(l.item_int) : "",
+          item_units: l.units_of_sale || "EA", department: l.department || "",
+          category_code: l.category_code || "",
+          category_internal: String(catInt.get(l.category_code || "") || 0),
+          food_item: l.food_item || "Y", random_weight: l.random_weight || "N",
+          price_used: fmtMoney(l.price_used), sale_indicator: l.sale_indicator || "",
+          qty_returned: fmtNum(l.qty), extension: fmtMoney(l.extension),
+          sales_tax: fmtMoney(l.sales_tax),
+          gross_return: fmtMoney(l.gross_sale !== undefined ? l.gross_sale : (l.extension || 0)),
+          cogs: fmtMoney(l.cogs),
+        }));
+        txns.push({ txn_type: "R", header, lines });
+      }
+    }
+    text = formatTlogTxns(txns);
   } else {
     return apiError("bad_input", `Unknown export kind: ${kind}.`, 400);
   }
@@ -1205,6 +1464,262 @@ export async function handleSimImportCategories(request, env, auth) {
   for (let i = 0; i < stmts.length; i += SIM_DB_BATCH) await env.COPOS_DB.batch(stmts.slice(i, i + SIM_DB_BATCH));
   await logActivity(env, auth, "copos-import-categories", { target: "copos_categories", detail: `imported ${added + updated} categories (${added} new)` });
   return json({ ok: true, parsed: body.rows.length, added, updated, skipped, rev });
+}
+
+export async function handleSimImportSale(request, env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot import sale files.", 403);
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.rows)) return apiError("bad_request", "Invalid import body (rows array required).", 400);
+  if (body.rows.length > 2000) return apiError("bad_input", "Too many sale rows in one batch (max 2000).", 400);
+  const now = nowIso();
+  const rows = body.rows.filter((r) => r && typeof r === "object");
+  const codeMap = await findCoposRows(env, rows.map((r) => cleanText(r.code ?? "").replace(/^'/, "")));
+  const stmts = [];
+  const unknown = [];
+  let matched = 0;
+  const rev = await nextCoposRev(env);
+  for (const raw of rows) {
+    const code = cleanText(raw.code ?? "").replace(/^'/, "");
+    const sku = cleanText(raw.vendor_sku ?? "");
+    let item = code ? codeMap.get(code) : null;
+    if (!item && code) item = await findCoposRow(env, code);
+    if (!item && sku) {
+      item = await env.COPOS_DB.prepare(
+        "SELECT * FROM copos_items WHERE vendor_sku = ? COLLATE NOCASE"
+      ).bind(sku).first();
+    }
+    if (!item) { unknown.push(code || sku); continue; }
+    const updates = {};
+    const sp = parseNumber(raw.sale_price);
+    if (sp !== null) updates.sale_price = sp;
+    const sc = parseNumber(raw.sale_cost);
+    if (sc !== null) updates.sale_cost = sc;
+    updates.sale_starts = parseDateIso(raw.starts_on || "");
+    updates.sale_ends = parseDateIso(raw.ends_on || "");
+    const qc = parseNumber(raw.qty_case);
+    if (qc !== null) updates.qty_case = qc;
+    const keys = Object.keys(updates);
+    const sets = keys.map((k) => `${k} = ?`).join(", ");
+    stmts.push(env.COPOS_DB.prepare(
+      `UPDATE copos_items SET ${sets}, updated_at = ?, rev = ? WHERE code = ?`
+    ).bind(...Object.values(updates), now, rev, item.code));
+    matched += 1;
+  }
+  for (let i = 0; i < stmts.length; i += SIM_DB_BATCH) {
+    await env.COPOS_DB.batch(stmts.slice(i, i + SIM_DB_BATCH));
+  }
+  if (stmts.length) {
+    await logActivity(env, auth, "copos-import-sale", {
+      target: "copos_items", detail: `sale file import: parsed ${rows.length}, matched ${matched}, unknown ${unknown.length}`,
+    });
+  }
+  return json({ ok: true, kind: "sale_file", parsed: rows.length, matched,
+    unknown: unknown.slice(0, 50), rev: stmts.length ? rev : null });
+}
+
+export async function handleSimImportLocations(request, env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot import locations.", 403);
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.rows)) return apiError("bad_request", "Invalid import body (rows array required).", 400);
+  if (body.rows.length > 1000) return apiError("bad_input", "Too many location rows in one batch (max 1000).", 400);
+  const now = nowIso();
+  const rev = await nextCoposRev(env);
+  const stmts = [];
+  let stored = 0;
+  for (const raw of body.rows) {
+    if (!raw || typeof raw !== "object") continue;
+    const code = cleanText(raw.code ?? raw.location_code ?? "").replace(/^'/, "");
+    if (!code) continue;
+    const feet = parseNumber(raw.linear_feet);
+    stmts.push(env.COPOS_DB.prepare(
+      `INSERT INTO copos_locations(location_code, description, linear_feet, updated_at, rev)
+       VALUES(?,?,?,?,?)
+       ON CONFLICT(location_code) DO UPDATE SET description=excluded.description,
+         linear_feet=excluded.linear_feet, updated_at=excluded.updated_at, rev=excluded.rev`
+    ).bind(code, cleanText(raw.description ?? ""), feet, now, rev));
+    stored += 1;
+  }
+  for (let i = 0; i < stmts.length; i += SIM_DB_BATCH) await env.COPOS_DB.batch(stmts.slice(i, i + SIM_DB_BATCH));
+  if (stored) {
+    await logActivity(env, auth, "copos-import-locations", {
+      target: "copos_locations", detail: `location import: parsed ${body.rows.length}, stored ${stored}`,
+    });
+  }
+  return json({ ok: true, kind: "location", parsed: body.rows.length, stored, rev: stored ? rev : null });
+}
+
+export async function handleSimMergeItems(request, env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot merge items.", 403);
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const source = await findCoposRow(env, cleanText(body.source_code ?? "").replace(/^'/, ""));
+  const target = await findCoposRow(env, cleanText(body.target_code ?? "").replace(/^'/, ""));
+  if (!source) return apiError("not_found", `Item not found: ${body.source_code || ""}.`, 404);
+  if (!target) return apiError("not_found", `Item not found: ${body.target_code || ""}.`, 404);
+  if (source.code === target.code) return apiError("bad_input", "Cannot merge an item into itself.", 400);
+  const moved = await env.COPOS_DB.prepare(
+    "SELECT COUNT(*) AS n FROM copos_sales_lines WHERE item_code = ?"
+  ).bind(source.code).first();
+  const sourceCounts = await env.COPOS_DB.prepare(
+    "SELECT * FROM copos_counts WHERE code = ?"
+  ).bind(source.code).all();
+  const targetCounts = await env.COPOS_DB.prepare(
+    "SELECT count_month FROM copos_counts WHERE code = ?"
+  ).bind(target.code).all();
+  const targetMonths = new Set((targetCounts.results || []).map((r) => r.count_month));
+  const now = nowIso();
+  const rev = await nextCoposRev(env);
+  const stmts = [
+    env.COPOS_DB.prepare(
+      `UPDATE copos_sales_lines SET item_code = ?, item_int = ?, department = ?, category_code = ?
+        WHERE item_code = ?`
+    ).bind(target.code, target.item_int, target.department || "", target.category_code || "", source.code),
+  ];
+  for (const c of sourceCounts.results || []) {
+    if (targetMonths.has(c.count_month)) {
+      stmts.push(env.COPOS_DB.prepare(
+        "UPDATE copos_counts SET qty = qty + ?, imported_at = ? WHERE count_month = ? AND code = ?"
+      ).bind(Number(c.qty || 0), now, c.count_month, target.code));
+      stmts.push(env.COPOS_DB.prepare(
+        "DELETE FROM copos_counts WHERE count_month = ? AND code = ?"
+      ).bind(c.count_month, source.code));
+    } else {
+      stmts.push(env.COPOS_DB.prepare(
+        "UPDATE copos_counts SET code = ? WHERE count_month = ? AND code = ?"
+      ).bind(target.code, c.count_month, source.code));
+    }
+  }
+  stmts.push(env.COPOS_DB.prepare("DELETE FROM copos_items WHERE code = ?").bind(source.code));
+  stmts.push(env.COPOS_DB.prepare("UPDATE copos_meta SET value = ? WHERE key = 'rev'").bind(String(rev)));
+  for (let i = 0; i < stmts.length; i += SIM_DB_BATCH) await env.COPOS_DB.batch(stmts.slice(i, i + SIM_DB_BATCH));
+  await logActivity(env, auth, "copos-merge-item", {
+    target: target.code, detail: `merged item ${source.code} into ${target.code} (${Number(moved?.n || 0)} sales line(s) moved)`,
+  });
+  return json({ ok: true, source: source.code, target: target.code,
+    sales_lines_moved: Number(moved?.n || 0) });
+}
+
+export async function handleSimMergeCategories(request, env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot merge categories.", 403);
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const sourceCode = cleanText(body.source_code ?? "").replace(/^'/, "").slice(0, 8);
+  const targetCode = cleanText(body.target_code ?? "").replace(/^'/, "").slice(0, 8);
+  const source = await env.COPOS_DB.prepare(
+    "SELECT * FROM copos_categories WHERE code = ?"
+  ).bind(sourceCode).first();
+  const target = await env.COPOS_DB.prepare(
+    "SELECT * FROM copos_categories WHERE code = ?"
+  ).bind(targetCode).first();
+  if (!source) return apiError("not_found", `Category not found: ${sourceCode}.`, 404);
+  if (!target) return apiError("not_found", `Category not found: ${targetCode}.`, 404);
+  if (source.code === target.code) return apiError("bad_input", "Cannot merge a category into itself.", 400);
+  const now = nowIso();
+  const rev = await nextCoposRev(env);
+  const moved = await env.COPOS_DB.prepare(
+    "UPDATE copos_items SET category_code = ?, updated_at = ?, rev = ? WHERE category_code = ?"
+  ).bind(target.code, now, rev, source.code).run();
+  await env.COPOS_DB.prepare("DELETE FROM copos_categories WHERE code = ?").bind(source.code).run();
+  await logActivity(env, auth, "copos-merge-category", {
+    target: target.code, detail: `merged category ${source.code} into ${target.code} (${Number(moved.meta?.changes || 0)} item(s) moved)`,
+  });
+  return json({ ok: true, source: source.code, target: target.code,
+    items_moved: Number(moved.meta?.changes || 0), rev });
+}
+
+export async function handleSimReplaceText(request, env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot replace item text.", 403);
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const search = cleanText(body.search ?? "");
+  if (!search) return apiError("bad_input", "Search text is required.", 400);
+  const allowedAll = ["description", "pack_size", "receipt_desc"];
+  const requested = Array.isArray(body.fields) ? body.fields : allowedAll;
+  const fields = allowedAll.filter((f) => requested.includes(f));
+  if (!fields.length) return apiError("bad_input", "No valid text fields selected.", 400);
+  const replace = String(body.replace ?? "");
+  let pattern;
+  try {
+    let escaped = "";
+    for (const ch of search) { escaped += "\\^$.*+?()[]{}|".includes(ch) ? "\\" + ch : ch; }
+    pattern = new RegExp(escaped, "gi");
+  }
+  catch (_) { return apiError("bad_input", "Invalid search text.", 400); }
+  const rows = await env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all();
+  const now = nowIso();
+  const rev = await nextCoposRev(env);
+  const stmts = [];
+  let changed = 0;
+  for (const r of rows.results || []) {
+    if (body.include_inactive === false && String(r.active || "").toUpperCase() === "N") continue;
+    const updates = {};
+    for (const f of fields) {
+      const val = String(r[f] ?? "");
+      if (val.toLowerCase().includes(search.toLowerCase())) {
+        const next = val.replace(pattern, () => replace);
+        if (next !== val) updates[f] = next;
+      }
+    }
+    if (Object.keys(updates).length) {
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(", ");
+      stmts.push(env.COPOS_DB.prepare(
+        `UPDATE copos_items SET ${sets}, updated_at = ?, rev = ? WHERE code = ?`
+      ).bind(...Object.values(updates), now, rev, r.code));
+      changed += 1;
+    }
+  }
+  for (let i = 0; i < stmts.length; i += SIM_DB_BATCH) await env.COPOS_DB.batch(stmts.slice(i, i + SIM_DB_BATCH));
+  if (changed) {
+    await logActivity(env, auth, "copos-replace-text", {
+      target: "copos_items", detail: `replaced ${JSON.stringify(search)} with ${JSON.stringify(replace)} in ${changed} item(s)`,
+    });
+  }
+  return json({ ok: true, changed, search, replace, fields });
+}
+
+export async function handleSimDepartments(env, url) {
+  const source = url.searchParams.get("source") === "app" ? "app" : "copos";
+  let rows = [];
+  if (source === "app") {
+    const app = await loadAppCatalogItems(env);
+    const counts = new Map();
+    for (const item of app.items) {
+      const dept = item.department || "1";
+      counts.set(dept, (counts.get(dept) || 0) + 1);
+    }
+    rows = [...counts.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      .map(([department, n]) => ({ department, n }));
+  } else {
+    const res = await env.COPOS_DB.prepare(
+      "SELECT COALESCE(department,'') AS department, COUNT(*) AS n FROM copos_items GROUP BY department ORDER BY department"
+    ).all();
+    rows = (res.results || []).map((r) => ({ department: r.department || "", n: Number(r.n || 0) }));
+  }
+  return json({ source, rows });
+}
+
+export async function handleSimBackup(env, auth) {
+  if (!canWrite(auth)) return apiError("forbidden", "Your account cannot back up the CoPOS database.", 403);
+  const [meta, items, categories, locations, counts, headers, lines] = await Promise.all([
+    env.COPOS_DB.prepare("SELECT key, value FROM copos_meta").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_categories ORDER BY code COLLATE NOCASE").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_locations ORDER BY location_code COLLATE NOCASE").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_counts ORDER BY count_month, code").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_sales_headers ORDER BY id").all(),
+    env.COPOS_DB.prepare("SELECT * FROM copos_sales_lines ORDER BY id").all(),
+  ]);
+  const stamp = new Date().toISOString();
+  await logActivity(env, auth, "copos-backup", {
+    target: "copos-sim", detail: `backup snapshot: ${(items.results || []).length} item(s), ${(categories.results || []).length} category(ies)`,
+  });
+  return json({
+    kind: "copos-sim-backup", format_version: 1, created_at: stamp, source: "copos",
+    meta: Object.fromEntries((meta.results || []).map((r) => [r.key, r.value])),
+    items: items.results || [], categories: categories.results || [],
+    locations: locations.results || [], counts: counts.results || [],
+    sales_headers: headers.results || [], sales_lines: lines.results || [],
+  });
 }
 
 export async function handleSimImportCounts(request, env, auth) {

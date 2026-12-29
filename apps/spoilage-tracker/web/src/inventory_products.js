@@ -414,6 +414,148 @@ async function runPreparedBatch(env, stmts, size = 80) {
 // independent: conflicts / missing rows are reported per product so the
 // desktop can adopt cloud values or drop the matching queued op, while the
 // rest of the batch still applies atomically in one SQL batch.
+export async function handleCreateProduct(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const role = auth ? auth.role : "admin";
+  if (role === "readonly") {
+    return apiError("forbidden", "Read-only users cannot add products.", 403);
+  }
+  const dbSlug = String(body.db || "").trim();
+  const upc = String(body.upc || "").trim();
+  if (!/^[0-9]{4,24}$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must be 4-24 digits.", 400);
+  }
+  const db = await getDatabase(env, dbSlug);
+  if (!db) return apiError("not_found", "Database not found.", 404);
+  if (!canAccessAisle(auth, dbSlug, "write")) {
+    return apiError("forbidden", "You do not have write access to this aisle database.", 403);
+  }
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+
+  const existing = await env.DB.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ?"
+  ).bind(dbSlug, upc).first();
+  if (existing && Number(existing.deleted || 0) === 0) {
+    return json({
+      error: "duplicate",
+      message: `UPC ${upc} is already in '${db.label || db.slug}'.`,
+    }, 409);
+  }
+
+  const cats = await loadCategories(env);
+  const updates = {};
+  for (const key of TEXT_FIELDS) {
+    let value = body[key] === null || body[key] === undefined ? "" : String(body[key]).trim();
+    if (key === "category" && value) {
+      const match = cats.find((c) => c.toLowerCase() === value.toLowerCase());
+      if (!match) return apiError("bad_input", "Choose a category from the preset list.", 400);
+      value = match;
+    }
+    updates[key] = value;
+  }
+  for (const key of PRICE_FIELDS) {
+    const raw = body[key];
+    if (raw === null || raw === undefined || String(raw).trim() === "") {
+      updates[key] = null;
+    } else {
+      const n = Number(raw);
+      const label = key === "srp" ? "SRP" : "Cost";
+      if (!Number.isFinite(n)) return apiError("bad_input", `${label} must be a number.`, 400);
+      if (n < 0) return apiError("bad_input", `${label} cannot be negative.`, 400);
+      updates[key] = n;
+    }
+  }
+  for (const key of QTY_FIELDS) {
+    const raw = body[key];
+    const blank = raw === null || raw === undefined || String(raw).trim() === "";
+    const label = key === "quantity_on_hand" ? "Quantity on hand"
+      : (key === "shelf_stock" ? "Shelf stock" : "Back stock");
+    if (blank) {
+      updates[key] = null;
+      continue;
+    }
+    const s = String(raw).trim();
+    if (!/^-?[0-9]+$/.test(s)) return apiError("bad_input", `${label} must be a whole number.`, 400);
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n < -MAX_QTY || n > MAX_QTY) {
+      return apiError("bad_input", `${label} is out of range.`, 400);
+    }
+    updates[key] = n;
+  }
+  for (const key of FLAG_FIELDS) {
+    const flag = parseFlagInput(body[key]);
+    if (flag === null) {
+      const label = key === "discontinued" ? "Discontinued" : "Manually populated";
+      return apiError("bad_input", `${label} must be yes or no.`, 400);
+    }
+    updates[key] = flag;
+  }
+  const qty = updates.quantity_on_hand === null ? 0 : updates.quantity_on_hand;
+  const shelf = updates.shelf_stock === null ? qty : updates.shelf_stock;
+  const back = updates.back_stock === null ? 0 : updates.back_stock;
+  updates.quantity_on_hand = qty;
+  updates.shelf_stock = shelf;
+  updates.back_stock = back;
+  const lookupStatus = updates.title ? "found" : "not_found";
+
+  const actor = actorLabel(auth);
+  const now = nowIso();
+  const rev = await nextRev(env);
+  const cols = ["db_slug", "upc", ...TEXT_FIELDS, ...PRICE_FIELDS, ...QTY_FIELDS,
+    "lookup_status", "lookup_sources", "last_scanned_at", "created_at", "updated_at",
+    "created_by", "updated_by", "rev", "deleted"];
+  const values = [
+    dbSlug, upc,
+    ...TEXT_FIELDS.map((k) => updates[k]),
+    ...PRICE_FIELDS.map((k) => updates[k]),
+    shelf, back, qty,
+    lookupStatus, "", now, now, now, actor, actor, rev, 0,
+  ];
+  const placeholders = cols.map(() => "?").join(", ");
+  const updateSets = cols.filter((c) => c !== "db_slug" && c !== "upc")
+    .map((c) => `${c} = excluded.${c}`).join(", ");
+  const res = await env.DB.prepare(
+    `INSERT INTO inventory_products (${cols.join(", ")}) VALUES (${placeholders})
+     ON CONFLICT(db_slug, upc) DO UPDATE SET
+       ${updateSets},
+       rev = MAX(inventory_products.rev + 1, excluded.rev),
+       deleted = 0
+     WHERE inventory_products.deleted = 1`
+  ).bind(...values).run();
+  if (!Number(res.meta?.changes || 0)) {
+    const rowNow = await getProductRow(env, dbSlug, upc);
+    return json({
+      error: "duplicate",
+      message: `UPC ${upc} is already in '${db.label || db.slug}'.`,
+      product: rowNow ? mapProduct(rowNow) : null,
+    }, 409);
+  }
+  const finalRow = await env.DB.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ?"
+  ).bind(dbSlug, upc).first();
+  if (finalRow && Number(finalRow.rev || 0) > rev) {
+    await ensureSyncRev(env, finalRow.rev);
+  }
+  if (finalRow) {
+    const changes = inventoryChangeMap(null, finalRow);
+    await recordInventoryEdit(env, {
+      dbSlug, auth, action: "manual-add", upc, before: null, after: finalRow,
+      changes, kind: "edit",
+    });
+    await logActivity(env, auth, "manual-add", {
+      db_slug: dbSlug, target: upc,
+      detail: `added product ${upc} manually (qty ${finalRow.quantity_on_hand})`,
+    });
+    await mirrorSpoilageStockFromInventory(env, auth, dbSlug, upc, finalRow, false);
+  }
+  const resp = { product: mapProduct(finalRow) };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
 export async function handleBulkQuantityBatch(request, env, auth = null) {
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);

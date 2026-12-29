@@ -32,6 +32,8 @@
     selectedId: null,
     selectedIds: new Set(),
     selectionAnchor: null,
+    columnOrder: COLUMNS.map((c) => c.key),
+    hiddenColumns: new Set(),
     quickFilters: new Set(),
     dashboardDayFilter: null,
     dashboardRedFlagOnly: false,
@@ -203,13 +205,9 @@ function effectivePermissions() {
   function updateModeButtons() {
     const p = effectivePermissions();
     const inv = state.scanMode === "inventory";
-    if (el.modeDeliveryBtn) {
-      el.modeDeliveryBtn.disabled = !p.canWriteSpoilage;
-      el.modeDeliveryBtn.classList.toggle("active", !inv);
-    }
-    if (el.modeInventoryBtn) {
-      el.modeInventoryBtn.disabled = !p.canWriteSpoilage;
-      el.modeInventoryBtn.classList.toggle("active", inv);
+    if (el.modeSelect) {
+      el.modeSelect.disabled = !p.canWriteSpoilage;
+      el.modeSelect.value = state.scanMode;
     }
     if (el.scanModeHint) {
       el.scanModeHint.textContent = inv
@@ -341,6 +339,7 @@ function effectivePermissions() {
   const CATALOG_KEY = "spoilage_catalog_v1";
   const OUTBOX_KEY = "spoilage_outbox_v1";
   const QUICK_FILTERS_KEY = "spoilage_quick_filters_v1";
+  const COLUMN_PREFS_KEY = "spoilage_column_prefs_v1";
 
   function readLocal(key, fallback) {
     try {
@@ -775,6 +774,16 @@ function effectivePermissions() {
     for (const [key, btn] of Object.entries(map)) {
       if (btn) btn.setAttribute("aria-pressed", String(state.quickFilters.has(key)));
     }
+    if (el.showThrownBtn) {
+      const active = state.quickFilters.has("thrown");
+      const count = groupEntries(state.entries.map(computeEntry))
+        .filter(isThrownAwayGroup).length;
+      el.showThrownBtn.textContent = active
+        ? "Showing thrown away only — click to restore"
+        : `Show thrown away (${Math.max(0, Number(count) || 0)})`;
+      el.showThrownBtn.setAttribute("aria-pressed", String(active));
+      el.showThrownBtn.classList.toggle("active-filter", active);
+    }
     if (el.clearFiltersBtn) {
       el.clearFiltersBtn.disabled = !state.quickFilters.size &&
         !state.dashboardDayFilter && !state.dashboardRedFlagOnly && !state.query.trim();
@@ -803,9 +812,124 @@ function effectivePermissions() {
     return groups.find((g) => g.upc === upc && g.expiration_date === expirationDate) || null;
   }
 
+  function columnVisible(key) {
+    return !(state.hiddenColumns && state.hiddenColumns.has(key));
+  }
+
+  function orderedColumns() {
+    const byKey = new Map(COLUMNS.map((c) => [c.key, c]));
+    const out = [];
+    for (const key of state.columnOrder || []) {
+      const col = byKey.get(key);
+      if (col) { out.push(col); byKey.delete(key); }
+    }
+    for (const col of COLUMNS) {
+      if (byKey.has(col.key)) out.push(col);
+    }
+    return out;
+  }
+
+  function visibleOrderedColumns() {
+    return orderedColumns().filter((col) => columnVisible(col.key));
+  }
+
+  function saveColumnPrefs() {
+    writeLocal(COLUMN_PREFS_KEY, {
+      order: orderedColumns().map((c) => c.key),
+      hidden: [...(state.hiddenColumns || [])],
+    });
+  }
+
+  function restoreColumnPrefs() {
+    const saved = readLocal(COLUMN_PREFS_KEY, null);
+    const valid = new Set(COLUMNS.map((c) => c.key));
+    let order = COLUMNS.map((c) => c.key);
+    let hidden = new Set();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      if (Array.isArray(saved.order)) {
+        order = saved.order.filter((k) => valid.has(k));
+        for (const k of COLUMNS.map((c) => c.key)) if (!order.includes(k)) order.push(k);
+      }
+      if (Array.isArray(saved.hidden)) {
+        hidden = new Set(saved.hidden.filter((k) => valid.has(k)));
+      }
+    }
+    state.columnOrder = order;
+    state.hiddenColumns = hidden;
+  }
+
+  function buildColumnsMenu() {
+    if (!el.columnsPanel) return;
+    el.columnsPanel.textContent = "";
+    for (const col of orderedColumns()) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn menu-item";
+      btn.dataset.columnToggle = col.key;
+      const visible = columnVisible(col.key);
+      btn.setAttribute("aria-pressed", String(visible));
+      btn.textContent = `${visible ? "✓ " : "  "}${col.label}`;
+      btn.title = visible ? `Hide ${col.label} column` : `Show ${col.label} column`;
+      el.columnsPanel.appendChild(btn);
+    }
+    const sep = document.createElement("div");
+    sep.className = "menu-sep";
+    el.columnsPanel.appendChild(sep);
+    const showAll = document.createElement("button");
+    showAll.type = "button";
+    showAll.id = "showAllColsBtn";
+    showAll.className = "btn menu-item";
+    showAll.textContent = "Show all columns";
+    el.columnsPanel.appendChild(showAll);
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.id = "resetColsBtn";
+    reset.className = "btn menu-item";
+    reset.textContent = "Reset column order & widths";
+    el.columnsPanel.appendChild(reset);
+  }
+
+  function setColumnHidden(key, hidden) {
+    if (!COLUMNS.some((c) => c.key === key)) return;
+    if (hidden) {
+      const visible = visibleOrderedColumns().filter((c) => c.key !== key);
+      if (!visible.length) {
+        notice("Keep at least one column visible.", true);
+        return;
+      }
+      state.hiddenColumns.add(key);
+    } else {
+      state.hiddenColumns.delete(key);
+    }
+    saveColumnPrefs();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
+  }
+
+  function showAllColumns() {
+    state.hiddenColumns.clear();
+    saveColumnPrefs();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
+  }
+
+  function resetColumns() {
+    state.columnOrder = COLUMNS.map((c) => c.key);
+    state.hiddenColumns.clear();
+    saveColumnPrefs();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
+  }
+
   function buildHeader() {
     el.headRow.textContent = "";
-    for (const col of COLUMNS) {
+    for (const col of visibleOrderedColumns()) {
       const th = document.createElement("th");
       th.dataset.col = col.key;
       if (col.numeric) th.classList.add("stock");
@@ -1120,20 +1244,22 @@ function effectivePermissions() {
         ? `${remaining} (${thrown} thrown)` : String(e.quantity ?? 0);
       const shelf = Number(e.shelf_remaining || 0);
       const back = Number(e.backstock_remaining || 0);
-      const cells = [
-        { text: e._status, className: "status-cell", label: "" },
-        { text: e.expiration_date, label: "" },
-        { text: e.upc, label: "" },
-        { text: e.title || "(unknown product)", className: e.title ? "" : "empty-title", label: "" },
-        { text: e.brand || "", label: "" },
-        { text: e.category || "", label: "" },
-        { text: stockText, className: "stock", label: "Stock" },
-        { text: `S ${shelf} · B ${back}`, className: "shelfback", label: "Shelf / Back" },
-        { text: e.note || "", className: "note-cell", label: "Note" },
-        { text: e.source_db || "", label: "Source" },
-        { text: formatLogged(e.recorded_at), label: "Logged" },
-      ];
-      for (const c of cells) {
+      const cells = {
+        status: { text: e._status, className: "status-cell", label: "" },
+        expires: { text: e.expiration_date, label: "" },
+        upc: { text: e.upc, label: "" },
+        title: { text: e.title || "(unknown product)", className: e.title ? "" : "empty-title", label: "" },
+        brand: { text: e.brand || "", label: "" },
+        category: { text: e.category || "", label: "" },
+        stock: { text: stockText, className: "stock", label: "Stock" },
+        shelfback: { text: `S ${shelf} · B ${back}`, className: "shelfback", label: "Shelf / Back" },
+        note: { text: e.note || "", className: "note-cell", label: "Note" },
+        source: { text: e.source_db || "", label: "Source" },
+        logged: { text: formatLogged(e.recorded_at), label: "Logged" },
+      };
+      for (const col of visibleOrderedColumns()) {
+        const c = cells[col.key];
+        if (!c) continue;
         const td = document.createElement("td");
         if (c.className) td.className = c.className;
         td.dataset.label = c.label || "";
@@ -3500,8 +3626,7 @@ function effectivePermissions() {
     el.reportBtn.addEventListener("click", openReport);
     el.sendEmailBtn.addEventListener("click", sendReportEmail);
     el.recipientsBtn.addEventListener("click", openRecipientsModal);
-    el.modeDeliveryBtn.addEventListener("click", () => setScanMode("delivery"));
-    el.modeInventoryBtn.addEventListener("click", () => setScanMode("inventory"));
+    if (el.modeSelect) el.modeSelect.addEventListener("change", () => setScanMode(el.modeSelect.value));
     if (el.entryQty) el.entryQty.addEventListener("input", updateEntryStockInfo);
     if (el.entryShelfQty) el.entryShelfQty.addEventListener("input", updateEntryStockInfo);
     if (el.entryBackQty) el.entryBackQty.addEventListener("input", updateEntryStockInfo);
@@ -3510,6 +3635,7 @@ function effectivePermissions() {
     el.checkBackBtn.addEventListener("click", () => checkChooseLocation("backstock"));
     el.checkTotalBackBtn.addEventListener("click", checkTotalBack);
     el.checkTotalNextBtn.addEventListener("click", checkSubmitTotal);
+    if (el.checkCancelMobileBtn) el.checkCancelMobileBtn.addEventListener("click", closeModal);
     el.checkTotalInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); checkSubmitTotal(); }
     });
@@ -3527,9 +3653,40 @@ function effectivePermissions() {
     el.recipientsCancelBtn.addEventListener("click", closeModal);
     el.recipientsSaveBtn.addEventListener("click", saveRecipients);
     el.refreshBtn.addEventListener("click", async () => {
-      try { await loadData(); notice("Refreshed."); }
-      catch (err) { notice(`Refresh failed: ${err.message}`, true); }
+      try { await loadData(); notice("Reloaded."); }
+      catch (err) { notice(`Reload failed: ${err.message}`, true); }
     });
+    if (el.columnsPanel) {
+      el.columnsPanel.addEventListener("click", (ev) => {
+        const toggle = ev.target && ev.target.closest ? ev.target.closest("[data-column-toggle]") : null;
+        if (toggle) {
+          ev.preventDefault();
+          const key = toggle.getAttribute("data-column-toggle");
+          setColumnHidden(key, !state.hiddenColumns.has(key));
+          return;
+        }
+        if (ev.target && ev.target.closest && ev.target.closest("#showAllColsBtn")) {
+          ev.preventDefault();
+          showAllColumns();
+          return;
+        }
+        if (ev.target && ev.target.closest && ev.target.closest("#resetColsBtn")) {
+          ev.preventDefault();
+          resetColumns();
+        }
+      });
+    }
+    if (el.syncNowBtn) el.syncNowBtn.addEventListener("click", async () => {
+      try {
+        await flushOutbox();
+        await refreshCatalogCache();
+        await loadData({ quiet: true });
+        notice("Synced.");
+      } catch (err) {
+        notice(`Sync failed: ${err.message}`, true);
+      }
+    });
+    if (el.showThrownBtn) el.showThrownBtn.addEventListener("click", () => toggleQuickFilter("thrown"));
     el.exportCsvBtn.addEventListener("click", () => exportData("csv"));
     el.exportJsonBtn.addEventListener("click", () => exportData("json"));
     if (el.exportSelCsvBtn) el.exportSelCsvBtn.addEventListener("click", () => exportSelectedData("csv"));
@@ -3636,7 +3793,8 @@ function effectivePermissions() {
       "auditCancelBtn", "auditSaveBtn",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
       "trashModal", "trashSummary", "trashList", "trashEmpty", "trashError", "trashCloseBtn", "trashRestoreBtn",
-      "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "scanModeHint",
+      "sendEmailBtn", "recipientsBtn", "modeSelect", "scanModeHint", "showThrownBtn", "syncNowBtn",
+      "columnsMenu", "columnsPanel",
       "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "exportSelCsvBtn", "exportSelJsonBtn",
       "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn", "chipThrownBtn",
       "clearFiltersBtn", "matchCount", "dashboardFilterHint",
@@ -3660,7 +3818,7 @@ function effectivePermissions() {
       "checkStepLocation", "checkStepTotal", "checkStepLots", "checkStepConfirm",
       "checkConfirmSummary", "checkConfirmBackBtn", "checkConfirmSaveBtn",
       "checkShelfBtn", "checkBackBtn", "checkTotalLabel", "checkTotalInput",
-      "checkTotalBackBtn", "checkTotalNextBtn", "checkLotsHeading",
+      "checkTotalBackBtn", "checkTotalNextBtn", "checkCancelMobileBtn", "checkLotsHeading",
       "checkProgress", "checkDate", "checkQty", "checkRemoveBtn", "checkAddBtn",
       "checkLotsList", "checkError", "checkCancelBtn",
       "recipientsModal", "recipientsSource", "recipientsList",
@@ -3745,12 +3903,14 @@ function effectivePermissions() {
 
   async function init() {
     cacheElements();
+    restoreColumnPrefs();
     const savedQuick = readLocal(QUICK_FILTERS_KEY, []);
     state.quickFilters = new Set(
       Array.isArray(savedQuick)
         ? savedQuick.filter((k) => ["expiring", "expired", "backstock", "shelf", "thrown"].includes(k))
         : []);
     buildHeader();
+    buildColumnsMenu();
     initMobileCamera();
     populateMobileSort();
     bindEvents();

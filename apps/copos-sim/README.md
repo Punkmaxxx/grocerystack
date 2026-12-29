@@ -80,9 +80,7 @@ bars):
   sale windows + tax + member discount, reports, counts, price editor, store
   constants, CoPOS file exports, TXT/ITMCAT/IPTMP/XLSX imports (browser XLSX
   reader, chunked uploads) and a shared login cookie with the other site apps.
-- **Web limits** — no TLOG/sale-file/movement/location import, merge screen or
-  backup download; one tax rate for all taxable classes; cloud D1 replaces the
-  local `copos-sim.db`. The desktop app in this repo remains the full local
+- **Web parity update (2026-12-28)** — web simulator now matches desktop reports (movement/returns/missing-cost/on-sale), exports movement + TLOG, imports sale (SA######.TXT) and location files, merge items/categories, replace text, 8.9 price/sale file processing, JSON backup download, disk usage, item count, department list, desktop-congruent menu labels and informational scope pages. Remaining platform differences: backup is a JSON snapshot (not SQLite) and movement/TLOG are export/report outputs, not import files; one tax rate for all taxable classes; cloud D1 replaces the local `copos-sim.db`. The desktop app in this repo remains the full local
   SQLite path (PySide6 GUI by default, legacy Tk escape hatch; the XLSX reader
   is mirrored in `spoilage-tracker/web/public/co-pos/lib/xlsx.js`). Web implementation and
   API docs live in `spoilage-tracker/web/README.md` → "CoPOS area".

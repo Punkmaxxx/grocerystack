@@ -25,7 +25,7 @@ const MAPPING_KEY = "copos_bridge_mapping_v1";
 
 const state = {
   session: null, catalog: null, selectedDbs: new Set(),
-  mapping: { categories: {} },
+  mapping: { categories: {} }, selectedMappingCategory: null,
   exportResult: null, previewKey: "categories",
   tab: "export",
   importData: null, importPlan: null, countsPreview: null,
@@ -132,7 +132,7 @@ function renderMappingTable() {
     body.innerHTML = `<tr><td colspan="7" class="wrap-more">No categorized products in the cloud catalog yet. The export will use Uncategorized defaults.</td></tr>`;
     return;
   }
-  body.innerHTML = entries.map(([name, e]) => `<tr data-cat="${esc(name)}">
+  body.innerHTML = entries.map(([name, e]) => `<tr data-cat="${esc(name)}" class="${state.selectedMappingCategory === name ? "selected" : ""}" tabindex="0">
     <td class="cat-name" title="${esc(name)}">${esc(name)}</td>
     <td>${mapInput(name, "code", e.code, 8, "text")}</td>
     <td>${mapInput(name, "description", e.description, 30, "text")}</td>
@@ -141,6 +141,15 @@ function renderMappingTable() {
     <td>${mapSelect(name, "random_weight", e.random_weight, ["Y", "N"], "56px")}</td>
     <td>${mapInput(name, "margin", e.margin, 6, "number", "70px")}</td>
   </tr>`).join("");
+  body.querySelectorAll("tr[data-cat]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      state.selectedMappingCategory = tr.dataset.cat;
+      body.querySelectorAll("tr[data-cat]").forEach((x) => x.classList.toggle("selected", x === tr));
+    });
+  });
+  if (state.selectedMappingCategory && !entries.some(([name]) => name === state.selectedMappingCategory)) {
+    state.selectedMappingCategory = null;
+  }
   body.querySelectorAll("input[data-field], select[data-field]").forEach((el) => {
     const cat = el.dataset.cat, field = el.dataset.field;
     el.addEventListener("change", () => {
@@ -505,7 +514,7 @@ function renderImportFileSummary() {
     $("itemsImportOptions").classList.remove("hidden");
     renderTargetSelect();
     updateNewTargetVisibility();
-    $("planMeta").textContent = `${d.rows.length} row(s) parsed — Target dropdown follows checked databases; choose a single DB or Write selected databases for multi-write.`;
+    $("planMeta").textContent = `${d.rows.length} row(s) parsed — Target database for new items follows checked databases; choose a single DB or Write selected databases for multi-write.`;
     logLine(`Rows ready for bridge import: ${d.rows.length}.`);
   } else if (d.kind === "counts") {
     $("countsImportOptions").classList.remove("hidden");
@@ -550,12 +559,12 @@ function previewPlan() {
   const target = chosenTarget();
   if (target.isNew && !target.label) { notice("Enter a new target database label.", true); return; }
   const multi = target.mode === "selected";
-  if (multi && !target.slugs.length) { notice("Check at least one database in Databases to update / scope for Write selected databases.", true); return; }
+  if (multi && !target.slugs.length) { notice("Check at least one database in Databases to match/update (import scope) for Write selected databases.", true); return; }
   const options = {
     fields,
     overwrite: Boolean($("optOverwrite").checked),
     overwrite_qty: Boolean($("optOverwriteQty").checked),
-    apply_new: !Boolean($("optNoNew").checked),
+    apply_new: Boolean($("optCreateNew").checked),
     target_label: target.label,
     target_slug: multi ? "" : target.slug,
     target_only: !multi,
@@ -628,7 +637,7 @@ async function applyPlan() {
       : `target database "${options.target_label}"`;
     const msg = `Are you sure you want to write ${newRows} new items?\n\n` +
       `This will create ${newCodes} new CoPOS item(s) × ${Math.max(1, targets)} target(s) = ${newRows} new row(s) in ${targetDesc}.\n` +
-      `Tick "Do not create new items" to update existing products only.`;
+      `Tick "Create new items" to create missing products in the target database; leave it unticked to update existing products only.`;
     if (!window.confirm(msg)) {
       logLine("Import cancelled — new items confirmation declined.");
       notice("Import cancelled — no changes applied.");
@@ -674,7 +683,7 @@ async function previewDailyMovement() {
   const d = state.importData;
   if (!d || d.kind !== "daily_movement") return;
   const scope = [...state.selectedDbs];
-  if (!scope.length) { notice("Select at least one database in '2. Databases to update'.", true); return; }
+  if (!scope.length) { notice("Select at least one database in '2. Databases to match/update (import scope)'.", true); return; }
   if (!canWrite()) { notice("Preview/apply daily movement requires inventory write permission.", true); return; }
   try {
     logLine("Previewing daily movement against cloud inventory…");
@@ -784,7 +793,7 @@ function previewCounts() {
   if (!state.importData || state.importData.kind !== "counts") return;
   try {
     const scope = [...state.selectedDbs];
-    if (!scope.length) { notice("Select at least one database in '2. Databases to update'.", true); return; }
+    if (!scope.length) { notice("Select at least one database in '2. Databases to match/update (import scope)'.", true); return; }
     const result = compareCounts(state.importData.rows, state.catalog, { db_slugs: scope });
     state.countsPreview = result;
     state.countsDbSlugs = scope;
@@ -1244,6 +1253,33 @@ function bindEventsOnce() {
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
   });
+  $("editMappingBtn").addEventListener("click", () => {
+    const category = state.selectedMappingCategory;
+    if (!category) { notice("Select a category row in the mapping table to edit it.", true); return; }
+    const input = document.querySelector(`#mapBody tr[data-cat="${CSS.escape(category)}"] input[data-field="code"]`);
+    if (!input) { notice("Category row not editable.", true); return; }
+    input.focus();
+    input.select();
+    notice(`Editing mapping for ${category} — code/description/dept/food/rw/margin cells are editable inline.`);
+  });
+  $("autoMapNewBtn").addEventListener("click", () => {
+    const entries = mergedMappingEntries();
+    let added = 0;
+    if (!state.mapping.categories) state.mapping.categories = {};
+    for (const [name, entry] of entries) {
+      if (!state.mapping.categories[name]) {
+        state.mapping.categories[name] = {
+          code: entry.code, description: entry.description, department: entry.department,
+          food: entry.food, random_weight: entry.random_weight, margin: entry.margin,
+        };
+        added += 1;
+      }
+    }
+    saveMapping();
+    renderMappingTable();
+    invalidateExport();
+    notice(`Auto-mapped ${added} new categories; mapping saved in this browser.`);
+  });
   $("autoMapBtn").addEventListener("click", () => {
     state.mapping = { categories: {} };
     saveMapping();
@@ -1274,7 +1310,7 @@ function bindEventsOnce() {
   $("fieldsVendorsBtn").addEventListener("click", () => setFieldChecks(["vendor"]));
   $("fieldsCostsBtn").addEventListener("click", () => setFieldChecks(["cost"]));
   $("fieldsPricesBtn").addEventListener("click", () => setFieldChecks(["price"]));
-  for (const el of document.querySelectorAll("#fieldChecks input[data-field], #optOverwrite, #optOverwriteQty, #optNoNew, #newTargetInput")) {
+  for (const el of document.querySelectorAll("#fieldChecks input[data-field], #optOverwrite, #optOverwriteQty, #optCreateNew, #newTargetInput")) {
     el.addEventListener("change", () => clearPlan());
   }
   $("previewPlanBtn").addEventListener("click", previewPlan);

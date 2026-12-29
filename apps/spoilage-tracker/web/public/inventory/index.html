@@ -81,13 +81,14 @@
           <div class="menu-panel">
             <button id="newDbBtn" class="btn menu-item" type="button">+ New database…</button>
             <button id="manageDbBtn" class="btn menu-item" type="button">Edit databases…</button>
+            <div class="menu-sep"></div>
             <button id="bulkCatBtn" class="btn menu-item" type="button" disabled title="Move selected products to another aisle database (and optionally change discontinued status)">Move to:…</button>
           </div>
         </details>
         <details class="menu-btn" id="syncMenu">
           <summary class="btn">Sync ▾</summary>
           <div class="menu-panel">
-            <button id="syncDataBtn" class="btn sync-data-btn menu-item" type="button" title="Sync local catalog copy with the cloud catalog: add local new items, bring cloud new items, merge both ways, or wipe local and refresh from cloud">Sync Data…</button>
+            <button id="syncDataBtn" class="btn sync-data-btn menu-item" type="button" title="Sync local catalog copy with the cloud catalog: add local new items, bring cloud new items, merge both ways, or wipe local and refresh from cloud">Sync Data</button>
             <button id="refreshBtn" class="btn menu-item" type="button">↻ Refresh</button>
           </div>
         </details>
@@ -95,24 +96,30 @@
           <summary class="btn">Product ▾</summary>
           <div class="menu-panel">
             <button id="editBtn" class="btn menu-item" type="button" disabled>Details…</button>
-            <button id="qtyPlusBtn" class="btn menu-item" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
-            <button id="qtyMinusBtn" class="btn menu-item" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
-            <button id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>
-            <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
-            <button id="relookupBtn" class="btn menu-item" type="button" disabled title="Re-lookup all selected products">↻ Re-lookup selected</button>
-            <button id="showNotFoundBtn" class="btn menu-item" type="button" aria-pressed="false" title="Unknown (not found) products are hidden from the normal view; toggle on to show only those unknown products">Show not found products (0)</button>
-            <button id="coposPopulateBtn" class="btn menu-item" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
+            <button id="manualAddBtn" class="btn menu-item" type="button" disabled title="Add a product by hand">+ Add product…</button>
             <div class="menu-sep"></div>
-            <button id="exportCsvBtn" class="btn menu-item" type="button">Export CSV…</button>
-            <button id="exportJsonBtn" class="btn menu-item" type="button">Export JSON…</button>
+            <button id="exportCsvBtn" class="btn menu-item" type="button">Export as CSV…</button>
+            <button id="exportJsonBtn" class="btn menu-item" type="button">Export as JSON…</button>
             <button id="exportSelCsvBtn" class="btn menu-item" type="button" disabled>Export selected as CSV…</button>
             <button id="exportSelJsonBtn" class="btn menu-item" type="button" disabled>Export selected as JSON…</button>
+            <div class="menu-sep"></div>
+            <button id="bulkQtyBtn" class="btn menu-item" type="button" disabled title="Set the same quantity on hand for all selected products">Edit quantity in bulk…</button>
+            <button id="qtyPlusBtn" class="btn menu-item" type="button" disabled title="Add 1 to quantity on hand for all selected products">+1 Qty</button>
+            <button id="qtyMinusBtn" class="btn menu-item" type="button" disabled title="Subtract 1 from quantity on hand for all selected products">−1 Qty</button>
+            <button id="markDiscontinuedBtn" class="btn menu-item" type="button" disabled title="Mark all selected products discontinued (kept in database)">Mark discontinued (selected)</button>
+            <button id="clearDiscontinuedBtn" class="btn menu-item" type="button" disabled title="Clear the discontinued flag for all selected products">Clear discontinued (selected)</button>
+            <button id="markManualBtn" class="btn menu-item" type="button" disabled title="Mark all selected products manually populated">Mark manually populated (selected)</button>
+            <button id="clearManualBtn" class="btn menu-item" type="button" disabled title="Clear the manually populated flag for all selected products">Clear manually populated (selected)</button>
+            <div class="menu-sep"></div>
+            <button id="showNotFoundBtn" class="btn menu-item" type="button" aria-pressed="false" title="Unknown (not found) products are hidden from the normal view; toggle on to show only those unknown products">Show not found products (0)</button>
           </div>
         </details>
         <details class="menu-btn" id="toolsMenu">
           <summary class="btn">Tools ▾</summary>
           <div class="menu-panel" id="toolsMenuPanel">
             <button id="dataQualityBtn" class="btn menu-item" type="button" title="Data quality reports: duplicate UPCs across aisles, missing vendor/cost/category, GS1 validation, bulk enrichment preview">Data quality…</button>
+            <button id="coposPopulateBtn" class="btn menu-item" type="button" disabled title="Look up UPCs in the CoPOS source database and selectively populate this inventory product">Populate from CoPOS…</button>
+            <div class="menu-sep"></div>
             <button id="undoBtn" class="btn menu-item" type="button" title="List your last 10 edits in this database and selectively undo one or more">Undo changes…</button>
           </div>
         </details>
@@ -130,7 +137,12 @@
             <button id="auditProductBtn" class="btn audit-btn audit-product-btn menu-item" type="button" aria-pressed="false" title="Audit product catalog mode: scan against the existing database; existing UPCs are ignored (quantity unchanged), new UPCs are added once and queued for lookup (green = new catalog item)">Audit product catalog</button>
             <button id="inventoryAuditBtn" class="btn audit-inventory-btn menu-item" type="button" aria-pressed="false" title="Audit inventory mode: scanning an item in the current database opens a units-on-hand popup; review the count and confirm the override">Audit inventory</button>
             <button id="anomaliesBtn" class="btn anomalies-btn menu-item" type="button" title="Show audit anomalies split into missing tags and new catalog items">Anomalies</button>
+            <button id="resetAuditBtn" class="btn menu-item" type="button" title="Clear all audit seen/new marks for the selected database">Reset audit marks</button>
           </div>
+        </details>
+        <details class="menu-btn" id="columnsMenu">
+          <summary class="btn">Columns</summary>
+          <div class="menu-panel" id="columnsPanel"></div>
         </details>
       </div>
     </div>
@@ -143,10 +155,10 @@
     <div class="rule"></div>
 
     <div class="scan-row">
-      <label for="scanInput">Scan product UPC/EAN:</label>
+      <label for="scanInput">Scan or enter UPC/EAN:</label>
       <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
              autocapitalize="off" spellcheck="false" placeholder="Scan barcode or type digits + Enter">
-      <button id="scanBtn" class="btn primary" type="button">Enter</button>
+      <button id="scanBtn" class="btn primary" type="button">Add</button>
       <button id="cameraScanBtn" class="btn primary camera-scan-btn" type="button" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
         Scan with camera
@@ -158,6 +170,29 @@
       <label for="searchInput">Search:</label>
       <input id="searchInput" type="search" autocomplete="off"
              placeholder="UPC, product, brand, vendor, category, size">
+      <span id="matchCount" class="hint"></span>
+      <label for="bulkCategorySelect">Category:</label>
+      <select id="bulkCategorySelect" class="bulk-category-select" disabled aria-label="Set category for selected products" title="Set the category for all selected products"></select>
+      <button id="relookupBtn" class="btn" type="button" disabled title="Re-lookup selected products">↻ Re-lookup</button>
+      <button id="deleteBtn" class="btn danger" type="button" disabled title="Delete selected products">⌫ Delete</button>
+      <details class="menu-btn" id="bulkMenu">
+        <summary class="btn">Bulk ▾</summary>
+        <div class="menu-panel">
+          <div class="menu-sep"></div>
+          <details class="menu-sub" id="bulkCategoryMenu">
+            <summary class="btn menu-item">Set category</summary>
+            <div class="bulk-category-list" id="bulkCategoryList"></div>
+          </details>
+          <button id="bulkMarkDiscontinuedBtn" class="btn menu-item" type="button" disabled>Mark discontinued (selected)</button>
+          <button id="bulkClearDiscontinuedBtn" class="btn menu-item" type="button" disabled>Clear discontinued (selected)</button>
+          <button id="bulkMarkManualBtn" class="btn menu-item" type="button" disabled>Mark manually populated (selected)</button>
+          <button id="bulkClearManualBtn" class="btn menu-item" type="button" disabled>Clear manually populated (selected)</button>
+          <div class="menu-sep"></div>
+          <button id="exportSelCsvBulkBtn" class="btn menu-item" type="button" disabled>Export selected as CSV…</button>
+          <button id="exportSelJsonBulkBtn" class="btn menu-item" type="button" disabled>Export selected as JSON…</button>
+          <button id="moveToBulkBtn" class="btn menu-item" type="button" disabled>Move to:…</button>
+        </div>
+      </details>
     </div>
     <div class="chip-row" aria-label="Quick filters">
       <span class="hint">Quick filters:</span>
@@ -167,7 +202,6 @@
       <button id="chipNegativeBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Show only products with negative quantity on hand (over-sold / bad movement)">Negative (0)</button>
       <button id="chipDiscontinuedBtn" class="btn filter-chip" type="button" aria-pressed="false" title="Products flagged discontinued">Discontinued</button>
       <button id="clearFiltersBtn" class="btn" type="button">Clear filters</button>
-      <span id="matchCount" class="hint"></span>
     </div>
     <div class="mobile-sort-row" id="mobileSortRow">
       <label for="mobileSortSelect">Sort</label>
@@ -266,6 +300,67 @@
   </div>
 
   <!-- New database modal -->
+  <!-- Add product manually modal (desktop ManualAddDialog parity) -->
+  <div id="manualAddModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="manualAddTitle">
+    <div class="modal-card card inventory-modal">
+      <h2 id="manualAddTitle">Add product manually</h2>
+      <p class="hint">Enter a UPC/EAN and product details by hand. Leave shelf/back blank to derive them from quantity on hand.</p>
+      <form id="manualAddForm" novalidate>
+        <div class="form-grid">
+          <label>UPC/EAN
+            <input id="maUpc" type="text" inputmode="numeric" autocomplete="off" required>
+          </label>
+          <label>Product name
+            <input id="maTitle" type="text" autocomplete="off">
+          </label>
+          <label>Brand
+            <input id="maBrand" type="text" autocomplete="off">
+          </label>
+          <label>Vendor
+            <input id="maVendor" type="text" autocomplete="off">
+          </label>
+          <label>Category
+            <select id="maCategory"></select>
+          </label>
+          <label>Size
+            <input id="maSize" type="text" autocomplete="off">
+          </label>
+          <label>SRP
+            <input id="maSrp" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+          </label>
+          <label>Cost
+            <input id="maCost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+          </label>
+          <label>Shelf stock
+            <input id="maShelf" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric" placeholder="= quantity">
+          </label>
+          <label>Back stock
+            <input id="maBack" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric" placeholder="0">
+          </label>
+          <label>Quantity on hand
+            <input id="maQuantity" type="number" min="-100000000" max="100000000" step="1" inputmode="numeric" value="0">
+          </label>
+          <label class="span-2 check-field">
+            <input id="maDiscontinued" type="checkbox">
+            <span>Discontinued / no longer available — keep in database</span>
+          </label>
+          <label class="span-2 check-field">
+            <input id="maManuallyPopulated" type="checkbox">
+            <span>Manually populated — hide the Found / Not found highlight in the main table</span>
+          </label>
+          <label class="span-2">Description
+            <textarea id="maDescription" rows="2"></textarea>
+          </label>
+        </div>
+        <div id="maError" class="error" role="alert"></div>
+        <div class="modal-buttons">
+          <button id="maCancel" class="btn" type="button">Cancel</button>
+          <button id="maSave" class="btn primary" type="submit">Add product</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="newDbModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="newDbTitle">
     <div class="modal-card card">
       <h2 id="newDbTitle">New database</h2>

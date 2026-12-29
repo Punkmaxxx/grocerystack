@@ -317,6 +317,6 @@ test("spoilage Trash can and hidden thrown-away filter are shipped on web", () =
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v69|groceryslim-shell-v18)"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v71|groceryslim-shell-v20)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });

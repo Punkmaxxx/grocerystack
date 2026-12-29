@@ -67,7 +67,13 @@
       </div>
 
       <div class="card panel-card">
-        <div class="panel-title"><h2>2. Category mapping</h2><button id="autoMapBtn" class="btn" type="button">Reset auto codes</button></div>
+        <div class="panel-title"><h2>2. Category mapping</h2>
+          <span>
+            <button id="autoMapNewBtn" class="btn" type="button">Auto-map new</button>
+            <button id="autoMapBtn" class="btn" type="button">Reset auto codes</button>
+            <button id="editMappingBtn" class="btn" type="button" title="Select a category row, then edit its mapping cells inline">Edit selected mapping…</button>
+          </span>
+        </div>
         <p class="hint">CoPOS category codes are max 8 chars; descriptions max 30. Auto codes are deterministic (uppercase, unique). Edit any cell to override; mapping is saved in this browser.</p>
         <div class="table-scroll">
           <table class="map-table">
@@ -82,8 +88,8 @@
         <div class="options-row">
           <label>File prefix <input id="prefixInput" class="input" type="text" value="001" maxlength="12" style="width:90px"></label>
           <label class="check-label"><input id="writePricing" type="checkbox" checked> Write IPTMP pricing file</label>
-          <button id="generateBtn" class="btn primary" type="button">Generate CoPOS files</button>
-          <button id="downloadZipBtn" class="btn" type="button" disabled>Download ZIP (all files)</button>
+          <button id="generateBtn" class="btn primary" type="button">Generate CoPOS files…</button>
+          <button id="downloadZipBtn" class="btn" type="button" disabled>Save ZIP…</button>
         </div>
         <div id="exportSummary" class="summary-grid"></div>
         <div id="exportWarnings" class="warnings"></div>
@@ -111,13 +117,13 @@
         <div id="importFileSummary" class="summary-grid"></div>
       </div>
       <div class="card panel-card" id="importScopeCard">
-        <div class="panel-title"><h2>2. Databases to update / scope</h2></div>
-        <p class="hint">Checked databases populate the <strong>Target dropdown in section 3</strong> and are used for <strong>counts</strong> compare/apply and Export → CoPOS. Choose one database in the dropdown for single-target matching/writes, or choose <strong>Write selected databases</strong> to update <strong>all checked databases at once</strong>. New items follow the same choice (turn on Do not create new items to update existing rows only).</p>
+        <div class="panel-title"><h2>2. Databases to match/update (import scope)</h2></div>
+        <p class="hint">Checked databases populate the <strong>Target database for new items</strong> dropdown and are used for <strong>counts</strong> compare/apply and Export → CoPOS. Choose one database in the dropdown for single-target matching/writes, or choose <strong>Write selected databases</strong> to update <strong>all checked databases at once</strong>. New items follow the same choice (leave "Create new items" unticked to update existing rows only).</p>
         <div id="importDbPicker" class="db-picker"></div>
         <div class="options-row">
           <button id="importDbAllBtn" class="btn small" type="button">Select all databases</button>
           <button id="importDbNoneBtn" class="btn small" type="button">Deselect all databases</button>
-          <span class="hint">Check databases here to make them available in the Target dropdown below (and for counts/export).</span>
+          <span class="hint">Check databases here to make them available in the Target database for new items dropdown below (and for counts/export).</span>
         </div>
       </div>
 
@@ -138,18 +144,18 @@
           <button id="fieldsCostsBtn" class="btn small" type="button">Costs only</button>
           <button id="fieldsPricesBtn" class="btn small" type="button">Prices only</button>
         </div>
-        <p class="hint">Field/heading-only import: untick fields you do not want touched. Matching still uses UPC/alt codes. Vendor Code → Vendor, Unit Cost → Cost, and Price fill empty fields and conflict when different — tick "Overwrite differing fields" to amend existing entries. To amend existing products only, also tick "Do not create new items". All item updates and new items go only to the database(s) selected here: a single chosen DB, or all checked DBs via Write selected databases.</p>
+        <p class="hint">Field/heading-only import: untick fields you do not want touched. Matching still uses UPC/alt codes. Vendor Code → Vendor, Unit Cost → Cost, and Price fill empty fields and conflict when different — tick "Overwrite existing fields" to amend existing entries. To amend existing products only, leave "Create new items" unticked. All item updates and new items go only to the database(s) selected here: a single chosen DB, or all checked DBs via Write selected databases.</p>
         <div class="options-row">
-          <label class="check-label"><input id="optOverwrite" type="checkbox"> Overwrite differing fields</label>
-          <label class="check-label"><input id="optOverwriteQty" type="checkbox"> Overwrite quantities (requires Qty selected)</label>
-          <label class="check-label"><input id="optNoNew" type="checkbox" checked> Do not create new items <span class="hint">(default — unchecking asks you to confirm the number of new items before Apply)</span></label>
-          <label>Import target (options follow checked databases above — pick one DB or Write selected databases):
+          <label class="check-label"><input id="optOverwrite" type="checkbox"> Overwrite existing fields</label>
+          <label class="check-label"><input id="optOverwriteQty" type="checkbox"> Overwrite quantities</label>
+          <label class="check-label"><input id="optCreateNew" type="checkbox"> Create new items <span class="hint">(off by default — ticking asks you to confirm the number of new items before Apply)</span></label>
+          <label>Target database for new items:
             <select id="targetSelect" class="input"></select>
           </label>
           <label id="newTargetWrap">New database label <input id="newTargetInput" class="input" type="text" value="copos-import" maxlength="60"></label>
         </div>
         <div class="options-row">
-          <button id="previewPlanBtn" class="btn primary" type="button">Preview import plan</button>
+          <button id="previewPlanBtn" class="btn primary" type="button">Preview import</button>
           <button id="applyPlanBtn" class="btn primary" type="button" disabled>Apply import</button>
           <span id="planMeta" class="hint"></span>
         </div>
@@ -175,7 +181,7 @@
         <p class="hint">Uses the CoPOS <strong>Source Daily Sales (Movement) By Item (Option 3.21)</strong> report. For matched cloud inventory rows, <strong>Qty Sold</strong> and <strong>Qty Spoiled</strong> are subtracted from on-hand stock (shelf first, then backstock); Qty Spoiled is also recorded as <strong># thrown away</strong> in Spoilage Tracker for every report item (including unmatched deli/service items), and tracked spoilage lots are reconciled to the new stock totals. Daily movement numbers are stored for suite reporting. Re-importing the same report period only applies changed quantities (delta), so a refreshed same-day report is safe.</p>
         <div class="options-row">
           <button id="previewDailyBtn" class="btn primary" type="button">Preview daily movement</button>
-          <button id="applyDailyBtn" class="btn primary" type="button" disabled>Apply daily movement to inventory &amp; spoilage</button>
+          <button id="applyDailyBtn" class="btn primary" type="button" disabled>Apply daily movement</button>
           <label class="check-label" title="Automatically add unmatched UPCs/PLUs from the report to the Default database for manual sorting.">
             <input type="checkbox" id="dailyAddDefault" checked> Add new UPCs to Default
           </label>

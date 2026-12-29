@@ -538,6 +538,12 @@ class InventoryMainWindow(QMainWindow):
             product_menu, "Edit quantity in bulk…",
             self.edit_selected_quantity_bulk,
             tooltip="Set quantity on hand to one number for all selected products")
+        self.qty_plus_action = add_menu_action(
+            product_menu, "+1 Qty", lambda: self._adjust_qty(1),
+            tooltip="Add 1 to quantity on hand for all selected products")
+        self.qty_minus_action = add_menu_action(
+            product_menu, "−1 Qty", lambda: self._adjust_qty(-1),
+            tooltip="Subtract 1 from quantity on hand for all selected products")
         self.archive_discontinued_action = add_menu_action(
             product_menu, "Mark discontinued (selected)",
             self._archive_discontinued_selected)
@@ -3073,10 +3079,12 @@ class InventoryMainWindow(QMainWindow):
             act = getattr(self, attr, None)
             if act is not None:
                 act.setEnabled(edit_ok)
-        if hasattr(self, "bulk_qty_action"):
-            self.bulk_qty_action.setEnabled(
-                bool(codes) and write_ok
-                and self._workflow_perm("canWriteInventory", True))
+        for attr in ("bulk_qty_action", "qty_plus_action", "qty_minus_action"):
+            act = getattr(self, attr, None)
+            if act is not None:
+                act.setEnabled(
+                    bool(codes) and write_ok
+                    and self._workflow_perm("canWriteInventory", True))
         export_ok = bool(codes) and self._workflow_perm("canExport", True)
         for attr in ("export_selected_csv_action",
                      "export_selected_json_action"):

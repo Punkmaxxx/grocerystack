@@ -83,6 +83,8 @@
             <button id="throwBtn" class="btn menu-item" type="button" disabled>Thrown away…</button>
             <button id="deleteBtn" class="btn menu-item" type="button" disabled>Delete</button>
             <button id="trashBtn" class="btn menu-item" type="button" disabled title="Deleted entries kept for 14 days — restore a deleted entry before it is permanently removed">Trash can…</button>
+            <button id="showThrownBtn" class="btn menu-item" type="button" aria-pressed="false" title="Off by default — fully thrown-away entries are hidden; turn on to show only those entries">Show thrown away (0)</button>
+            <div class="menu-sep"></div>
             <button id="auditBtn" class="btn menu-item" type="button" disabled title="Admin only — quick shelf/backstock recount">Audit stock…</button>
             <button id="undoBtn" class="btn undo-btn menu-item" type="button" title="List your last 10 spoilage edits and selectively undo one or more">Undo changes…</button>
           </div>
@@ -97,14 +99,19 @@
         <details class="menu-btn" id="dataMenu">
           <summary class="btn">Data ▾</summary>
           <div class="menu-panel" id="spoilToolsMenuPanel">
-            <button id="refreshBtn" class="btn menu-item" type="button">↻ Refresh</button>
-            <button id="reportBtn" class="btn menu-item" type="button">Expiring report…</button>
+            <button id="syncNowBtn" class="btn menu-item" type="button" title="Push/pull offline queued changes and refresh the spoilage list">Sync now</button>
+            <button id="refreshBtn" class="btn menu-item" type="button">↻ Reload</button>
             <div class="menu-sep"></div>
+            <button id="reportBtn" class="btn menu-item" type="button">Expiring report…</button>
             <button id="exportCsvBtn" class="btn menu-item" type="button">Export CSV…</button>
             <button id="exportJsonBtn" class="btn menu-item" type="button">Export JSON…</button>
             <button id="exportSelCsvBtn" class="btn menu-item" type="button" disabled>Export selected as CSV…</button>
             <button id="exportSelJsonBtn" class="btn menu-item" type="button" disabled>Export selected as JSON…</button>
           </div>
+        </details>
+        <details class="menu-btn" id="columnsMenu">
+          <summary class="btn">Columns</summary>
+          <div class="menu-panel" id="columnsPanel"></div>
         </details>
       </div>
     </div>
@@ -113,9 +120,11 @@
 
     <div class="scan-row">
       <span class="mode-toggle" role="group" aria-label="Check-in mode">
-        <span class="hint">Mode:</span>
-        <button id="modeDeliveryBtn" class="btn mode-btn active" type="button">Delivery check-in</button>
-        <button id="modeInventoryBtn" class="btn mode-btn" type="button">Inventory check</button>
+        <label for="modeSelect" class="hint">Mode:</label>
+        <select id="modeSelect" class="mode-select" aria-label="Check-in mode">
+          <option value="delivery">Delivery check-in</option>
+          <option value="inventory">Inventory check</option>
+        </select>
       </span>
       <label for="scanInput">Scan or enter UPC/EAN:</label>
       <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
@@ -318,8 +327,9 @@
         <label id="checkTotalLabel" for="checkTotalInput">How many total units did you count?</label>
         <input id="checkTotalInput" type="number" min="0" step="1" inputmode="numeric">
         <p class="hint">Enter the full physical count for this location (0 clears its stored lots).</p>
-        <div class="modal-buttons check-left">
+        <div class="modal-buttons check-total-actions">
           <button id="checkTotalBackBtn" class="btn" type="button">Back</button>
+          <button id="checkCancelMobileBtn" class="btn" type="button">Cancel check</button>
           <button id="checkTotalNextBtn" class="btn primary" type="button">Continue</button>
         </div>
       </div>

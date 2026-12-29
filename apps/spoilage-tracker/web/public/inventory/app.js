@@ -70,6 +70,8 @@
     permissions: null,
     role: "readonly",
     columnWidths: {},
+    columnOrder: COLUMNS.map((c) => c.key),
+    hiddenColumns: new Set(),
     quickFilters: new Set(),
   };
   const el = {};
@@ -92,6 +94,7 @@
   let dqLoading = false;
   let dqPreview = { proposals: [], selected: new Set(), targets: null, sourceSlug: null };
   let columnResizeClickGuardUntil = 0;
+  let bulkCategorySig = "";
   const METADATA_FIELD_IDS = ["pfTitle", "pfBrand", "pfVendor", "pfCategory",
     "pfGpc", "pfSize", "pfImage", "pfSrp", "pfCost",
     "pfDescription", "pfDiscontinued",
@@ -261,6 +264,13 @@ function effectivePermissions() {
         : (!p.canWriteInventory ? "Your role cannot write inventory"
           : "Look up UPCs in CoPOS and selectively populate fields (single product or pasted list)");
     }
+    if (el.manualAddBtn) {
+      el.manualAddBtn.disabled = !p.canWriteInventory || allView;
+      el.manualAddBtn.title = allView
+        ? "All databases view is read-only — choose one database to add products"
+        : (!p.canWriteInventory ? "Your role cannot add products"
+          : "Add a product by hand");
+    }
     if (el.scanInput) {
       el.scanInput.disabled = allView;
       el.scanInput.placeholder = allView
@@ -415,6 +425,7 @@ function effectivePermissions() {
   const MOBILE_VIEW_KEY = "inventory_mobile_view_v1";
   const QUICK_FILTERS_KEY = "inventory_quick_filters_v1";
   const COLUMN_WIDTHS_KEY = "inventory_column_widths_v1";
+  const COLUMN_PREFS_KEY = "inventory_column_prefs_v1";
   const MIN_COL_WIDTHS = {
     status: 64, upc: 92, title: 140, brand: 70, category: 88, size: 64,
     srp: 48, cost: 48, vendor: 58, stock: 42, last_scanned: 82, database: 72,
@@ -669,7 +680,130 @@ function effectivePermissions() {
   // Table column widths (drag a header edge; double-click resets that column)
   // -----------------------------------------------------------------------
   function columnVisible(key) {
+    if (state.hiddenColumns && state.hiddenColumns.has(key)) return false;
     return key !== "database" || isAllDatabasesView();
+  }
+
+  function orderedColumns() {
+    const byKey = new Map(COLUMNS.map((c) => [c.key, c]));
+    const out = [];
+    for (const key of state.columnOrder || []) {
+      const col = byKey.get(key);
+      if (col) { out.push(col); byKey.delete(key); }
+    }
+    for (const col of COLUMNS) {
+      if (byKey.has(col.key)) out.push(col);
+    }
+    return out;
+  }
+
+  function visibleOrderedColumns() {
+    return orderedColumns().filter((col) => columnVisible(col.key));
+  }
+
+  function saveColumnPrefs() {
+    writeLocal(COLUMN_PREFS_KEY, {
+      order: orderedColumns().map((c) => c.key),
+      hidden: [...(state.hiddenColumns || [])],
+    });
+  }
+
+  function restoreColumnPrefs() {
+    const saved = readLocal(COLUMN_PREFS_KEY, null);
+    const valid = new Set(COLUMNS.map((c) => c.key));
+    let order = COLUMNS.map((c) => c.key);
+    let hidden = new Set();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      if (Array.isArray(saved.order)) {
+        order = saved.order.filter((k) => valid.has(k));
+        for (const k of COLUMNS.map((c) => c.key)) if (!order.includes(k)) order.push(k);
+      }
+      if (Array.isArray(saved.hidden)) {
+        hidden = new Set(saved.hidden.filter((k) => valid.has(k)));
+      }
+    }
+    state.columnOrder = order;
+    state.hiddenColumns = hidden;
+  }
+
+  function buildColumnsMenu() {
+    if (!el.columnsPanel) return;
+    el.columnsPanel.textContent = "";
+    for (const col of orderedColumns()) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn menu-item";
+      btn.dataset.columnToggle = col.key;
+      const visible = columnVisible(col.key);
+      btn.setAttribute("aria-pressed", String(visible));
+      btn.textContent = `${visible ? "✓ " : "  "}${col.label}`;
+      btn.title = columnVisible(col.key)
+        ? (col.key === "database" ? "Database column is only shown in All databases view" : `Hide ${col.label} column`)
+        : `Show ${col.label} column`;
+      if (col.key === "database" && !isAllDatabasesView()) {
+        btn.disabled = true;
+      }
+      el.columnsPanel.appendChild(btn);
+    }
+    const sep = document.createElement("div");
+    sep.className = "menu-sep";
+    el.columnsPanel.appendChild(sep);
+    const showAll = document.createElement("button");
+    showAll.type = "button";
+    showAll.id = "showAllColsBtn";
+    showAll.className = "btn menu-item";
+    showAll.textContent = "Show all columns";
+    el.columnsPanel.appendChild(showAll);
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.id = "resetColsBtn";
+    reset.className = "btn menu-item";
+    reset.textContent = "Reset column order & widths";
+    el.columnsPanel.appendChild(reset);
+  }
+
+  function setColumnHidden(key, hidden) {
+    if (!COLUMNS.some((c) => c.key === key)) return;
+    if (key === "database" && !isAllDatabasesView()) {
+      state.hiddenColumns.delete(key);
+      return;
+    }
+    if (hidden) {
+      const visible = visibleOrderedColumns().filter((c) => c.key !== key);
+      if (!visible.length) {
+        notice("Keep at least one column visible.", true);
+        return;
+      }
+      state.hiddenColumns.add(key);
+    } else {
+      state.hiddenColumns.delete(key);
+    }
+    saveColumnPrefs();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
+  }
+
+  function showAllColumns() {
+    state.hiddenColumns.clear();
+    saveColumnPrefs();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
+  }
+
+  function resetColumns() {
+    state.columnOrder = COLUMNS.map((c) => c.key);
+    state.hiddenColumns.clear();
+    state.columnWidths = {};
+    saveColumnPrefs();
+    saveColumnWidths();
+    buildHeader();
+    updateHeader();
+    buildColumnsMenu();
+    render();
   }
 
   function savedColumnWidthsValid() {
@@ -804,7 +938,7 @@ function effectivePermissions() {
   // -----------------------------------------------------------------------
   function buildHeader() {
     el.headRow.textContent = "";
-    for (const col of COLUMNS) {
+    for (const col of visibleOrderedColumns()) {
       const th = document.createElement("th");
       th.dataset.col = col.key;
       if (col.numeric) th.classList.add("stock");
@@ -920,12 +1054,17 @@ function effectivePermissions() {
 
   function updateActionButtons() {
     pruneSelection();
+    syncBulkCategoryControls();
     if (isAllDatabasesView()) {
       el.editBtn.disabled = true;
       el.editBtn.title = "All databases view is read-only — choose one database to edit";
       el.deleteBtn.disabled = true;
-      el.deleteBtn.textContent = "Delete";
+      el.deleteBtn.textContent = "⌫ Delete";
       el.deleteBtn.title = "All databases view is read-only — choose one database to delete";
+      if (el.manualAddBtn) {
+        el.manualAddBtn.disabled = true;
+        el.manualAddBtn.title = "All databases view is read-only — choose one database to add products";
+      }
       if (el.qtyPlusBtn) {
         el.qtyPlusBtn.disabled = true;
         el.qtyPlusBtn.title = "All databases view is read-only — choose one database to amend quantities";
@@ -940,14 +1079,30 @@ function effectivePermissions() {
       }
       if (el.bulkCatBtn) {
         el.bulkCatBtn.disabled = true;
-        el.bulkCatBtn.textContent = "Move to:";
+        el.bulkCatBtn.textContent = "Move to:…";
         el.bulkCatBtn.title = "All databases view is read-only — choose one database to move products";
+      }
+      if (el.moveToBulkBtn) {
+        el.moveToBulkBtn.disabled = true;
+        el.moveToBulkBtn.title = "All databases view is read-only — choose one database to move products";
+      }
+      for (const btn of [el.markDiscontinuedBtn, el.clearDiscontinuedBtn,
+        el.markManualBtn, el.clearManualBtn, el.bulkMarkDiscontinuedBtn,
+        el.bulkClearDiscontinuedBtn, el.bulkMarkManualBtn, el.bulkClearManualBtn]) {
+        if (!btn) continue;
+        btn.disabled = true;
+        btn.title = "All databases view is read-only — choose one database to edit product flags";
       }
       if (el.relookupBtn) {
         el.relookupBtn.disabled = true;
         el.relookupBtn.classList.toggle("hidden", !(effectivePermissions()).canRelookup);
-        el.relookupBtn.textContent = "↻ Re-lookup selected";
+        el.relookupBtn.textContent = "↻ Re-lookup";
         el.relookupBtn.title = "All databases view is read-only — choose one database to re-lookup";
+      }
+      for (const btn of [el.exportSelCsvBtn, el.exportSelJsonBtn, el.exportSelCsvBulkBtn, el.exportSelJsonBulkBtn]) {
+        if (!btn) continue;
+        btn.disabled = true;
+        btn.title = "Choose one database to export products";
       }
       return;
     }
@@ -955,13 +1110,14 @@ function effectivePermissions() {
     const count = selected.length;
     const p = effectivePermissions();
     const canEdit = p.canEditProductMetadata || p.canAmendInventory;
+    const canMeta = !!p.canEditProductMetadata;
     el.editBtn.disabled = count !== 1 || !canEdit;
     el.editBtn.title = !canEdit ? "Your permission level cannot edit products"
       : (count > 1 ? "Select a single product to edit" : "");
     el.deleteBtn.disabled = count === 0 || !p.canDeleteInventory;
-    el.deleteBtn.textContent = count > 1 ? `Delete (${count})` : "Delete";
+    el.deleteBtn.textContent = "⌫ Delete";
     el.deleteBtn.title = p.canDeleteInventory
-      ? (count > 1 ? "Delete all selected products" : "")
+      ? (count > 1 ? `Delete all ${count} selected products` : "Delete the selected product")
       : "Admin permission required to delete";
     const canQty = !!p.canAmendInventory;
     if (el.qtyPlusBtn) {
@@ -983,26 +1139,35 @@ function effectivePermissions() {
           : "Set quantity on hand for the selected product");
     }
     if (el.bulkCatBtn) {
-      const canMeta = !!p.canEditProductMetadata;
       el.bulkCatBtn.disabled = count === 0 || !canMeta || state.bulkBusy;
-      el.bulkCatBtn.textContent = count > 1 ? `Move to: (${count})` : "Move to:";
+      el.bulkCatBtn.textContent = "Move to:…";
       el.bulkCatBtn.title = !canMeta ? "Admin permission required to move products between aisle databases"
         : (count ? "Move selected products to another aisle database (and optionally change discontinued status)"
           : "Select one or more products first");
+    }
+    if (el.moveToBulkBtn) {
+      el.moveToBulkBtn.disabled = count === 0 || !canMeta || state.bulkBusy;
+      el.moveToBulkBtn.title = el.bulkCatBtn ? el.bulkCatBtn.title : "";
+    }
+    for (const btn of [el.markDiscontinuedBtn, el.clearDiscontinuedBtn,
+      el.markManualBtn, el.clearManualBtn, el.bulkMarkDiscontinuedBtn,
+      el.bulkClearDiscontinuedBtn, el.bulkMarkManualBtn, el.bulkClearManualBtn]) {
+      if (!btn) continue;
+      btn.disabled = count === 0 || !canMeta || state.bulkBusy;
+      btn.title = !canMeta ? "Your permission level cannot edit product flags"
+        : (count === 0 ? "Select one or more products first" : "");
     }
     if (el.relookupBtn) {
       const show = Boolean(p.canRelookup);
       el.relookupBtn.classList.toggle("hidden", !show);
       el.relookupBtn.disabled = !show || count === 0 || state.relookupBusy;
-      el.relookupBtn.textContent = state.relookupBusy
-        ? "Re-lookup running…"
-        : (count > 1 ? `↻ Re-lookup selected (${count})` : "↻ Re-lookup selected");
+      el.relookupBtn.textContent = state.relookupBusy ? "Re-lookup running…" : "↻ Re-lookup";
       el.relookupBtn.title = !show ? "Admin permission required for re-lookup"
         : (count ? `Re-lookup ${count} selected product${count === 1 ? "" : "s"} online (queued one at a time)` : "Select one or more products to re-lookup");
     }
-    for (const btn of [el.exportSelCsvBtn, el.exportSelJsonBtn]) {
+    for (const btn of [el.exportSelCsvBtn, el.exportSelJsonBtn, el.exportSelCsvBulkBtn, el.exportSelJsonBulkBtn]) {
       if (!btn) continue;
-      btn.disabled = count === 0;
+      btn.disabled = count === 0 || state.bulkBusy;
       btn.title = count ? `Export ${count} selected product${count === 1 ? "" : "s"}` : "Select one or more products to export";
     }
   }
@@ -1418,11 +1583,8 @@ function effectivePermissions() {
         statusWrap.append(cb, statusText);
         statusTd.appendChild(statusWrap);
       }
-      tr.appendChild(statusTd);
-
       const upcTd = document.createElement("td");
       upcTd.textContent = p.upc;
-      tr.appendChild(upcTd);
 
       const titleTd = document.createElement("td");
       if (!p.title) titleTd.className = "empty-title";
@@ -1434,13 +1596,11 @@ function effectivePermissions() {
         badge.title = "Kept in the database; no longer carried. Uncheck in product details if available again.";
         titleTd.append(" ", badge);
       }
-      tr.appendChild(titleTd);
 
       const brandTd = document.createElement("td");
       brandTd.textContent = allView && isMobileUI() && !tableMode
         ? [p.brand, dbLabel(p.db_slug)].filter(Boolean).join(" · ")
         : (p.brand || "");
-      tr.appendChild(brandTd);
 
       const catTd = document.createElement("td");
       catTd.className = "cat-cell";
@@ -1478,27 +1638,22 @@ function effectivePermissions() {
         });
         catTd.appendChild(sel);
       }
-      tr.appendChild(catTd);
 
       const sizeTd = document.createElement("td");
       sizeTd.textContent = p.size || "";
-      tr.appendChild(sizeTd);
 
       const srpTd = document.createElement("td");
       srpTd.className = "stock";
       srpTd.textContent = formatPrice(p.srp);
-      tr.appendChild(srpTd);
 
       const costTd = document.createElement("td");
       costTd.className = "stock";
       costTd.textContent = formatPrice(p.cost);
-      tr.appendChild(costTd);
 
       const vendorTd = document.createElement("td");
       vendorTd.className = "vendor-col";
       vendorTd.textContent = p.vendor || "";
       if (p.vendor) vendorTd.title = p.vendor;
-      tr.appendChild(vendorTd);
 
       const qtyTd = document.createElement("td");
       qtyTd.className = "stock";
@@ -1508,17 +1663,23 @@ function effectivePermissions() {
         qtyTd.title = "Negative quantity on hand — over-sold / bad movement";
       }
       qtyTd.textContent = String(p.quantity_on_hand ?? 0);
-      tr.appendChild(qtyTd);
 
       const lastTd = document.createElement("td");
       lastTd.textContent = formatLogged(p.last_scanned_at);
-      tr.appendChild(lastTd);
 
       const dbTd = document.createElement("td");
       dbTd.className = "database-col";
       dbTd.textContent = p.db_slug ? dbLabel(p.db_slug) : "";
-      tr.appendChild(dbTd);
 
+      const cellsByKey = {
+        status: statusTd, upc: upcTd, title: titleTd, brand: brandTd,
+        category: catTd, size: sizeTd, srp: srpTd, cost: costTd,
+        vendor: vendorTd, stock: qtyTd, last_scanned: lastTd, database: dbTd,
+      };
+      for (const col of visibleOrderedColumns()) {
+        const cell = cellsByKey[col.key];
+        if (cell) tr.appendChild(cell);
+      }
       el.entriesBody.appendChild(tr);
     }
     const allCb = el.headRow.querySelector("#selectAllRows");
@@ -1623,7 +1784,7 @@ function effectivePermissions() {
       inventoryAudit = null;
     }
     resetAuditKeyRun();
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.manualAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.classList.add("hidden");
     }
     undoBusy = false;
@@ -1791,26 +1952,30 @@ function effectivePermissions() {
     }
   }
 
-  function categorySelectValue(category) {
-    const options = el.pfCategory;
-    options.textContent = "";
+  function fillCategorySelect(selectEl, category) {
+    if (!selectEl) return;
+    selectEl.textContent = "";
     const blank = document.createElement("option");
     blank.value = "";
     blank.textContent = "(no category)";
-    options.appendChild(blank);
+    selectEl.appendChild(blank);
     for (const c of state.categories) {
       const opt = document.createElement("option");
       opt.value = c;
       opt.textContent = c;
-      options.appendChild(opt);
+      selectEl.appendChild(opt);
     }
     if (category && !state.categories.includes(category)) {
       const opt = document.createElement("option");
       opt.value = category;
       opt.textContent = category;
-      options.appendChild(opt);
+      selectEl.appendChild(opt);
     }
-    options.value = category || "";
+    selectEl.value = category || "";
+  }
+
+  function categorySelectValue(category) {
+    fillCategorySelect(el.pfCategory, category);
   }
 
   function updateStockWarning() {
@@ -3071,6 +3236,358 @@ function effectivePermissions() {
   // -----------------------------------------------------------------------
   // Bulk quantity / category / discontinued operations
   // -----------------------------------------------------------------------
+  function closeOpenMenus() {
+    document.querySelectorAll("details.menu-btn[open], details.menu-sub[open]").forEach((d) => {
+      d.open = false;
+    });
+  }
+
+  function syncBulkCategoryControls() {
+    const cats = Array.from(new Set(state.categories || [])).sort((a, b) => a.localeCompare(b));
+    const sig = JSON.stringify(cats);
+    if (bulkCategorySig !== sig) {
+      if (el.bulkCategorySelect) {
+        el.bulkCategorySelect.textContent = "";
+        const mixed = document.createElement("option");
+        mixed.value = "__mixed__";
+        mixed.textContent = "—";
+        mixed.disabled = true;
+        el.bulkCategorySelect.appendChild(mixed);
+        const blank = document.createElement("option");
+        blank.value = "";
+        blank.textContent = "(no category)";
+        el.bulkCategorySelect.appendChild(blank);
+        for (const c of cats) {
+          const opt = document.createElement("option");
+          opt.value = c;
+          opt.textContent = c;
+          el.bulkCategorySelect.appendChild(opt);
+        }
+      }
+      if (el.bulkCategoryList) {
+        el.bulkCategoryList.textContent = "";
+        const mk = (value, label) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn menu-item";
+          btn.dataset.category = value;
+          btn.textContent = label;
+          el.bulkCategoryList.appendChild(btn);
+        };
+        mk("", "(no category)");
+        for (const c of cats) mk(c, c);
+      }
+      bulkCategorySig = sig;
+    }
+    const allView = isAllDatabasesView();
+    const perms = effectivePermissions();
+    const canMeta = allView ? false : Boolean(perms.canEditProductMetadata);
+    const products = allView ? [] : selectedProducts();
+    const count = products.length;
+    if (el.bulkCategorySelect) {
+      const values = [...new Set(products.map((p) => String(p.category || "")))];
+      const value = count === 0 ? "__mixed__" : (values.length === 1 ? values[0] : "__mixed__");
+      if (value && value !== "__mixed__"
+          && ![...el.bulkCategorySelect.options].some((o) => o.value === value)) {
+        const opt = document.createElement("option");
+        opt.value = value;
+        opt.textContent = value;
+        el.bulkCategorySelect.appendChild(opt);
+      }
+      el.bulkCategorySelect.value = value;
+      el.bulkCategorySelect.disabled = allView || count === 0 || !canMeta || state.bulkBusy;
+      el.bulkCategorySelect.title = allView
+        ? "All databases view is read-only — choose one database to change categories"
+        : (!canMeta ? "Admin permission required to change product categories"
+          : (!count ? "Select one or more products first" : "Set the category for all selected products"));
+    }
+    if (el.bulkCategoryList) {
+      for (const btn of el.bulkCategoryList.querySelectorAll("button[data-category]")) {
+        btn.disabled = allView || count === 0 || !canMeta || state.bulkBusy;
+        btn.title = allView ? "All databases view is read-only — choose one database to change categories"
+          : (!canMeta ? "Admin permission required to change product categories"
+            : (count ? `Set category for ${count} selected product${count === 1 ? "" : "s"}` : "Select one or more products first"));
+      }
+    }
+  }
+
+  async function setSelectedCategory(rawCategory) {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to change categories.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canEditProductMetadata) {
+      notice("Admin permission required to change product categories.", true);
+      return;
+    }
+    if (state.bulkBusy) return;
+    const target = String(rawCategory || "").trim();
+    if (target && !state.categories.includes(target)) {
+      notice("Choose a category from the preset list.", true);
+      return;
+    }
+    const products = selectedProducts();
+    if (!products.length) {
+      notice("Select at least one product first.", true);
+      return;
+    }
+    const changes = products.filter((p) => String(p.category || "") !== target);
+    if (!changes.length) {
+      notice(`No category changes (${products.length} selected product(s) already set).`);
+      return;
+    }
+    state.bulkBusy = true;
+    updateActionButtons();
+    let updated = 0, failed = 0, offlineQueued = 0;
+    try {
+      for (const p of changes) {
+        const oldCategory = p.category || "";
+        const path = `/api/inventory/products/${encodeURIComponent(p.upc)}?db=${encodeURIComponent(p.db_slug || state.dbSlug)}`;
+        const body = {
+          category: target, op_id: opId(), base_rev: Number(p.rev || 0),
+          base_fields: { category: oldCategory },
+        };
+        try {
+          const data = await api(path, { method: "PATCH", body });
+          replaceProductInState(data.product);
+          updated += 1;
+        } catch (err) {
+          if (err && err.offline) {
+            queueOp("PATCH", path, { category: target, op_id: opId() });
+            replaceProductInState({
+              ...p, category: target, updated_at: new Date().toISOString(),
+            });
+            updated += 1;
+            offlineQueued += 1;
+            continue;
+          }
+          if (err && err.status === 409 && err.conflict) {
+            notice(`Bulk category change stopped at ${p.upc}: ${err.message || "changed elsewhere"}.`, true);
+            failed += 1;
+            break;
+          }
+          notice(`Category update failed for ${p.upc}: ${err.message}`, true);
+          failed += 1;
+        }
+        if ((updated + failed) > 0 && (updated + failed) % 10 === 0) {
+          notice(`Updating categories… ${updated + failed}/${changes.length}`);
+        }
+      }
+    } finally {
+      state.bulkBusy = false;
+    }
+    recomputeStats();
+    render();
+    cacheState(state.dbSlug);
+    updateActionButtons();
+    if (updated) {
+      let msg = `Updated category to "${target || "(no category)"}" for ${updated} selected product(s)`;
+      if (failed) msg += ` (${failed} failed)`;
+      notice(msg + ".");
+    }
+    if (offlineQueued) {
+      notice(`Updated ${offlineQueued} product(s) offline — queued for sync.`);
+    }
+  }
+
+  async function runBulkFlagChange(field, value, label) {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to edit product flags.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canEditProductMetadata) {
+      notice("Admin permission required to edit product flags.", true);
+      return;
+    }
+    if (state.bulkBusy) return;
+    const products = selectedProducts();
+    if (!products.length) {
+      notice("Select at least one product first.", true);
+      return;
+    }
+    const target = value ? 1 : 0;
+    const changes = products.filter((p) => Number(p[field] || 0) !== target);
+    if (!changes.length) {
+      notice(`No changes — ${products.length} selected product(s) already ${target ? "marked" : "cleared"} ${label}.`);
+      return;
+    }
+    state.bulkBusy = true;
+    updateActionButtons();
+    let updated = 0, failed = 0, offlineQueued = 0;
+    try {
+      for (const p of changes) {
+        const oldValue = Number(p[field] || 0) ? 1 : 0;
+        const path = `/api/inventory/products/${encodeURIComponent(p.upc)}?db=${encodeURIComponent(p.db_slug || state.dbSlug)}`;
+        const body = {
+          [field]: target, op_id: opId(), base_rev: Number(p.rev || 0),
+          base_fields: { [field]: oldValue },
+        };
+        try {
+          const data = await api(path, { method: "PATCH", body });
+          replaceProductInState(data.product);
+          updated += 1;
+        } catch (err) {
+          if (err && err.offline) {
+            queueOp("PATCH", path, { [field]: target, op_id: opId() });
+            replaceProductInState({
+              ...p, [field]: target, updated_at: new Date().toISOString(),
+            });
+            updated += 1;
+            offlineQueued += 1;
+            continue;
+          }
+          if (err && err.status === 409 && err.conflict) {
+            notice(`Bulk ${label} change stopped at ${p.upc}: ${err.message || "changed elsewhere"}.`, true);
+            failed += 1;
+            break;
+          }
+          notice(`Failed to update ${label} for ${p.upc}: ${err.message}`, true);
+          failed += 1;
+        }
+        if ((updated + failed) > 0 && (updated + failed) % 10 === 0) {
+          notice(`Updating ${label}… ${updated + failed}/${changes.length}`);
+        }
+      }
+    } finally {
+      state.bulkBusy = false;
+    }
+    recomputeStats();
+    render();
+    cacheState(state.dbSlug);
+    updateActionButtons();
+    if (updated) {
+      let msg = target
+        ? `Marked ${updated} selected product(s) ${label}`
+        : `Cleared ${label} flag for ${updated} selected product(s)`;
+      if (failed) msg += ` (${failed} failed)`;
+      notice(msg + ".");
+    }
+    if (offlineQueued) {
+      notice(`Updated ${offlineQueued} product(s) offline — queued for sync.`);
+    }
+  }
+
+  function openManualAddModal() {
+    if (isAllDatabasesView()) {
+      notice("All databases view is read-only — choose one database to add products.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canWriteInventory) {
+      notice("Your role cannot add products.", true);
+      return;
+    }
+    state.modal = "manualAdd";
+    el.maError.textContent = "";
+    el.maUpc.value = String(el.scanInput ? el.scanInput.value : "").trim();
+    el.maTitle.value = "";
+    el.maBrand.value = "";
+    el.maVendor.value = "";
+    el.maSize.value = "";
+    el.maSrp.value = "";
+    el.maCost.value = "";
+    el.maShelf.value = "";
+    el.maBack.value = "";
+    el.maQuantity.value = "0";
+    el.maDescription.value = "";
+    el.maDiscontinued.checked = false;
+    el.maManuallyPopulated.checked = false;
+    fillCategorySelect(el.maCategory, "");
+    showModal(el.manualAddModal);
+    setTimeout(() => el.maUpc.focus(), 30);
+  }
+
+  async function submitManualAdd(ev) {
+    if (ev) ev.preventDefault();
+    if (isAllDatabasesView()) {
+      el.maError.textContent = "All databases view is read-only — choose one database to add products.";
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canWriteInventory) {
+      el.maError.textContent = "Your role cannot add products.";
+      return;
+    }
+    const upc = String(el.maUpc.value || "").trim();
+    if (!upc) {
+      el.maError.textContent = "Enter a UPC/EAN first.";
+      return;
+    }
+    if (!/^\d{4,24}$/.test(upc)) {
+      el.maError.textContent = "UPC/EAN must be 4-24 digits.";
+      return;
+    }
+    if (state.products.some((p) => p.upc === upc)) {
+      el.maError.textContent = `UPC ${upc} is already in '${dbLabel(state.dbSlug)}'.`;
+      return;
+    }
+    const parsePrice = (raw, name) => {
+      const s = String(raw || "").trim();
+      if (s === "") return { value: null };
+      if (!/^-?\d+(?:[.,]\d+)?$/.test(s)) {
+        return { error: `${name} must be a number (or left blank).` };
+      }
+      const n = Number(s.replace(",", "."));
+      if (!Number.isFinite(n)) return { error: `${name} must be a number (or left blank).` };
+      if (n < 0) return { error: `${name} cannot be negative.` };
+      return { value: Math.round(n * 1e6) / 1e6 };
+    };
+    const parseStock = (raw, name, blankValue) => {
+      const s = String(raw || "").trim();
+      if (s === "") return { value: blankValue };
+      if (!/^-?\d+$/.test(s)) return { error: `${name} must be a whole number.` };
+      const n = Number(s);
+      if (!Number.isSafeInteger(n) || n < -100000000 || n > 100000000) {
+        return { error: `${name} is out of range.` };
+      }
+      return { value: n };
+    };
+    const srp = parsePrice(el.maSrp.value, "SRP");
+    if (srp.error) { el.maError.textContent = srp.error; return; }
+    const cost = parsePrice(el.maCost.value, "Cost");
+    if (cost.error) { el.maError.textContent = cost.error; return; }
+    const qty = parseStock(el.maQuantity.value, "Quantity on hand", 0);
+    if (qty.error) { el.maError.textContent = qty.error; return; }
+    const shelf = parseStock(el.maShelf.value, "Shelf stock", null);
+    if (shelf.error) { el.maError.textContent = shelf.error; return; }
+    const back = parseStock(el.maBack.value, "Back stock", null);
+    if (back.error) { el.maError.textContent = back.error; return; }
+    el.maError.textContent = "";
+    el.maSave.disabled = true;
+    const body = {
+      db: state.dbSlug, upc,
+      title: String(el.maTitle.value || "").trim(),
+      brand: String(el.maBrand.value || "").trim(),
+      vendor: String(el.maVendor.value || "").trim(),
+      category: String(el.maCategory.value || ""),
+      size: String(el.maSize.value || "").trim(),
+      description: String(el.maDescription.value || "").trim(),
+      srp: srp.value, cost: cost.value,
+      quantity_on_hand: qty.value,
+      shelf_stock: shelf.value,
+      back_stock: back.value,
+      discontinued: el.maDiscontinued.checked ? 1 : 0,
+      manually_populated: el.maManuallyPopulated.checked ? 1 : 0,
+      op_id: opId(),
+    };
+    try {
+      const data = await api("/api/inventory/products", { method: "POST", body });
+      if (!data || !data.product) throw new Error("Product was not returned.");
+      closeModal();
+      upsertLocalProduct(data.product, true);
+      notice(`Added product ${upc} manually in ${dbLabel(state.dbSlug)} (qty ${data.product.quantity_on_hand ?? qty.value}).`);
+      if (el.scanInput) el.scanInput.value = "";
+    } catch (err) {
+      el.maError.textContent = err && err.offline
+        ? "Adding a product manually needs a connection."
+        : (err.message || "Could not add product.");
+    } finally {
+      el.maSave.disabled = false;
+    }
+  }
+
   async function runBulkQuantityChange(products, targetQtyFor, label) {
     state.bulkBusy = true;
     updateActionButtons();
@@ -4973,6 +5490,16 @@ function effectivePermissions() {
     el.inventoryAuditBtn.addEventListener("click", () => setInventoryAuditMode(!state.inventoryAuditMode));
     if (el.anomaliesBtn) el.anomaliesBtn.addEventListener("click", openAnomaliesModal);
     if (el.anomaliesCloseBtn) el.anomaliesCloseBtn.addEventListener("click", closeModal);
+    if (el.resetAuditBtn) el.resetAuditBtn.addEventListener("click", () => {
+      if (isAllDatabasesView()) {
+        notice("All databases view is read-only — choose one database to reset audit marks.", true);
+        return;
+      }
+      resetAuditMarks(state.dbSlug);
+      updateAuditLegend();
+      render();
+      notice(`Audit marks cleared for ${dbLabel(state.dbSlug)}.`);
+    });
     if (el.undoBtn) el.undoBtn.addEventListener("click", openUndoModal);
     if (el.undoCancelBtn) el.undoCancelBtn.addEventListener("click", closeModal);
     if (el.undoApplyBtn) el.undoApplyBtn.addEventListener("click", applyUndoSelected);
@@ -5067,7 +5594,66 @@ function effectivePermissions() {
     el.inventoryAuditModal.addEventListener("click", (ev) => {
       if (ev.target === el.inventoryAuditModal) cancelInventoryAudit();
     });
+    if (el.columnsPanel) {
+      el.columnsPanel.addEventListener("click", (ev) => {
+        const toggle = ev.target && ev.target.closest ? ev.target.closest("[data-column-toggle]") : null;
+        if (toggle) {
+          ev.preventDefault();
+          const key = toggle.getAttribute("data-column-toggle");
+          setColumnHidden(key, !state.hiddenColumns.has(key));
+          return;
+        }
+        if (ev.target && ev.target.closest && ev.target.closest("#showAllColsBtn")) {
+          ev.preventDefault();
+          showAllColumns();
+          return;
+        }
+        if (ev.target && ev.target.closest && ev.target.closest("#resetColsBtn")) {
+          ev.preventDefault();
+          resetColumns();
+        }
+      });
+    }
     el.searchInput.addEventListener("input", () => { state.query = el.searchInput.value; render(); });
+    if (el.bulkCategorySelect) {
+      el.bulkCategorySelect.addEventListener("change", () => {
+        const value = el.bulkCategorySelect.value;
+        if (value === "__mixed__") return;
+        closeOpenMenus();
+        setSelectedCategory(value);
+      });
+    }
+    if (el.bulkCategoryList) {
+      el.bulkCategoryList.addEventListener("click", (ev) => {
+        const btn = ev.target && ev.target.closest ? ev.target.closest("button[data-category]") : null;
+        if (!btn) return;
+        ev.preventDefault();
+        const category = btn.dataset.category || "";
+        closeOpenMenus();
+        setSelectedCategory(category);
+      });
+    }
+    if (el.manualAddBtn) el.manualAddBtn.addEventListener("click", openManualAddModal);
+    if (el.manualAddForm) {
+      el.manualAddForm.addEventListener("submit", submitManualAdd);
+    }
+    if (el.maCancel) el.maCancel.addEventListener("click", closeModal);
+    const attachBulkFlag = (buttons, field, value, label) => {
+      for (const btn of buttons) {
+        if (!btn) continue;
+        btn.addEventListener("click", () => {
+          closeOpenMenus();
+          runBulkFlagChange(field, value, label);
+        });
+      }
+    };
+    attachBulkFlag([el.markDiscontinuedBtn, el.bulkMarkDiscontinuedBtn], "discontinued", 1, "discontinued");
+    attachBulkFlag([el.clearDiscontinuedBtn, el.bulkClearDiscontinuedBtn], "discontinued", 0, "discontinued");
+    attachBulkFlag([el.markManualBtn, el.bulkMarkManualBtn], "manually_populated", 1, "manually populated");
+    attachBulkFlag([el.clearManualBtn, el.bulkClearManualBtn], "manually_populated", 0, "manually populated");
+    if (el.moveToBulkBtn) el.moveToBulkBtn.addEventListener("click", () => { closeOpenMenus(); openBulkCatModal(); });
+    if (el.exportSelCsvBulkBtn) el.exportSelCsvBulkBtn.addEventListener("click", () => { closeOpenMenus(); exportSelectedData("csv"); });
+    if (el.exportSelJsonBulkBtn) el.exportSelJsonBulkBtn.addEventListener("click", () => { closeOpenMenus(); exportSelectedData("json"); });
     el.scanBtn.addEventListener("click", onScanSubmit);
     el.scanInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); onScanSubmit(); }
@@ -5198,7 +5784,7 @@ function effectivePermissions() {
     el.pfRelookupBtn.addEventListener("click", relookupCurrent);
     el.manageDbClose.addEventListener("click", closeModal);
 
-    for (const m of [el.productModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.manualAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -5346,7 +5932,15 @@ function effectivePermissions() {
       "userBadge", "changePwBtn", "activityPanel", "activityList",
       "passwordModal", "passwordWho", "pmNewPassword", "pmConfirmPassword", "pmError", "pmCancel", "pmSave",
       "conflictModal", "conflictMessage", "conflictMeta", "conflictFields", "conflictError", "conflictKeepBtn", "conflictForceBtn",
-      "auditLostBtn", "auditProductBtn", "inventoryAuditBtn", "anomaliesBtn", "undoBtn", "editBtn", "qtyPlusBtn", "qtyMinusBtn",
+      "auditLostBtn", "auditProductBtn", "inventoryAuditBtn", "anomaliesBtn", "resetAuditBtn", "undoBtn", "editBtn", "manualAddBtn", "qtyPlusBtn", "qtyMinusBtn",
+      "markDiscontinuedBtn", "clearDiscontinuedBtn", "markManualBtn", "clearManualBtn",
+      "bulkMenu", "bulkCategoryMenu", "bulkCategorySelect", "bulkCategoryList",
+      "bulkMarkDiscontinuedBtn", "bulkClearDiscontinuedBtn", "bulkMarkManualBtn", "bulkClearManualBtn",
+      "moveToBulkBtn", "exportSelCsvBulkBtn", "exportSelJsonBulkBtn",
+      "manualAddModal", "manualAddForm", "maUpc", "maTitle", "maBrand", "maVendor", "maCategory", "maSize",
+      "maSrp", "maCost", "maShelf", "maBack", "maQuantity", "maDiscontinued", "maManuallyPopulated",
+      "maDescription", "maError", "maCancel", "maSave",
+      "columnsMenu", "columnsPanel",
       "bulkQtyBtn", "deleteBtn", "relookupBtn", "coposPopulateBtn", "coposModal", "bulkCatBtn", "manageCatBtn", "addCatBtn", "refreshBtn", "exportCsvBtn", "exportJsonBtn",
       "exportSelCsvBtn", "exportSelJsonBtn", "chipNotFoundBtn", "showNotFoundBtn", "chipMissingBtn", "chipLowBtn", "chipNegativeBtn", "chipDiscontinuedBtn", "clearFiltersBtn", "matchCount",
       "bulkQtyModal", "bulkQtyInfo", "bulkQtyInput", "bulkQtyError", "bulkQtyCancel", "bulkQtyApply",
@@ -5409,7 +6003,9 @@ function effectivePermissions() {
     const savedWidths = readLocal(COLUMN_WIDTHS_KEY, {});
     state.columnWidths = savedWidths && typeof savedWidths === "object" && !Array.isArray(savedWidths)
       ? savedWidths : {};
+    restoreColumnPrefs();
     buildHeader();
+    buildColumnsMenu();
     initMobileCamera();
     populateMobileSort();
     applyMobileView();

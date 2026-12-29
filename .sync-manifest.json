@@ -338,6 +338,7 @@
     "web/tests/copos-amend.test.mjs",
     "web/tests/copos-daily-movement.test.mjs",
     "web/tests/copos-lookup.test.mjs",
+    "web/tests/copos-sim-parity.test.mjs",
     "web/tests/copos.test.mjs",
     "web/tests/data-quality.test.mjs",
     "web/tests/fields.test.mjs",

@@ -1,5 +1,5 @@
 // Spoilage Tracker service worker — caches the app shell so both apps can open offline.
-const CACHE_NAME = "spoilage-tracker-shell-v69";
+const CACHE_NAME = "spoilage-tracker-shell-v71";
 const SHELL = [
   "/",
   "/landing.css",

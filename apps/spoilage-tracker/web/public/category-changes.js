@@ -36,7 +36,8 @@
       btn.dataset.ccOpen = "1";
       btn.textContent = "Category changes…";
       btn.addEventListener("click", (ev) => { ev.preventDefault(); openModal(); });
-      panel.appendChild(btn);
+      const sep = panel.querySelector(".menu-sep");
+      if (sep) panel.insertBefore(btn, sep); else panel.appendChild(btn);
       return;
     }
     if (wrap) return;

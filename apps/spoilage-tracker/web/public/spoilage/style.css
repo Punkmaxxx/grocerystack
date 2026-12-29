@@ -210,6 +210,7 @@ label { font-size: 13px; color: var(--text); }
   margin: 8px 0;
 }
 .mode-toggle { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mode-select { width: auto; min-width: 190px; }
 .mode-btn { background: var(--sidebar); color: var(--text); }
 .mode-btn.active { background: var(--accent); color: #fff; }
 .mode-btn.active:hover { background: var(--accent-hover); }
@@ -456,6 +457,18 @@ td.empty-title { color: #999; }
 }
 
 body.modal-open { overflow: hidden; }
+
+/* Inventory-check total step: mobile puts Continue full-width at the bottom;
+   Back and a mobile-only Cancel check sit above it. */
+.check-total-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (min-width: 701px) { #checkCancelMobileBtn { display: none; } }
+@media (max-width: 700px) {
+  #checkCancelMobileBtn { display: inline-flex; min-width: 148px; }
+  #checkStepTotal .check-total-actions { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 14px; }
+  #checkStepTotal .check-total-actions #checkTotalBackBtn { order: 1; align-self: flex-start; width: auto; min-width: 120px; }
+  #checkStepTotal .check-total-actions #checkCancelMobileBtn { order: 2; align-self: flex-end; }
+  #checkStepTotal .check-total-actions #checkTotalNextBtn { order: 3; width: 100%; min-height: 44px; }
+}
 
 @media (max-width: 700px) {
   .app { padding: 14px 12px 32px; }

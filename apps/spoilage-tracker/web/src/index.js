@@ -334,6 +334,10 @@ async function handleApi(request, env, url, ctx) {
     if (!auth.permissions.canWriteInventory) return forbid();
     return invprod.handleBulkQuantityBatch(request, env, auth);
   }
+  if (path === "/api/inventory/products" && method === "POST") {
+    if (!auth.permissions.canWriteInventory) return forbid();
+    return invprod.handleCreateProduct(request, env, auth);
+  }
   const moveMatch = /^\/api\/inventory\/products\/([^/]+)\/move$/.exec(path);
   if (moveMatch) {
     let upc;
@@ -462,6 +466,27 @@ async function handleApi(request, env, url, ctx) {
     }
     if (path === "/api/copos/sim/import/counts" && method === "POST") {
       return coposSim.handleSimImportCounts(request, env, auth);
+    }
+    if (path === "/api/copos/sim/import/sale" && method === "POST") {
+      return coposSim.handleSimImportSale(request, env, auth);
+    }
+    if (path === "/api/copos/sim/import/locations" && method === "POST") {
+      return coposSim.handleSimImportLocations(request, env, auth);
+    }
+    if (path === "/api/copos/sim/merge/items" && method === "POST") {
+      return coposSim.handleSimMergeItems(request, env, auth);
+    }
+    if (path === "/api/copos/sim/merge/categories" && method === "POST") {
+      return coposSim.handleSimMergeCategories(request, env, auth);
+    }
+    if (path === "/api/copos/sim/replace-text" && method === "POST") {
+      return coposSim.handleSimReplaceText(request, env, auth);
+    }
+    if (path === "/api/copos/sim/departments" && method === "GET") {
+      return coposSim.handleSimDepartments(env, url);
+    }
+    if (path === "/api/copos/sim/backup" && method === "GET") {
+      return coposSim.handleSimBackup(env, auth);
     }
     if (path === "/api/copos/bridge/catalog" && method === "GET") {
       return coposBridge.handleBridgeCatalog(env);

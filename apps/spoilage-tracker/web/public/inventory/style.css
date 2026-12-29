@@ -774,6 +774,13 @@ body.is-mobile .dq-controls select { width: 100%; max-width: 100%; min-width: 0;
 }
 .menu-panel .menu-item:hover { background: var(--separator); }
 .menu-panel .menu-item:disabled { background: transparent; color: var(--secondary); }
+.menu-sub { display: block; }
+.menu-sub > summary { display: block; list-style: none; }
+.menu-sub > summary::-webkit-details-marker { display: none; }
+.menu-sub[open] > summary { background: var(--separator); }
+.bulk-category-list { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 4px 8px; padding-left: 6px; border-left: 2px solid var(--border); max-height: 220px; overflow: auto; }
+.bulk-category-list .menu-item { min-height: 28px; padding: 4px 8px; }
+.bulk-category-select { max-width: 190px; }
 .menu-sep { height: 1px; background: var(--separator); margin: 4px 6px; }
 .menu-btn:has(.audit-btn.audit-active) > summary,
 .menu-btn:has(.audit-inventory-btn.audit-inventory-active) > summary { background: var(--accent); color: #fff; }
