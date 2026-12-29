@@ -211,6 +211,43 @@ test("compareCounts matches canonical UPCs, computes deltas and lists unmatched"
   assert.equal(miss.counted_qty, 2);
 });
 
+test("zero-padded PLU reference prefixes match CoPOS imports and counts", () => {
+  const cands = fmt.pluCrossCheckCandidates("000000800235");
+  assert.equal(cands[0], "80023");
+  assert.ok(cands.includes(".80023"));
+  assert.ok(fmt.pluCrossCheckCanonicalKeys("000000800235").includes("PLU:80023"));
+  assert.equal(fmt.pluCrossCheckCandidates("000000506670")[0], "50667");
+  assert.ok(fmt.pluCrossCheckCanonicalKeys("000000506670").includes("PLU:50667"));
+  assert.equal(fmt.pluCrossCheckCandidates("012000161001").length, 0);
+  const catalog = makeCatalog();
+  catalog.products.push(
+    { db_slug: "a", source_db: "A", upc: "000000800235", title: "", description: "",
+      lookup_status: "not_found", quantity_on_hand: 7, shelf_stock: 7, back_stock: 0, rev: 1 },
+    { db_slug: "a", source_db: "A", upc: "000000506670", title: "", description: "",
+      lookup_status: "not_found", quantity_on_hand: 8, shelf_stock: 6, back_stock: 2, rev: 1 },
+  );
+  const items = plan.parseCoposItemsFromRows([
+    { code: "80023", description: "GEORGES MILL MILLSTONE WASH RIND", unit_srp: "7.99", qty_on_hand: "2" },
+    { code: "50667", description: "APRICOT RESERVES", unit_srp: "8.49", qty_on_hand: "1" },
+  ]);
+  const res = plan.buildImportPlan(items, catalog, { fields: null, target_label: "A" });
+  const rind = res.entries.find((e) => e.item_code === "80023");
+  assert.equal(rind.status, "matched");
+  assert.equal(rind.match_method, "plu_suffix");
+  assert.equal(rind.local.upc, "000000800235");
+  const reserves = res.entries.find((e) => e.item_code === "50667");
+  assert.equal(reserves.status, "matched");
+  assert.equal(reserves.match_method, "plu_suffix");
+  assert.equal(reserves.local.upc, "000000506670");
+  const counts = plan.compareCounts([{ code: "80023", quantity: 4 }], catalog);
+  assert.equal(counts.counts.matched, 1);
+  const countHit = counts.entries[0];
+  assert.equal(countHit.matched, true);
+  assert.equal(countHit.upc, "000000800235");
+  assert.equal(countHit.match_method, "plu_suffix");
+  assert.equal(countHit.delta, -3);
+});
+
 test("parseCountsText and parsePricingText tolerate CoPOS headers and preambles", () => {
   const counts = fmt.parseCountsText(
     "CoPOS Counts File\nItem Code\tQuantity\tDescription\n" +

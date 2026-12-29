@@ -56,6 +56,12 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## PLU reference prefix cross-check across CoPOS imports (2026-12-28)
+
+- **PLU linking rule:** zero-padded local UPCs (5+ leading zeros) with a scale-style trailing digit now resolve their CoPOS PLU by dropping that final digit from significant 4-, 6- or 8-digit forms: `000000800235 → 80023`, `000000506670 → 50667` (examples verified live against `copos-tracker-db` + cloud inventory); last-3–6-digit/full-stripped candidates remain. Shared helpers live in `copos-bridge/normalize.py` and `spoilage-tracker/web/public/co-pos/lib/format.js`.
+- **Every CoPOS import path:** **Populate from CoPOS** (desktop Qt/Tk + web `/inventory/`, dialog note **Matched via PLU cross-check (CoPOS PLU N)**, `match_method: "plu_suffix"`), bulk item imports, counts compare/apply, daily movement preview/apply (matched PLU sales update the padded local UPC and do not create Default rows), Amend CoPOS DB and simulator lookup all use the same rule; incomplete/not-found local rows only for automatic bulk/counts/movement matching, ambiguous collisions skipped.
+- **Deployed/verified:** Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v69`** (slim **`groceryslim-shell-v18`**); live `/api/health` 200, `/co-pos/lib/format.js` contains `80023`, `/inventory/copos-populate.js` has PLU cross-check label, authenticated lookup and daily preview verified read-only, no production rows written. Tests: web **151/151**, copos-bridge **68/68** (+ integration 1 = 69), copos-sim **43/43**, bridge Qt **42/42**.
+
 ## Trash can and hidden thrown-away filter (2026-12-28)
 
 - **14-day Trash:** deleting an entry stores a snapshot locally in a `trash`

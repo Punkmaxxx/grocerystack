@@ -206,6 +206,35 @@ test("zero-padded PLU UPCs cross-check CoPOS code/alt_code by last 3-6 digits", 
   assert.equal(byInput.get("012000161001").match_method, "code");
 });
 
+test("zero-padded PLU UPCs cross-check CoPOS code/alt_code by PLU reference", async () => {
+  const { env, DB, COPOS_DB } = seedEnv();
+  seedCopos(COPOS_DB);
+  DB.exec(`
+    INSERT INTO inventory_products(db_slug,upc,title,brand,vendor,description,category,gpc_category,size,image_url,srp,cost,shelf_stock,back_stock,quantity_on_hand,lookup_status,lookup_sources,rev,updated_at,updated_by,created_at) VALUES
+      ('baking','000000800235','','','','','','','', '',NULL,NULL,1,0,1,'not_found','',1,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z'),
+      ('baking','000000506670','','','','','','','', '',NULL,NULL,1,0,1,'not_found','',1,'2026-12-20T00:00:00Z','mgr1','2026-12-01T00:00:00Z');
+  `);
+  COPOS_DB.exec(`
+    INSERT INTO copos_items(code,description,category_code,brand_code,vendor_code,unit_srp,unit_cost,pack_size,qty_on_hand,alt_code,active) VALUES
+      ('80023','GEORGES MILL MILLSTONE WASH RIND','CHEESE','Georges Mill','VEND1',7.99,4.50,'1 EA',2,'','Y'),
+      ('50667','APRICOT RESERVES','CHEESE','Kitchen','VEND2',8.49,4.25,'8 OZ',1,'','Y');
+  `);
+  for (const [upc, plu, desc] of [
+    ["000000800235", "80023", "GEORGES MILL MILLSTONE WASH RIND"],
+    ["000000506670", "50667", "APRICOT RESERVES"],
+  ]) {
+    const url = new URL(`https://example.test/api/copos/bridge/lookup?upc=${upc}&db=baking`);
+    const res = await handleBridgeLookup(new Request(url.href), env, url, ADMIN, "GET");
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    const it = data.items[0];
+    assert.equal(it.status, "matched");
+    assert.equal(it.match_method, "plu_suffix");
+    assert.equal(it.copos.item_code, plu);
+    assert.equal(it.candidates.title.copos, desc);
+  }
+});
+
 test("Bridge lookup endpoint returns CoPOS candidates + current inventory values, alt/UPC matching, warnings, permission checks", async () => {
   const { env, COPOS_DB } = seedEnv();
   seedCopos(COPOS_DB);

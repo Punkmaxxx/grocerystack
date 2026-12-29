@@ -175,6 +175,61 @@ test("daily movement preview matches best stocked cloud rows and reports markers
     [...preview.top_products.map((r) => r.qty_sold)].sort((a, b) => b - a));
 });
 
+test("daily movement preview matches zero-padded local UPC by PLU reference", () => {
+  const report = {
+    metadata: { from_date: "2026-12-27", to_date: "2026-12-27" },
+    rows: [{ code: "50667", description: "APRICOT RESERVES", qty_sold: 2, qty_spoiled: 0 }],
+  };
+  const catalog = {
+    databases: [{ slug: "grocery", label: "Grocery" }],
+    products: [
+      { db_slug: "grocery", source_db: "Grocery", upc: "000000506670", title: "",
+        description: "", lookup_status: "not_found",
+        quantity_on_hand: 8, shelf_stock: 6, back_stock: 2 },
+    ],
+  };
+  const preview = buildDailyMovementPreview(report, catalog, { db_slugs: ["grocery"] });
+  assert.equal(preview.totals.matched, 1);
+  assert.equal(preview.totals.not_found, 0);
+  assert.equal(preview.totals.default_new, 0);
+  const entry = preview.entries[0];
+  assert.equal(entry.code, "50667");
+  assert.equal(entry.status, "update");
+  assert.equal(entry.upc, "000000506670");
+  assert.equal(entry.local.upc, "000000506670");
+  assert.equal(entry.target_qty, 6);
+  assert.equal(entry.target_shelf, 4);
+  assert.equal(entry.target_back, 2);
+});
+
+test("daily movement endpoint matches zero-padded local UPC by PLU reference", async () => {
+  const { env, db } = makeD1();
+  db.exec(`
+    INSERT INTO inventory_products
+      (db_slug, upc, title, brand, category, size, shelf_stock, back_stock, quantity_on_hand, lookup_status, rev, field_updates)
+    VALUES
+      ('grocery', '000000506670', '', '', '', '', 6, 2, 8, 'not_found', 1, '{}');
+  `);
+  const body = {
+    period_start: "2026-12-27", period_end: "2026-12-27",
+    metadata: { from_date: "2026-12-27", to_date: "2026-12-27" },
+    rows: [{ code: "50667", item_code: "50667", description: "APRICOT RESERVES", qty_sold: 2, qty_spoiled: 0 }],
+    db_slugs: ["grocery"], source_file: "DAILY-MOVEMENT-REPORT.TXT",
+  };
+  const res = await handleDailyMovementPreview(
+    post(body, "https://x.test/preview"), env, ADMIN);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.totals.matched, 1);
+  assert.equal(data.totals.not_found, 0);
+  assert.equal(data.totals.default_new, 0);
+  const entry = data.entries.find((e) => e.code === "50667");
+  assert.equal(entry.status, "update");
+  assert.equal(entry.upc, "000000506670");
+  assert.equal(entry.local.upc, "000000506670");
+  assert.equal(entry.target_qty, 6);
+});
+
 test("daily and legacy movement top-10 helpers sort by units", () => {
   assert.equal(typeof dailyMovementTopProducts, "function");
   const legacy = movementTopProducts([

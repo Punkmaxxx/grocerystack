@@ -158,7 +158,12 @@ def is_zero_padded_plu(raw) -> bool:
 
 
 def plu_crosscheck_candidates(raw) -> list[str]:
-    """Last-3–6-digit PLU candidates for a 5+ leading-zero padded UPC."""
+    """PLU candidates for a 5+ leading-zero padded UPC.
+
+    Covers trailing suffix forms plus scale-style codes carrying one trailing
+    check/sequence digit after the PLU (000000800235 -> 80023,
+    000000506670 -> 50667, 000000003032 -> 303).
+    """
     s = "" if raw is None else str(raw).strip().replace("'", "")
     base, _ = split_pack_suffix(s)
     if not _ZERO_PADDED_PLU_RE.fullmatch(base):
@@ -170,6 +175,12 @@ def plu_crosscheck_candidates(raw) -> list[str]:
         if value and value not in out:
             out.append(value)
 
+    stripped = base.lstrip("0")
+    if stripped and len(stripped) in (4, 6, 8):
+        prefix = stripped[:-1]
+        if prefix and 1 <= len(prefix) <= 7:
+            add(prefix)
+            add("." + prefix)
     for n in (6, 5, 4, 3):
         if len(base) < n:
             continue
@@ -177,7 +188,6 @@ def plu_crosscheck_candidates(raw) -> list[str]:
         digits = suffix.lstrip("0") or "0"
         for candidate in (digits, suffix, "." + digits, "." + suffix):
             add(candidate)
-    stripped = base.lstrip("0")
     if stripped and 1 <= len(stripped) <= 7:
         add(stripped)
         add("." + stripped)

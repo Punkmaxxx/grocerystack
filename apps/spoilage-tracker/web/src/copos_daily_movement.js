@@ -13,7 +13,7 @@
 import { json, apiError, readJson, nowIso, nextRev } from "./util.js";
 import { logActivity, actorLabel } from "./users.js";
 import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
-import { cleanText, parseNumber, canonicalCode, parseDateIso } from "../public/co-pos/lib/format.js";
+import { cleanText, parseNumber, canonicalCode, parseDateIso, isZeroPaddedPlu, pluCrossCheckCanonicalKeys } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
 import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
 import { dailyMovementTopProducts, buildDefaultNewItems } from "../public/co-pos/lib/daily.js";
@@ -79,20 +79,35 @@ function buildIndex(catalog, dbSlugs) {
     (!allowed || allowed.has(p.db_slug)) && Number(p.deleted || 0) === 0);
   const byKey = new Map();
   const byUpc = new Map();
+  const byPlu = new Map();
   for (const p of products) {
     const key = canonicalCode(cleanText(p.upc)) || `RAW:${cleanText(p.upc).toUpperCase()}`;
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(p);
     if (!byUpc.has(p.upc)) byUpc.set(p.upc, []);
     byUpc.get(p.upc).push(p);
+    if (isZeroPaddedPlu(cleanText(p.upc))) {
+      const titleText = cleanText(p.title || p.description || "");
+      const statusText = cleanText(p.lookup_status || "").toLowerCase();
+      if (!titleText || statusText === "not_found") {
+        for (const pluKey of pluCrossCheckCanonicalKeys(cleanText(p.upc))) {
+          if (!byPlu.has(pluKey)) byPlu.set(pluKey, []);
+          byPlu.get(pluKey).push(p);
+        }
+      }
+    }
   }
-  return { products, byKey, byUpc };
+  return { products, byKey, byUpc, byPlu };
 }
 
 function pickProduct(index, code) {
   const key = canonicalCode(code);
   let candidates = (index.byKey.get(key) || []).slice();
   if (!candidates.length) candidates = (index.byUpc.get(cleanText(code)) || []).slice();
+  if (!candidates.length && /^PLU:/.test(key)) {
+    const cross = (index.byPlu?.get(key) || []).slice();
+    if (cross.length && new Set(cross.map((p) => p.upc)).size <= 1) candidates = cross;
+  }
   if (!candidates.length) return null;
   return candidates.map((p, idx) => ({
     p, idx, score: [

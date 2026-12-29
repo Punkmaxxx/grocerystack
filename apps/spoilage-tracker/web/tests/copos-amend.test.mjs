@@ -90,6 +90,21 @@ test("amend candidate cross-check translates zero-padded PLU UPCs", () => {
   assert.equal(plan.counts.update, 1);
   assert.equal(plan.entries[0].target_code, "50128");
   assert.equal(plan.entries[0].status, "update");
+  // Scale-style zero-padded barcodes strip the trailing digit to find the PLU.
+  const dropCandidates = amendCodeCandidates("000000800235");
+  assert.ok(dropCandidates.includes("80023"));
+  assert.ok(dropCandidates.includes(".80023"));
+  assert.ok(amendCodeCandidates("000000506670").includes("50667"));
+  const dropTarget = [
+    { code: "80023", description: "GEORGES MILL MILLSTONE WASH RIND", unit_srp: 6.99 },
+    { code: "50667", description: "APRICOT RESERVES", unit_srp: 8.49 },
+  ];
+  const dropPlan = buildAmendEntries("items", [
+    { code: "000000800235", fields: { unit_srp: 7.99 } },
+    { code: "000000506670", fields: { unit_srp: 8.99 } },
+  ], dropTarget, { groups: ["pricing"] });
+  assert.equal(dropPlan.counts.update, 2);
+  assert.deepEqual(dropPlan.entries.map((e) => e.target_code).sort(), ["50667", "80023"]);
 });
 
 test("amend source rows parse pricing/movement/items and preserve blanks", () => {

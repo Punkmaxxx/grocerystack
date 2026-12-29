@@ -124,11 +124,14 @@ def plu_crosscheck_candidates(raw) -> list[str]:
     """Possible PLU translations for a zero-padded UPC (5+ leading zeros).
 
     Handles codes like ``000000050128`` where CoPOS stores the PLU ``50128``
-    (or a shorter last-3/4/5/6-digit form such as ``128``/``0128``).  Returns
-    candidates ordered from most specific (full stripped / last 6 digits) to
-    least specific (last 3 digits), including bare and local ``.PLU`` forms.
-    Only active for numeric codes with at least five leading zeros so normal
-    GTINs are untouched; callers use these as a fallback after normal matches.
+    (or a shorter last-3/4/5/6-digit form such as ``128``/``0128``), plus
+    scale-style codes whose significant part carries one trailing check/
+    sequence digit after the PLU: ``000000800235`` -> ``80023`` and
+    ``000000506670`` -> ``50667`` (significant lengths 4, 6 or 8 drop the
+    final digit).  Returns candidates ordered from most specific to least
+    specific, including bare and local ``.PLU`` forms.  Only active for
+    numeric codes with at least five leading zeros so normal GTINs are
+    untouched; callers use these as a fallback after normal matches.
     """
     s = clean_text(raw).replace("'", "")
     base, _ = split_pack_suffix(s)
@@ -141,6 +144,12 @@ def plu_crosscheck_candidates(raw) -> list[str]:
         if value and value not in out:
             out.append(value)
 
+    stripped = base.lstrip("0")
+    if stripped and len(stripped) in (4, 6, 8):
+        prefix = stripped[:-1]
+        if prefix and 1 <= len(prefix) <= 7:
+            add(prefix)
+            add("." + prefix)
     for n in (6, 5, 4, 3):
         if len(base) < n:
             continue
@@ -148,7 +157,6 @@ def plu_crosscheck_candidates(raw) -> list[str]:
         digits = suffix.lstrip("0") or "0"
         for candidate in (digits, suffix, "." + digits, "." + suffix):
             add(candidate)
-    stripped = base.lstrip("0")
     if stripped and 1 <= len(stripped) <= 7:
         add(stripped)
         add("." + stripped)
@@ -156,7 +164,7 @@ def plu_crosscheck_candidates(raw) -> list[str]:
 
 
 def plu_crosscheck_plu_keys(raw) -> list[str]:
-    """Canonical ``PLU:<n>`` keys derived from zero-padded UPC last-3–6 digits."""
+    """Canonical ``PLU:<n>`` keys derived from zero-padded UPC cross-check candidates."""
     keys: list[str] = []
     for candidate in plu_crosscheck_candidates(raw):
         if re.fullmatch(r"\.?\d{1,7}", candidate):

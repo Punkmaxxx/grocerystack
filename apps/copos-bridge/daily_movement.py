@@ -93,10 +93,11 @@ def _marker_prefix(period_start: str, period_end: str) -> str:
     return f"{SPOILAGE_MARKER_PREFIX}{period_start}-{period_end}-"
 
 
-def _local_index(catalog: dict, db_slugs=None) -> tuple[dict, dict]:
+def _local_index(catalog: dict, db_slugs=None) -> tuple[dict, dict, dict]:
     allowed = {str(x).lower() for x in db_slugs} if db_slugs else None
     by_key: dict[str, list[dict]] = {}
     by_upc: dict[str, list[dict]] = {}
+    by_plu: dict[str, list[dict]] = {}
     for row in (catalog or {}).get("rows", []):
         if allowed is not None and str(row.get("source_slug", "")).lower() not in allowed:
             continue
@@ -106,15 +107,26 @@ def _local_index(catalog: dict, db_slugs=None) -> tuple[dict, dict]:
             by_key.setdefault(key, []).append(row)
         if upc:
             by_upc.setdefault(upc, []).append(row)
-    return by_key, by_upc
+        if nz.is_zero_padded_plu(upc):
+            title_text = nz.clean_text(row.get("title") or row.get("description") or "")
+            status_text = nz.clean_text(row.get("lookup_status") or "").lower()
+            if not title_text or status_text == "not_found":
+                for plu_key in nz.plu_crosscheck_plu_keys(upc):
+                    by_plu.setdefault(plu_key, []).append(row)
+    return by_key, by_upc, by_plu
 
 
-def _pick_local(code: str, by_key: dict, by_upc: dict) -> dict | None:
+def _pick_local(code: str, by_key: dict, by_upc: dict,
+                by_plu: dict | None = None) -> dict | None:
     key = _canonical(code)
     candidates = list(by_key.get(key) or [])
     if not candidates:
         raw = str(code or "").strip().lstrip("'").strip()
         candidates = list(by_upc.get(raw) or [])
+    if not candidates and by_plu and str(key).startswith("PLU:"):
+        cross_matches = by_plu.get(key) or []
+        if cross_matches and len({str(r.get("upc") or "") for r in cross_matches}) <= 1:
+            candidates = list(cross_matches)
     if not candidates:
         return None
     return max(candidates, key=lambda r: (
@@ -238,7 +250,7 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
             "No daily movement report staged. Import a CoPOS Option 3.21 report first.")
     period_start = str(report.get("period_start") or "")
     period_end = str(report.get("period_end") or "")
-    by_key, by_upc = _local_index(catalog, db_slugs)
+    by_key, by_upc, by_plu = _local_index(catalog, db_slugs)
     applied = store.applied_daily_movement(period_start, period_end)
     rows = report.get("rows") or []
     entries: list[dict] = []
@@ -263,7 +275,7 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
         spoiled_units = round_units(spoiled_raw)
         totals["qty_sold"] += sold_raw
         totals["qty_spoiled"] += spoiled_raw
-        local = _pick_local(code, by_key, by_upc)
+        local = _pick_local(code, by_key, by_upc, by_plu)
         if not local:
             totals["not_found"] += 1
             unmatched_rows.append(row)

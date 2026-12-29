@@ -238,8 +238,10 @@ export function displayUpc(raw) {
 
 // PLU cross-check for zero-padded UPCs (5+ leading zeros).
 // Barcode-inventory scans can arrive as 000000050128 while CoPOS stores the
-// PLU code 50128 (or a shorter last-3/4/5/6-digit form).  These helpers are
-// fallbacks only; normal GTIN/PLU candidates win first.
+// PLU code 50128 (or a shorter last-3/4/5/6-digit form), and scale-style
+// codes can carry one trailing check/sequence digit after the PLU:
+// 000000800235 -> 80023, 000000506670 -> 50667.  These helpers are fallbacks
+// only; normal GTIN/PLU candidates win first.
 const ZERO_PADDED_PLU_RE = /^0{5,}\d+$/;
 
 export function isZeroPaddedPlu(rawCode) {
@@ -257,13 +259,20 @@ export function pluCrossCheckCandidates(rawCode) {
     const c = cleanText(value);
     if (c && !out.includes(c)) out.push(c);
   };
+  const stripped = base.replace(/^0+/, "");
+  if (stripped && [4, 6, 8].includes(stripped.length)) {
+    const prefix = stripped.slice(0, -1);
+    if (prefix && prefix.length >= 1 && prefix.length <= 7) {
+      add(prefix);
+      add("." + prefix);
+    }
+  }
   for (const n of [6, 5, 4, 3]) {
     if (base.length < n) continue;
     const suffix = base.slice(-n);
     const digits = suffix.replace(/^0+/, "") || "0";
     for (const candidate of [digits, suffix, "." + digits, "." + suffix]) add(candidate);
   }
-  const stripped = base.replace(/^0+/, "");
   if (stripped && stripped.length >= 1 && stripped.length <= 7) {
     add(stripped);
     add("." + stripped);

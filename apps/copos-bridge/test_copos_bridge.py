@@ -201,6 +201,14 @@ class NormalizeTests(unittest.TestCase):
         self.assertIn(".128", cands)
         self.assertEqual(nz.plu_crosscheck_plu_keys("000000050128"), ["PLU:50128", "PLU:128"])
         self.assertEqual(nz.plu_crosscheck_candidates("000000050111")[0], "50111")
+        # Scale-style zero-padded codes carry one trailing check/sequence digit
+        # after the CoPOS PLU: 000000800235 -> 80023, 000000506670 -> 50667.
+        cands_drop = nz.plu_crosscheck_candidates("000000800235")
+        self.assertEqual(cands_drop[0], "80023")
+        self.assertIn(".80023", cands_drop)
+        self.assertEqual(nz.plu_crosscheck_plu_keys("000000800235")[0], "PLU:80023")
+        self.assertEqual(nz.plu_crosscheck_candidates("000000506670")[0], "50667")
+        self.assertEqual(nz.plu_crosscheck_plu_keys("000000506670")[0], "PLU:50667")
         self.assertEqual(nz.plu_crosscheck_candidates("012000161001"), [])
 
     def test_gtin_validation(self):
@@ -1085,6 +1093,9 @@ class ImportPlanTests(unittest.TestCase):
             "rows": [
                 local("000000050128"),
                 local("000000050111"),
+                local("000000800235"),
+                local("000000506670"),
+                local("000000800204", "GEORGES MILL EVERYTHING CHEVRE", "found"),
                 local("000000040426", "Fresh Red Plum", "found"),
             ],
             "databases": [{"slug": "baking", "label": "Baking", "file": ""}],
@@ -1094,6 +1105,11 @@ class ImportPlanTests(unittest.TestCase):
             {"code": "50128", "description": "POTATO SALAD", "unit_srp": "5.49", "qty_on_hand": "3"},
             {"code": "111", "description": "TURKEY & BRIE SANDWICH", "unit_srp": "6.99"},
             {"code": "426", "description": "MIND,BODY,AND SOUL", "unit_srp": "6.99"},
+            {"code": "80023", "description": "GEORGES MILL MILLSTONE WASH RIND",
+             "unit_srp": "7.99", "qty_on_hand": "2"},
+            {"code": "50667", "description": "APRICOT RESERVES", "unit_srp": "8.49"},
+            {"code": "80020", "description": "GEORGES MILL EVERYTHING CHEVRE",
+             "unit_srp": "8.99"},
         ])
         plan = tr.build_import_plan(rows, catalog, self.mapping)
         entries = {e["item_code"]: e for e in plan["entries"]}
@@ -1105,9 +1121,20 @@ class ImportPlanTests(unittest.TestCase):
         self.assertEqual(turkey["status"], "matched")
         self.assertEqual(turkey["match_method"], "plu_suffix")
         self.assertEqual(turkey["local"]["upc"], "000000050111")
+        rind = entries["80023"]
+        self.assertEqual(rind["status"], "matched")
+        self.assertEqual(rind["match_method"], "plu_suffix")
+        self.assertEqual(rind["local"]["upc"], "000000800235")
+        reserves = entries["50667"]
+        self.assertEqual(reserves["status"], "matched")
+        self.assertEqual(reserves["match_method"], "plu_suffix")
+        self.assertEqual(reserves["local"]["upc"], "000000506670")
         found = entries["426"]
         self.assertEqual(found["status"], "new",
                          "already-identified row must not match a short PLU suffix")
+        found_plu_ref = entries["80020"]
+        self.assertEqual(found_plu_ref["status"], "new",
+                         "already-identified row must not match a PLU-reference prefix")
 
     def test_apply_without_new_and_plan_skips_clean(self):
         store = BridgeStore(self.store_path)
@@ -1177,6 +1204,32 @@ class CountsTests(unittest.TestCase):
         self.assertEqual(c.execute("SELECT updated_by FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], "copos-bridge")
         c.close()
         self.assertTrue(os.listdir(res["backup_dir"]))
+
+    def test_counts_compare_and_apply_plu_reference_prefix(self):
+        make_products_db(os.path.join(self.bdir, "plu.db"), [
+            {"upc": "000000800235", "title": "", "lookup_status": "not_found",
+             "quantity_on_hand": 7},
+        ])
+        self.store.upsert_counts([
+            {"code": "80023", "quantity": "4", "description": "GEORGES MILL MILLSTONE WASH RIND"},
+            {"code": "50667", "quantity": "2", "description": "APRICOT RESERVES"},
+        ], count_month="2026-14")
+        cat = tr.load_local_catalog(self.bdir)
+        comp = tr.compare_counts(self.store, cat, self.mapping, count_month="2026-14")
+        entries = {e["item_code"]: e for e in comp["entries"]}
+        rind = entries["80023"]
+        self.assertEqual(rind["status"], "variance")
+        self.assertEqual(rind["match_method"], "plu_suffix")
+        self.assertEqual(rind["local"]["upc"], "000000800235")
+        self.assertEqual(rind["local_qty"], 7)
+        self.assertEqual(rind["delta"], -3.0)
+        self.assertEqual(entries["50667"]["status"], "unknown")
+        res = tr.apply_counts(comp, self.bdir, self.store)
+        self.assertEqual(res["updated"], 1)
+        c = sqlite3.connect(os.path.join(self.bdir, "plu.db"))
+        self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?",
+                                   ("000000800235",)).fetchone()[0], 4)
+        c.close()
 
 
 class TlogImportTests(unittest.TestCase):
@@ -1719,6 +1772,41 @@ class DailyMovementTests(unittest.TestCase):
         self.assertEqual(cheer["last_sold_on"], "2026-12-26")
         self.assertAlmostEqual(parsed["totals"]["qty_sold"], 10.5)
 
+    def test_daily_preview_matches_zero_padded_local_upc_by_plu_reference(self):
+        c = sqlite3.connect(self.inv)
+        c.execute(
+            "INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("000000506670", "", "", "", "", "", None, None, 6, 2, 8, "", "", "not_found"))
+        c.commit(); c.close()
+        self.store.upsert_daily_movement(
+            [{"code": "50667", "item_code": "50667", "description": "APRICOT RESERVES",
+              "qty_sold": "2", "qty_spoiled": "0"}],
+            {"from_date": "2026-12-27", "to_date": "2026-12-27"})
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(
+            self.store, cat, db_slugs=["grocery"], spoilage_path=self.sp)
+        self.assertEqual(pv["totals"]["matched"], 1)
+        self.assertEqual(pv["totals"]["not_found"], 0)
+        self.assertEqual(pv["totals"]["default_new"], 0)
+        entry = pv["entries"][0]
+        self.assertEqual(entry["code"], "50667")
+        self.assertEqual(entry["status"], "update")
+        self.assertEqual(entry["upc"], "000000506670")
+        self.assertEqual(entry["local"]["upc"], "000000506670")
+        self.assertEqual(entry["delta_sold_units"], 2)
+        self.assertEqual(entry["target_qty"], 6)
+        self.assertEqual(entry["target_shelf"], 4)
+        self.assertEqual(entry["target_back"], 2)
+        applied = dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp)
+        self.assertEqual(applied["updated"], 1)
+        self.assertEqual(applied["default_added"], 0)
+        c = sqlite3.connect(self.inv)
+        row = c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products WHERE upc=?",
+            ("000000506670",)).fetchone()
+        c.close()
+        self.assertEqual(tuple(row), (6, 4, 2))
+
     def test_import_preview_apply_markers_parity_and_idempotency(self):
         res = tr.import_daily_movement_file(self.FIXTURE, self.store)
         self.assertEqual(res["parsed"], 5)
@@ -2115,7 +2203,11 @@ class TestCoposLookupReadOnly(unittest.TestCase):
                        ('50111', 'TURKEY & BRIE SANDWICH', 'CHEESE', 'Deli', 'VEND2',
                         6.99, 3.50, '1 EA', 2, '', 'Y'),
                        ('192', 'LAST THREE PLU', 'CHEESE', 'Brand Y', 'VEND1',
-                        1.99, 0.90, '1 EA', 1, '', 'Y');
+                        1.99, 0.90, '1 EA', 1, '', 'Y'),
+                       ('80023', 'GEORGES MILL MILLSTONE WASH RIND', 'CHEESE', 'Georges Mill', 'VEND1',
+                        7.99, 4.50, '1 EA', 2, '', 'Y'),
+                       ('50667', 'APRICOT RESERVES', 'CHEESE', 'Kitchen', 'VEND2',
+                        8.49, 4.25, '8 OZ', 1, '', 'Y');
             """)
             conn.commit(); conn.close()
             before = Path(path).read_bytes()
@@ -2145,6 +2237,16 @@ class TestCoposLookupReadOnly(unittest.TestCase):
             self.assertEqual(padded["000000050111"]["item"]["item_code"], "50111")
             self.assertEqual(padded["000000000192"]["match_method"], "plu_suffix")
             self.assertEqual(padded["000000000192"]["item"]["item_code"], "192")
+            # Scale-style trailing-digit PLU references: 000000800235 -> 80023,
+            # 000000506670 -> 50667.
+            drop = tr.lookup_copos_items(path, ["000000800235", "000000506670"])
+            self.assertEqual(drop["000000800235"]["match_method"], "plu_suffix")
+            self.assertEqual(drop["000000800235"]["item"]["item_code"], "80023")
+            self.assertEqual(drop["000000800235"]["item"]["description"],
+                             "GEORGES MILL MILLSTONE WASH RIND")
+            self.assertEqual(drop["000000506670"]["match_method"], "plu_suffix")
+            self.assertEqual(drop["000000506670"]["item"]["item_code"], "50667")
+            self.assertEqual(drop["000000506670"]["item"]["description"], "APRICOT RESERVES")
             self.assertEqual(Path(path).read_bytes(), before, "lookup must be read-only")
             with self.assertRaises(FileNotFoundError):
                 tr.lookup_copos_items(os.path.join(tmp, "missing.db"), ["012000161001"])

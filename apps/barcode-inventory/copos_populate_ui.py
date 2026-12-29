@@ -728,7 +728,11 @@ class CoposPopulateDialog(tk.Toplevel):
         if item.get("match_method") == "alt_code":
             note_bits.append("Matched via CoPOS alternate code.")
         if item.get("match_method") == "plu_suffix":
-            note_bits.append("Matched via PLU suffix cross-check (last 3–6 digits).")
+            plu_code = ((item.get("copos") or {}).get("item_code") or "").strip()
+            note_bits.append(
+                f"Matched via PLU cross-check (CoPOS PLU {plu_code})."
+                if plu_code else "Matched via PLU cross-check."
+            )
         if item.get("match_count", 0) > 1:
             note_bits.append("Multiple CoPOS rows matched; showing first.")
         if warnings:

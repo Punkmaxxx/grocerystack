@@ -3,7 +3,7 @@ import {
   ITEM_COLUMNS, ITEM_KEYS, parseTableText, cleanText, cleanDescription,
   parseNumber, yn, canonicalCode, displayUpc, splitPackSuffix, parseDateIso,
   excelDateToIso, cleanSize, categoryCodeFor, categoryDescription, normalizeCatalog,
-  pluCrossCheckCanonicalKeys,
+  pluCrossCheckCanonicalKeys, isZeroPaddedPlu,
 } from "./format.js";
 
 export const BOOL_ITEM_FIELDS = [
@@ -490,11 +490,22 @@ export function compareCounts(countRows, catalog, dbScope = null) {
   const dbSlugs = Array.isArray(dbScope) ? dbScope : (dbScope && dbScope.db_slugs) || null;
   const norm = filterCatalogByDbs(normalizeCatalog(catalog), dbSlugs);
   const byKey = new Map();
+  const byPluSuffix = new Map();
   for (const p of norm.products) {
     const key = p.canonical_key || canonicalCode(p.upc);
     if (!key) continue;
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(p);
+    if (isZeroPaddedPlu(p.upc)) {
+      const titleText = cleanText(p.title || p.description || "");
+      const statusText = cleanText(p.lookup_status || "").toLowerCase();
+      if (!titleText || statusText === "not_found") {
+        for (const suffixKey of pluCrossCheckCanonicalKeys(p.upc)) {
+          if (!byPluSuffix.has(suffixKey)) byPluSuffix.set(suffixKey, []);
+          byPluSuffix.get(suffixKey).push(p);
+        }
+      }
+    }
   }
   const entries = [];
   const counts = { matched: 0, not_found: 0, total: 0 };
@@ -503,7 +514,15 @@ export function compareCounts(countRows, catalog, dbScope = null) {
     if (!code) continue;
     counts.total += 1;
     const key = canonicalCode(code);
-    const candidates = (byKey.get(key) || []).slice();
+    let candidates = (byKey.get(key) || []).slice();
+    let matchMethod = "code";
+    if (!candidates.length && /^PLU:/.test(key)) {
+      const cross = (byPluSuffix.get(key) || []).slice();
+      if (cross.length && new Set(cross.map((p) => p.upc)).size <= 1) {
+        candidates = cross;
+        matchMethod = "plu_suffix";
+      }
+    }
     const local = candidates.length
       ? candidates
         .map((p, idx) => ({ p, idx, score: [Number(p.qty || 0) > 0 ? 1 : 0, p.title ? 1 : 0, Number(p.qty || 0)] }))
@@ -522,10 +541,11 @@ export function compareCounts(countRows, catalog, dbScope = null) {
         source_db: local.source_db || local.db_slug, title: local.title || local.description || "",
         current_qty: current, counted_qty: Number(row.quantity ?? 0),
         delta: Math.round((Number(row.quantity ?? 0) - current) * 100) / 100,
+        match_method: matchMethod,
       });
     } else {
       counts.not_found += 1;
-      entries.push({ code, canonical_key: key, matched: false, counted_qty: Number(row.quantity ?? 0) });
+      entries.push({ code, canonical_key: key, matched: false, counted_qty: Number(row.quantity ?? 0), match_method: "" });
     }
   }
   return { entries, counts };

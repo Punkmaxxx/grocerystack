@@ -96,6 +96,7 @@ bars):
 - **Blue-screen CoPOS terminal clone** — main menu, register, item/category/location/inventory/pricing/reports/system/other screens with published CoPOS layout and commands.
 - **Two switchable sources** — read/write simulator SQLite database or a strictly read-only view over your `barcode-inventory` labeled aisle databases.
 - **Register + sales history** — scan/PLU/quantity ringing, returns/voids, cash/card tender, price check and sales reports.
+- **PLU reference lookup** — `find_item()` resolves 5+ leading-zero local UPCs to CoPOS PLU codes, including scale-style trailing-digit references (`000000800235 → 80023`, `000000506670 → 50667`) in addition to last-3–6-digit suffix matches.
 - **Full catalog operations** — item/category add/edit/delete/merge, `.PLU` auto-numbering, locations, replace-text, periodic counts and CoPOS-file import/export.
 - **Shared import/export formats** — ITEMS, ITMCAT, IPTMP pricing, sale files, inventory counts and TLOG for round-trip testing with `copos-bridge`.
 - **Current barcode-inventory fields in App mode** — Vendor, SRP, Cost, stock and sizes mapped into CoPOS item views; legacy rows still read via price fallback.

@@ -2,7 +2,7 @@
 // Shared by the web bridge page, Worker tests and pure JS previews.
 import {
   DAILY_MOVEMENT_COLUMNS, DAILY_MOVEMENT_NUMERIC_KEYS, cleanText, parseNumber,
-  canonicalCode, parseDateIso, normalizeCatalog,
+  canonicalCode, parseDateIso, normalizeCatalog, isZeroPaddedPlu, pluCrossCheckCanonicalKeys,
 } from "./format.js";
 
 const COL_KEYS = DAILY_MOVEMENT_COLUMNS.map(([k]) => k);
@@ -307,18 +307,33 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
   const allowed = db_slugs && db_slugs.length ? new Set(db_slugs) : null;
   const products = norm.products.filter((p) => !allowed || allowed.has(p.source_slug || p.db_slug));
   const byKey = new Map();
+  const byPlu = new Map();
   for (const p of products) {
     const key = p.canonical_key || canonicalCode(p.upc);
     if (!key) continue;
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(p);
+    if (isZeroPaddedPlu(p.upc)) {
+      const titleText = cleanText(p.title || p.description || "");
+      const statusText = cleanText(p.lookup_status || "").toLowerCase();
+      if (!titleText || statusText === "not_found") {
+        for (const pluKey of pluCrossCheckCanonicalKeys(p.upc)) {
+          if (!byPlu.has(pluKey)) byPlu.set(pluKey, []);
+          byPlu.get(pluKey).push(p);
+        }
+      }
+    }
   }
   const pick = (code) => {
     const key = canonicalCode(code);
-    const cands = (byKey.get(key) || []).slice();
+    let cands = (byKey.get(key) || []).slice();
     if (!cands.length) {
       const exact = products.filter((p) => p.upc === code);
       cands.push(...exact);
+    }
+    if (!cands.length && /^PLU:/.test(key)) {
+      const cross = (byPlu.get(key) || []).slice();
+      if (cross.length && new Set(cross.map((p) => p.upc)).size <= 1) cands = cross;
     }
     if (!cands.length) return null;
     return cands.map((p, idx) => ({
@@ -384,7 +399,8 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
       markers.set(code, cur);
     }
   }
-  const defaultNewItems = buildDefaultNewItems(report.rows || [], catalog, null, "daily_movement");
+  const notFoundCodes = entries.filter((e) => e.status === "not_found").map((e) => e.code);
+  const defaultNewItems = buildDefaultNewItems(report.rows || [], catalog, notFoundCodes, "daily_movement");
   const defaultNewKeys = new Set(defaultNewItems.map((it) => canonicalCode(it.upc)));
   for (const e of entries) {
     if (e.status === "not_found") e.default_new = defaultNewKeys.has(canonicalCode(e.code));

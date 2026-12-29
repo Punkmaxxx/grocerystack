@@ -1873,6 +1873,7 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
     if count_month:
         rows = [r for r in rows if r["count_month"] == count_month]
     local_by_key: dict[str, list[dict]] = {}
+    local_by_plu_suffix: dict[str, list[dict]] = {}
     allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
     local_rows = catalog["rows"]
     if allowed_slugs is not None:
@@ -1881,6 +1882,13 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
     for r in local_rows:
         if r["canonical_key"]:
             local_by_key.setdefault(r["canonical_key"], []).append(r)
+        upc_text = nz.clean_text(r.get("upc"))
+        if nz.is_zero_padded_plu(upc_text):
+            title_text = nz.clean_text(r.get("title") or r.get("description") or "")
+            status_text = nz.clean_text(r.get("lookup_status") or "").lower()
+            if not title_text or status_text == "not_found":
+                for suffix_key in nz.plu_crosscheck_plu_keys(upc_text):
+                    local_by_plu_suffix.setdefault(suffix_key, []).append(r)
     entries = []
     dates_seen = sorted({r["count_month"] for r in rows if r["count_month"]})
     latest_month = count_month or (dates_seen[-1] if dates_seen else "")
@@ -1891,12 +1899,19 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
     for r in rows:
         key = r["canonical_key"]
         matches = local_by_key.get(key, [])
+        plu_matched = False
+        if not matches and str(key).startswith("PLU:"):
+            cross_matches = local_by_plu_suffix.get(key, [])
+            if cross_matches and len({m.get("upc") for m in cross_matches}) <= 1:
+                matches = cross_matches
+                plu_matched = True
         copos_qty = nz.parse_number(r["quantity"]) or 0.0
         if not matches:
             totals["unknown"] += 1
             entries.append({"status": "unknown", "item_code": r["item_code"],
                             "description": r["description"], "copos_qty": copos_qty,
-                            "local_qty": None, "delta": None, "local": None})
+                            "local_qty": None, "delta": None, "local": None,
+                            "match_method": ""})
             continue
         totals["copos_qty"] += copos_qty
         primary = max(matches, key=lambda x: (
@@ -1911,6 +1926,7 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
             "status": "match" if delta == 0 else "variance",
             "item_code": r["item_code"], "description": r["description"] or primary.get("title", ""),
             "copos_qty": copos_qty, "local_qty": local_qty, "delta": delta,
+            "match_method": "plu_suffix" if plu_matched else "code",
             "local": {"upc": primary["upc"], "db": primary["source_db"],
                       "file": primary["source_file"], "title": primary.get("title", ""),
                       "qty": local_qty},
