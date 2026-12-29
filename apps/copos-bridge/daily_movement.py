@@ -163,6 +163,51 @@ def _row_stock(row: dict) -> tuple[int, int, int]:
     return total, shelf, back
 
 
+def _spoilage_splits(spoilage_path: str | None) -> dict[str, tuple[int, int]]:
+    """Shelf/backstock remaining totals per UPC from tracked spoilage lots.
+
+    Daily movement treats the Spoilage Tracker shelf/back split as current
+    when it agrees with the inventory total (Back-stocker moves stock between
+    shelf/backstock without changing totals), so sold units always come off
+    shelf stock first and then backstock.
+    """
+    if not spoilage_path or not os.path.isfile(str(spoilage_path)):
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{os.path.abspath(str(spoilage_path))}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        cols = _table_columns(conn, "expirations")
+        if not {"upc", "quantity"} <= cols:
+            return {}
+        fields = ["upc", "quantity"]
+        for extra in ("thrown_away", "location", "entry_mode", "deleted"):
+            if extra in cols:
+                fields.append(extra)
+        where = " WHERE COALESCE(deleted, 0) = 0" if "deleted" in cols else ""
+        names = fields
+        splits: dict[str, list[int]] = {}
+        for raw in conn.execute(f"SELECT {', '.join(fields)} FROM expirations{where}").fetchall():
+            row = dict(zip(names, raw))
+            if "entry_mode" in cols and _norm_entry_mode(row.get("entry_mode")) == "spoilage":
+                continue
+            qty = int(_float(row.get("quantity")))
+            thrown = int(_float(row.get("thrown_away"))) if "thrown_away" in cols else 0
+            rem = max(0, qty - thrown)
+            upc = str(row.get("upc") or "").strip()
+            if not upc:
+                continue
+            entry = splits.setdefault(upc, [0, 0])
+            loc = _norm_location(row.get("location")) if "location" in cols else "backstock"
+            entry[0 if loc == "shelf" else 1] += rem
+        return {k: (v[0], v[1]) for k, v in splits.items()}
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def top_daily_movement_products(entries: list[dict], rows: list[dict],
                                 limit: int = 10) -> list[dict]:
     """Top N products by Qty Sold for the movement-preview breakdown."""
@@ -252,6 +297,7 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
     period_end = str(report.get("period_end") or "")
     by_key, by_upc, by_plu = _local_index(catalog, db_slugs)
     applied = store.applied_daily_movement(period_start, period_end)
+    spoilage_splits = _spoilage_splits(spoilage_path)
     rows = report.get("rows") or []
     entries: list[dict] = []
     totals = {
@@ -296,6 +342,9 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
             delta_sold = sold_units - prior_sold
             delta_spoiled = spoiled_units - prior_spoiled
             total, shelf, back = _row_stock(local)
+            sp = spoilage_splits.get(upc)
+            if sp is not None and sp[0] + sp[1] == total and total >= 0:
+                shelf, back = sp
             target = total - delta_sold - delta_spoiled
             new_shelf, new_back = _split_for_target(target, back)
             changed = (delta_sold != 0 or delta_spoiled != 0)
@@ -382,7 +431,8 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
         return set()
 
 
-def _write_inventory(preview: dict, actor: str = "copos-bridge daily movement") -> dict:
+def _write_inventory(preview: dict, actor: str = "copos-bridge daily movement",
+                     spoilage_splits: dict[str, tuple[int, int]] | None = None) -> dict:
     ts = _now_iso()
     conns: dict[str, sqlite3.Connection] = {}
     changed_by_upc: dict[str, dict] = {}
@@ -417,6 +467,9 @@ def _write_inventory(preview: dict, actor: str = "copos-bridge daily movement") 
                 old_back = max(0, int(round(_float(data.get("back_stock")))))
                 if "back_stock" not in cols or "shelf_stock" not in cols:
                     old_back = 0
+                sp = (spoilage_splits or {}).get(upc)
+                if sp is not None and sp[0] + sp[1] == old_total and old_total >= 0:
+                    old_back = sp[1]
                 new_total = old_total - delta_sold - delta_spoiled
                 new_shelf, new_back = _split_for_target(new_total, old_back)
                 sets, vals = [], []
@@ -875,7 +928,8 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
     default_res = mvd.apply_new_items(pending_default, barcode_dir, actor=actor)
     if pending_default and default_path and not default_res.get("added"):
         default_res = dict(default_res)
-    inventory = _write_inventory(preview, actor=actor) if updates else {
+    spoilage_splits = _spoilage_splits(spoilage_path) if spoilage_exists else {}
+    inventory = _write_inventory(preview, actor=actor, spoilage_splits=spoilage_splits) if updates else {
         "updated": 0, "skipped": 0, "items": [], "by_upc": {}}
     spoilage = {"ok": True, "changed": False, "reconciled": 0, "markers": 0}
     if spoilage_exists:

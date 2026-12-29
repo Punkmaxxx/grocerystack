@@ -100,7 +100,12 @@ Suite desktop apps.
   Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
   runner (no cross-compile).
 
-## Automatic Default database capture for new movement UPCs (2026-12-28 — latest)
+## Daily movement takes sold units from shelf stock first (2026-12-29 — latest)
+
+- **Shelf-first split with live spoilage placement:** daily movement already deducts Qty Sold and Qty Spoiled shelf-first then backstock (`_split_for_target`/`splitForTarget`; negative totals expose negative shelf stock). It now also reads the Spoilage Tracker's tracked stock-lot shelf/backstock totals per UPC (excluding informational `entry_mode='spoilage'` markers): when they add up to the inventory row's `quantity_on_hand` — e.g. after web-only **Back-stocker** moves, which update spoilage shelf/back counts without changing totals — preview and apply start from that current shelf/back split instead of a stale inventory split, then take sold/spoiled units out of shelf stock first and backstock afterwards. Inventory rows and Spoilage lots finish with the same shelf/back split. Falls back to the inventory row split when totals disagree or no tracked lots exist.
+- **Tests/deploy:** copos-bridge **69/69** (9 skipped; new `test_daily_movement_shelf_first_then_backstock_with_spoilage_split`: inventory 0 shelf / 18 backstock + spoilage 6 shelf / 12 backstock, sold 9 → 0 shelf / 9 backstock in inventory and spoilage; fixture tracked lots aligned to inventory split); spoilage web **160/160** (slim **114/114**, CoPOS tests excluded; new API preview/apply test `daily movement uses current spoilage shelf split and subtracts sold shelf first then backstock`). Web Worker **`REDACTED-DEPLOYMENT-ID`**, shell unchanged **`spoilage-tracker-shell-v77`**; `/api/health` 200. No D1 migration; no production rows written.
+
+## Automatic Default database capture for new movement UPCs (2026-12-28)
 
 When a CoPOS movement report is imported, every numeric UPC/PLU code that is absent from **all** local inventory databases is now added automatically to the catch-all **Default** database (`databases/default.db`; cloud `inventory_products` `db_slug='default'`) so un-scanned register items can be sorted into their proper aisle and category later. Preview reports the count **before** apply; creation is on by default with an opt-out checkbox; no existing database is modified by this safety net.
 

@@ -1741,8 +1741,10 @@ class DailyMovementTests(unittest.TestCase):
             [
                 ("012000161001", "2026-12-28", 6, "Grocery", "2026-12-26T00:00:00+00:00",
                  "2026-12-26T00:00:00+00:00", "lot-c1", "shelf", "inventory", 0, ""),
-                ("012000161001", "2027-01-05", 4, "Grocery", "2026-12-26T00:00:00+00:00",
+                ("012000161001", "2027-01-05", 2, "Grocery", "2026-12-26T00:00:00+00:00",
                  "2026-12-26T00:00:00+00:00", "lot-c2", "shelf", "inventory", 0, ""),
+                ("012000161001", "2027-01-06", 2, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-c3", "backstock", "inventory", 0, ""),
                 ("400123456003", "2027-01-01", 2, "Grocery", "2026-12-26T00:00:00+00:00",
                  "2026-12-26T00:00:00+00:00", "lot-k1", "shelf", "inventory", 0, ""),
                 ("400123456003", "2027-01-02", 2, "Grocery", "2026-12-26T00:00:00+00:00",
@@ -1914,6 +1916,57 @@ class DailyMovementTests(unittest.TestCase):
             "SELECT quantity_on_hand, shelf_stock, back_stock FROM products "
             "WHERE upc='012000161001'").fetchone(), (4, 2, 2))
         c.close()
+
+    def test_daily_movement_shelf_first_then_backstock_with_spoilage_split(self):
+        """Daily movement uses current Spoilage shelf/back placement and takes
+        sold units out of shelf stock first, then backstock."""
+        c = sqlite3.connect(self.inv)
+        c.execute("INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  ("099999000011", "Back-stocker Test", "Test", "UNFI", "Snacks", "1 CT",
+                   1.99, 0.90, 0, 18, 18, "", "", "found"))
+        c.commit(); c.close()
+        c = sqlite3.connect(self.sp)
+        c.executemany(
+            """INSERT INTO expirations(upc, expiration_date, quantity, source_db,
+               recorded_at, updated_at, client_key, location, entry_mode,
+               thrown_away, note) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                ("099999000011", "2026-12-28", 6, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-bs-s", "shelf", "inventory", 0, ""),
+                ("099999000011", "2027-01-05", 12, "Grocery", "2026-12-26T00:00:00+00:00",
+                 "2026-12-26T00:00:00+00:00", "lot-bs-b", "backstock", "inventory", 0, ""),
+            ])
+        c.commit(); c.close()
+        parsed = fmt.parse_daily_movement_report(_read(self.FIXTURE))
+        for row in parsed["rows"]:
+            row["qty_sold"] = 0.0
+            row["qty_spoiled"] = 0.0
+        parsed["rows"].append({
+            "code": "099999000011", "description": "Back-stocker Test",
+            "qty_sold": 9.0, "qty_spoiled": 0.0,
+        })
+        self.store.upsert_daily_movement(parsed["rows"], parsed["metadata"],
+                                        parsed["totals"], source_file="daily-bs.txt")
+        cat = tr.load_local_catalog(self.bdir)
+        pv = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
+        entry = next(e for e in pv["entries"] if e["code"] == "099999000011")
+        self.assertEqual((entry["current_qty"], entry["current_shelf"], entry["current_back"]),
+                         (18, 6, 12))
+        self.assertEqual((entry["target_qty"], entry["target_shelf"], entry["target_back"]),
+                         (9, 0, 9))
+        dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp)
+        c = sqlite3.connect(self.inv)
+        self.assertEqual(c.execute(
+            "SELECT quantity_on_hand, shelf_stock, back_stock FROM products WHERE upc='099999000011'"
+        ).fetchone(), (9, 0, 9))
+        c.close()
+        c = sqlite3.connect(self.sp)
+        lots = c.execute(
+            "SELECT location, quantity FROM expirations WHERE upc='099999000011' "
+            "AND entry_mode != 'spoilage'").fetchall()
+        c.close()
+        self.assertEqual(sum(q for loc, q in lots if loc == "shelf"), 0)
+        self.assertEqual(sum(q for loc, q in lots if loc == "backstock"), 9)
 
     def test_daily_movement_exposes_negative_stock(self):
         """Over-sold movement quantities write negative stock (no clamp at 0)."""

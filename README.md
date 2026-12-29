@@ -132,12 +132,12 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 ```
 
 Snapshot test results (2026-12-28): data/Tk — inventory 179/179, spoilage 72/72, copos-sim
-43/43, copos-bridge 68/68 + integration 1/1; PySide6 — inventory_qt 194/194,
+43/43, copos-bridge 69/69 (9 skipped); PySide6 — inventory_qt 194/194,
 spoilage_qt 59/59, copos_sim_qt 39/39, copos_bridge_qt 42/42, suiteqt 54/54 in
-each app; web 159/159 (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched — plus mode-toggle/single-Cancel check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared light/dark/system
+each app; web 160/160 (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched — and daily movement taking sold units from shelf stock first via the current spoilage shelf/back split, then backstock; plus mode-toggle/single-Cancel check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared light/dark/system
 theme, desktop-congruent compact headers + dropdown toolbars, quick filters,
 spoilage dashboard cards, multi-select bulk actions; web shell bumped to `spoilage-tracker-shell-v77`) — all
-passing after sanitization. Snapshot refreshed to upstream spoilage-tracker `6f031ad`.
+passing after sanitization. Snapshot refreshed to upstream spoilage-tracker `96928f0` and copos-bridge `8c9f98f`.
 
 ## License
 

@@ -90,7 +90,8 @@ function makeD1() {
     INSERT INTO expirations(upc, expiration_date, quantity, source_db, recorded_at, updated_at, client_key, rev, location, entry_mode, thrown_away, note)
     VALUES
       ('012000161001', '2026-12-28', 6, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-c1', 1, 'shelf', 'inventory', 0, ''),
-      ('012000161001', '2027-01-05', 4, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-c2', 1, 'shelf', 'inventory', 0, ''),
+      ('012000161001', '2027-01-05', 2, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-c2', 1, 'shelf', 'inventory', 0, ''),
+      ('012000161001', '2027-01-06', 2, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-c3', 1, 'backstock', 'inventory', 0, ''),
       ('400123456003', '2027-01-01', 2, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-k1', 1, 'shelf', 'inventory', 0, ''),
       ('400123456003', '2027-01-02', 2, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-k2', 1, 'backstock', 'inventory', 0, '');
   `);
@@ -436,4 +437,38 @@ test("spoilage stock totals ignore informational spoilage markers and reconcile 
     { location: "shelf", quantity: 5, thrown_away: 5, entry_mode: "spoilage" },
     { location: "backstock", quantity: 3, thrown_away: 1, entry_mode: "delivery" },
   ]), { shelf: 4, backstock: 2, total: 6 });
+});
+
+test("daily movement uses current spoilage shelf split and subtracts sold shelf first then backstock", async () => {
+  const { env, db } = makeD1();
+  db.prepare(`INSERT INTO inventory_products
+      (db_slug, upc, title, brand, category, size, shelf_stock, back_stock, quantity_on_hand, rev, field_updates)
+    VALUES ('grocery', '099999000011', 'Back-stocker Test', 'Test', 'Snacks', '1 CT', 0, 18, 18, 10, '{}')`).run();
+  db.prepare(`INSERT INTO expirations
+      (upc, expiration_date, quantity, source_db, recorded_at, updated_at, client_key, rev, location, entry_mode, thrown_away, note)
+    VALUES
+      ('099999000011', '2026-12-28', 6, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-bs-s', 1, 'shelf', 'inventory', 0, ''),
+      ('099999000011', '2027-01-05', 12, 'Grocery', '2026-12-26T00:00:00Z', '2026-12-26T00:00:00Z', 'lot-bs-b', 1, 'backstock', 'inventory', 0, '')`).run();
+  const rows = [{ code: "099999000011", description: "Back-stocker Test", qty_sold: 9, qty_spoiled: 0 }];
+  const pvRes = await handleDailyMovementPreview(post(payload(rows), "https://x.test/preview"), env, ADMIN);
+  assert.equal(pvRes.status, 200);
+  const pv = await pvRes.json();
+  const entry = pv.entries.find((e) => e.upc === "099999000011");
+  assert.equal(entry.current_qty, 18);
+  assert.equal(entry.current_shelf, 6);
+  assert.equal(entry.current_back, 12);
+  assert.equal(entry.target_qty, 9);
+  assert.equal(entry.target_shelf, 0);
+  assert.equal(entry.target_back, 9);
+  const apRes = await handleDailyMovementApply(post(payload(rows, { final: true })), env, ADMIN);
+  assert.equal(apRes.status, 200);
+  const inv = db.prepare(
+    "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE db_slug='grocery' AND upc='099999000011'").get();
+  assert.deepEqual({ ...inv }, { quantity_on_hand: 9, shelf_stock: 0, back_stock: 9 });
+  const lots = db.prepare(
+    "SELECT location, quantity, thrown_away, entry_mode FROM expirations WHERE upc='099999000011' AND deleted=0").all();
+  const totals = stockTotalsFromRows(lots);
+  assert.equal(totals.total, 9);
+  assert.equal(totals.shelf, 0);
+  assert.equal(totals.backstock, 9);
 });

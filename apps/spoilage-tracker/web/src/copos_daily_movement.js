@@ -169,6 +169,55 @@ async function prefetchFreshProducts(env, pairs) {
   return rows;
 }
 
+// Tracked spoilage stock lots are the current shelf/backstock placement when
+// their total agrees with the inventory row (Back-stocker moves units between
+// shelf and backstock without changing inventory numbers).  Sold units come
+// off shelf stock first, then backstock.
+async function loadSpoilageSplits(env, upcs) {
+  const map = new Map();
+  const list = [...new Set((upcs || []).map((u) => cleanText(u)).filter(Boolean))];
+  for (let i = 0; i < list.length; i += 45) {
+    const chunk = list.slice(i, i + 45);
+    const res = await env.DB.prepare(
+      `SELECT upc, quantity, thrown_away, location
+         FROM expirations
+        WHERE deleted = 0 AND LOWER(COALESCE(entry_mode, '')) != 'spoilage'
+          AND upc IN (${chunk.map(() => "?").join(",")})`
+    ).bind(...chunk).all();
+    for (const r of res.results || []) {
+      const rem = Math.max(0, Math.trunc(Number(r.quantity || 0) || 0) - Math.trunc(Number(r.thrown_away || 0) || 0));
+      const loc = cleanText(r.location).toLowerCase() === "shelf" ? "shelf" : "backstock";
+      const entry = map.get(String(r.upc)) || { shelf: 0, backstock: 0 };
+      entry[loc] += rem;
+      map.set(String(r.upc), entry);
+    }
+  }
+  return map;
+}
+
+function spoilageSplitsFromRows(rowsByUpc) {
+  const map = new Map();
+  for (const [upc, rows] of rowsByUpc || []) {
+    let shelf = 0, backstock = 0;
+    for (const r of rows || []) {
+      if (cleanText(r.entry_mode).toLowerCase() === "spoilage") continue;
+      const rem = Math.max(0, Math.trunc(Number(r.quantity || 0) || 0) - Math.trunc(Number(r.thrown_away || 0) || 0));
+      if (cleanText(r.location).toLowerCase() === "shelf") shelf += rem;
+      else backstock += rem;
+    }
+    map.set(String(upc), { shelf, backstock });
+  }
+  return map;
+}
+
+function applySpoilageSplit(local, total, shelf, back, splits) {
+  const sp = splits ? splits.get(String(local.upc)) : null;
+  if (sp && total >= 0 && sp.shelf + sp.backstock === total) {
+    return { shelf: sp.shelf, back: sp.backstock };
+  }
+  return { shelf, back };
+}
+
 async function appliedForPeriod(env, start, end) {
   const res = await env.DB.prepare(
     `SELECT * FROM copos_daily_movement_applied WHERE period_start = ? AND period_end = ?`
@@ -204,7 +253,7 @@ function rowNum(row, key) {
   return rowVal(row, key) ?? 0;
 }
 
-function previewEntry(row, index, applied, code) {
+function previewEntry(row, index, applied, code, spoilageSplits = null) {
   const soldRaw = rowNum(row, "qty_sold");
   const spoiledRaw = rowNum(row, "qty_spoiled");
   const soldUnits = roundUnits(soldRaw);
@@ -220,7 +269,9 @@ function previewEntry(row, index, applied, code) {
       matched: false, soldRaw, spoiledRaw, soldUnits, spoiledUnits, local: null,
     };
   }
-  const { total, shelf, back } = stockFields(local);
+  const stock = stockFields(local);
+  const total = stock.total;
+  const { shelf, back } = applySpoilageSplit(local, total, stock.shelf, stock.back, spoilageSplits);
   const priorKey = productKey(local.db_slug, local.upc);
   const prior = applied.get(priorKey) || {};
   const priorSold = roundUnits(prior.qty_sold_applied);
@@ -252,7 +303,7 @@ function previewEntry(row, index, applied, code) {
   };
 }
 
-function summarizeRows(rows, index, applied) {
+function summarizeRows(rows, index, applied, spoilageSplits = null) {
   const entries = [];
   const markers = new Map();
   const totals = {
@@ -266,7 +317,7 @@ function summarizeRows(rows, index, applied) {
     const code = codeOf(row);
     if (!code) continue;
     totals.rows += 1;
-    const info = previewEntry(row, index, applied, code);
+    const info = previewEntry(row, index, applied, code, spoilageSplits);
     const { entry } = info;
     totals.qty_sold += info.soldRaw;
     totals.qty_spoiled += info.spoiledRaw;
@@ -334,7 +385,15 @@ export async function handleDailyMovementPreview(request, env, auth) {
   catch (err) { return apiError("bad_input", err.message, 400); }
   const index = buildIndex(catalog, dbSlugs);
   const applied = await appliedForPeriod(env, start, end);
-  const { entries, markers, totals, top_products } = summarizeRows(body.rows, index, applied);
+  const matchedUpcs = [];
+  for (const row of body.rows) {
+    const code = codeOf(row);
+    if (!code) continue;
+    const local = pickProduct(index, code);
+    if (local && local.upc) matchedUpcs.push(local.upc);
+  }
+  const spoilageSplits = await loadSpoilageSplits(env, matchedUpcs);
+  const { entries, markers, totals, top_products } = summarizeRows(body.rows, index, applied, spoilageSplits);
   const addNewDefault = body.add_new_default !== false;
   let defaultNewItems = [];
   if (addNewDefault) {
@@ -459,6 +518,7 @@ export async function handleDailyMovementApply(request, env, auth) {
        FROM expirations WHERE client_key LIKE ?`
   ).bind(`${prefix}%`).all();
   for (const r of existingMarkerRes.results || []) existingMarkers.set(r.client_key, r);
+  const spoilageSplits = spoilageSplitsFromRows(spoilageByUpc);
 
   const statements = [];
   const items = [];
@@ -488,6 +548,8 @@ export async function handleDailyMovementApply(request, env, auth) {
     const oldTotal = Math.trunc(Number(rowFresh.quantity_on_hand || 0) || 0);
     let oldBack = Math.max(0, Math.trunc(Number(rowFresh.back_stock || 0) || 0));
     if (rowFresh.back_stock === undefined && rowFresh.shelf_stock === undefined) oldBack = 0;
+    const sp = spoilageSplits.get(String(local.upc));
+    if (sp && sp.shelf + sp.backstock === oldTotal && oldTotal >= 0) oldBack = sp.backstock;
     const target = oldTotal - deltaSold - deltaSpoiled;
     const { shelf: newShelf, back: newBack } = splitForTarget(target, oldBack);
     const updates = { quantity_on_hand: target, shelf_stock: newShelf, back_stock: newBack };
