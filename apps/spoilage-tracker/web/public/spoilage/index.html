@@ -123,6 +123,7 @@
         <span class="hint">Mode:</span>
         <button id="modeDeliveryBtn" class="btn mode-btn active" type="button">Delivery check-in</button>
         <button id="modeInventoryBtn" class="btn mode-btn" type="button">Inventory check</button>
+        <button id="modeBackstockBtn" class="btn mode-btn" type="button">Back-stocker</button>
       </span>
       <label for="scanInput">Scan or enter UPC/EAN:</label>
       <input id="scanInput" type="text" inputmode="numeric" autocomplete="off"
@@ -134,6 +135,46 @@
       </button>
       <span id="scanModeHint" class="hint">Delivery: date + units (adds to stock)</span>
     </div>
+
+    <!-- Back-stocker (web-only): quick backstock → shelf moves; totals never change -->
+    <section id="backstockPanel" class="card backstock-panel hidden" aria-label="Back-stocker">
+      <div id="bsEmpty" class="hint">Scan a barcode to move stock from backstock to the shelf. Totals never change in this mode and Barcode Inventory numbers are not touched.</div>
+      <div id="bsBody" class="hidden">
+        <div id="bsProduct" class="product-line"></div>
+        <div id="bsUpc" class="upc mono"></div>
+        <div class="bs-counts">
+          <div class="bs-stat">
+            <span class="bs-label">Shelf now</span>
+            <span id="bsShelfNow" class="bs-num">0</span>
+          </div>
+          <div class="bs-stat">
+            <span class="bs-label">Backstock now</span>
+            <span id="bsBackNow" class="bs-num">0</span>
+          </div>
+          <div class="bs-stat bs-total">
+            <span class="bs-label">Total · fixed</span>
+            <span id="bsTotalNow" class="bs-num">0</span>
+          </div>
+        </div>
+        <p class="hint">Edit either count — the other follows so the total never changes. Only backstock → shelf moves are allowed.</p>
+        <div class="bs-fields">
+          <div class="field-row">
+            <label for="bsShelfInput">On shelf after move</label>
+            <input id="bsShelfInput" type="number" min="0" step="1" inputmode="numeric" autocomplete="off">
+          </div>
+          <div class="field-row">
+            <label for="bsBackInput">In backstock after move</label>
+            <input id="bsBackInput" type="number" min="0" step="1" inputmode="numeric" autocomplete="off">
+          </div>
+        </div>
+        <div id="bsPreview" class="bs-preview" aria-live="polite"></div>
+        <div id="bsError" class="error" role="alert"></div>
+        <div class="modal-buttons bs-actions">
+          <button id="bsClearBtn" class="btn" type="button">Cancel</button>
+          <button id="bsSaveBtn" class="btn primary" type="button" disabled>Move to shelf</button>
+        </div>
+      </div>
+    </section>
 
     <div class="search-row">
       <label for="searchInput">Search:</label>

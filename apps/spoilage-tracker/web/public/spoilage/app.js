@@ -48,10 +48,13 @@
     permissions: null,
     role: "readonly",
     scanMode: (() => {
-      try { return localStorage.getItem("spoilage_scan_mode") === "inventory" ? "inventory" : "delivery"; }
-      catch (_) { return "delivery"; }
+      try {
+        const saved = localStorage.getItem("spoilage_scan_mode");
+        return saved === "inventory" || saved === "backstock" ? saved : "delivery";
+      } catch (_) { return "delivery"; }
     })(),
     check: null,
+    backstock: null,
     details: null,
     audit: null,
     recipients: [],
@@ -205,29 +208,58 @@ function effectivePermissions() {
   function updateModeButtons() {
     const p = effectivePermissions();
     const inv = state.scanMode === "inventory";
+    const back = state.scanMode === "backstock";
     if (el.modeDeliveryBtn) {
       el.modeDeliveryBtn.disabled = !p.canWriteSpoilage;
-      el.modeDeliveryBtn.classList.toggle("active", !inv);
+      el.modeDeliveryBtn.classList.toggle("active", !inv && !back);
     }
     if (el.modeInventoryBtn) {
       el.modeInventoryBtn.disabled = !p.canWriteSpoilage;
       el.modeInventoryBtn.classList.toggle("active", inv);
     }
+    if (el.modeBackstockBtn) {
+      el.modeBackstockBtn.disabled = !p.canWriteSpoilage;
+      el.modeBackstockBtn.classList.toggle("active", back);
+    }
     if (el.scanModeHint) {
-      el.scanModeHint.textContent = inv
-        ? "Inventory check: shelf/backstock → total → date lots"
-        : "Delivery: date + units (adds to stock)";
+      el.scanModeHint.textContent = back
+        ? "Back-stocker: scan → move backstock → shelf (total unchanged)"
+        : (inv
+          ? "Inventory check: shelf/backstock → total → date lots"
+          : "Delivery: date + units (adds to stock)");
+    }
+    applyBackstockView();
+  }
+
+  function applyBackstockView() {
+    const on = state.scanMode === "backstock";
+    if (el.appView) el.appView.classList.toggle("backstock-mode", on);
+    if (el.backstockPanel) el.backstockPanel.classList.toggle("hidden", !on);
+    if (on && el.bsEmpty && el.bsBody) {
+      const hasProduct = Boolean(state.backstock);
+      el.bsEmpty.classList.toggle("hidden", hasProduct);
+      el.bsBody.classList.toggle("hidden", !hasProduct);
     }
   }
 
   function setScanMode(mode, announce = true) {
-    state.scanMode = mode === "inventory" ? "inventory" : "delivery";
+    state.scanMode = mode === "inventory" ? "inventory" : (mode === "backstock" ? "backstock" : "delivery");
     try { localStorage.setItem("spoilage_scan_mode", state.scanMode); } catch (_) {}
+    if (state.scanMode !== "backstock" && state.backstock) {
+      state.backstock = null;
+    }
     updateModeButtons();
     if (announce) {
-      notice(state.scanMode === "inventory"
-        ? "Mode: Inventory check — scan UPC, choose shelf/backstock, enter total units, then add expiration date + unit count lots."
-        : "Mode: Delivery check-in — scan UPC, enter expiration date + units; stock is added automatically.");
+      notice(state.scanMode === "backstock"
+        ? "Mode: Back-stocker — scan a UPC, then move stock from backstock to the shelf (totals never change)."
+        : (state.scanMode === "inventory"
+          ? "Mode: Inventory check — scan UPC, choose shelf/backstock, enter total units, then add expiration date + unit count lots."
+          : "Mode: Delivery check-in — scan UPC, enter expiration date + units; stock is added automatically."));
+    }
+    if (state.scanMode === "backstock") {
+      setTimeout(() => {
+        if (state.authed && el.scanInput && !el.scanInput.disabled) focusScanInput(20);
+      }, 20);
     }
   }
 
@@ -3106,6 +3138,204 @@ function effectivePermissions() {
   }
 
   // -----------------------------------------------------------------------
+  // Back-stocker (web-only third mode): move backstock units to the shelf
+  // without changing the total stock or Barcode Inventory numbers.
+  // -----------------------------------------------------------------------
+  function backstockStockTotals(upc) {
+    const out = { shelf: 0, backstock: 0, total: 0 };
+    for (const e of state.entries) {
+      if (e.upc !== upc) continue;
+      if (String(e.entry_mode || "").toLowerCase() === "spoilage") continue;
+      const qty = Math.max(0, Number(e.quantity || 0) - Number(e.thrown_away || 0));
+      const loc = String(e.location || "backstock").toLowerCase() === "shelf" ? "shelf" : "backstock";
+      out[loc] += qty;
+      out.total += qty;
+    }
+    return out;
+  }
+
+  function renderBackstockCurrent() {
+    const bs = state.backstock;
+    if (!bs) return;
+    const cur = bs.current;
+    if (el.bsShelfNow) el.bsShelfNow.textContent = String(cur.shelf);
+    if (el.bsBackNow) el.bsBackNow.textContent = String(cur.backstock);
+    if (el.bsTotalNow) el.bsTotalNow.textContent = String(cur.total);
+  }
+
+  function parseBackstockCount(value) {
+    const raw = String(value == null ? "" : value).trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n > 10000000) return null;
+    return n;
+  }
+
+  function backstockResetAction() {
+    const bs = state.backstock;
+    if (bs) bs.pending = null;
+    if (el.bsSaveBtn) {
+      el.bsSaveBtn.disabled = true;
+      el.bsSaveBtn.textContent = "Move to shelf";
+    }
+  }
+
+  function updateBackstockPreview(changed) {
+    const bs = state.backstock;
+    if (!bs) return;
+    if (el.bsError) el.bsError.textContent = "";
+    backstockResetAction();
+    const cur = bs.current;
+    const fail = (msg) => {
+      if (el.bsError) el.bsError.textContent = msg;
+    };
+    if (cur.total <= 0) {
+      if (el.bsPreview) el.bsPreview.textContent = "No stock on record in Spoilage Tracker for this product — nothing in backstock to move.";
+      return;
+    }
+    if (cur.backstock <= 0) {
+      if (el.bsPreview) el.bsPreview.textContent = "No backstock remaining — nothing to move to the shelf.";
+      return;
+    }
+    if (changed === "shelf") {
+      const n = parseBackstockCount(el.bsShelfInput.value);
+      if (n === null) return fail(`Shelf count must be a whole number (${cur.shelf}–${cur.total}).`);
+      if (n > cur.total) return fail(`Shelf count cannot go above the total ${cur.total} (backstock would be negative).`);
+      if (n < cur.shelf) return fail(`Shelf cannot go down — Back-stocker only moves stock from backstock to the shelf (shelf now ${cur.shelf}).`);
+      if (el.bsBackInput) el.bsBackInput.value = String(cur.total - n);
+    } else {
+      const n = parseBackstockCount(el.bsBackInput.value);
+      if (n === null) return fail(`Backstock count must be a whole number (0–${cur.backstock}).`);
+      if (n > cur.backstock) return fail(`Backstock cannot go up — Back-stocker only moves stock from backstock to the shelf (backstock now ${cur.backstock}).`);
+      if (el.bsShelfInput) el.bsShelfInput.value = String(cur.total - n);
+    }
+    const shelf = parseBackstockCount(el.bsShelfInput.value);
+    const back = parseBackstockCount(el.bsBackInput.value);
+    if (shelf === null || back === null) return;
+    const moved = shelf - cur.shelf;
+    if (moved <= 0) {
+      if (el.bsPreview) el.bsPreview.textContent = `No change — edit the shelf or backstock count to move stock (total stays ${cur.total}).`;
+      return;
+    }
+    bs.pending = { shelf, backstock: back, moved };
+    if (el.bsPreview) {
+      el.bsPreview.textContent = `Move ${moved} unit(s) from backstock → shelf · after: Shelf ${shelf} · Backstock ${back} (total ${cur.total} unchanged — Barcode Inventory not changed)`;
+    }
+    if (el.bsSaveBtn) {
+      el.bsSaveBtn.disabled = false;
+      el.bsSaveBtn.textContent = `Move ${moved} to shelf`;
+    }
+  }
+
+  function openBackstockPanel(product) {
+    const perms = effectivePermissions();
+    if (!perms.canWriteSpoilage) {
+      notice("Read-only accounts cannot move backstock.", true);
+      return;
+    }
+    const totals = backstockStockTotals(product.upc);
+    state.backstock = { upc: product.upc, product, current: totals, pending: null };
+    const bits = [product.title || "(no title)"];
+    for (const k of ["brand", "category", "size", "source"]) {
+      if (product[k]) bits.push(String(product[k]));
+    }
+    if (el.bsProduct) el.bsProduct.textContent = bits.join(" · ");
+    if (el.bsUpc) el.bsUpc.textContent = `UPC/EAN  ${product.upc || ""}`;
+    renderBackstockCurrent();
+    if (el.bsShelfInput) el.bsShelfInput.value = String(totals.shelf);
+    if (el.bsBackInput) el.bsBackInput.value = String(totals.backstock);
+    if (el.bsError) el.bsError.textContent = "";
+    if (el.bsPreview) {
+      el.bsPreview.textContent = totals.backstock > 0
+        ? `Edit the shelf or backstock count to move stock — total stays ${totals.total}.`
+        : "No backstock remaining — nothing to move to the shelf.";
+    }
+    backstockResetAction();
+    applyBackstockView();
+    setTimeout(() => {
+      if (el.bsShelfInput) {
+        el.bsShelfInput.focus();
+        try { el.bsShelfInput.select(); } catch (_) {}
+      }
+    }, 40);
+  }
+
+  function clearBackstockPanel(returnFocus = true) {
+    state.backstock = null;
+    if (el.bsProduct) el.bsProduct.textContent = "";
+    if (el.bsUpc) el.bsUpc.textContent = "";
+    if (el.bsShelfInput) el.bsShelfInput.value = "";
+    if (el.bsBackInput) el.bsBackInput.value = "";
+    if (el.bsPreview) el.bsPreview.textContent = "";
+    if (el.bsError) el.bsError.textContent = "";
+    backstockResetAction();
+    applyBackstockView();
+    if (returnFocus && state.scanMode === "backstock") {
+      setTimeout(() => {
+        if (state.authed && el.scanInput && !el.scanInput.disabled) focusScanInput(20);
+      }, 20);
+    }
+  }
+
+  async function submitBackstockMove() {
+    const bs = state.backstock;
+    if (!bs) return;
+    if (state.offlineMode || navigator.onLine === false) {
+      if (el.bsError) el.bsError.textContent = "Back-stocker needs a connection — nothing changed. Reconnect and try again.";
+      return;
+    }
+    if (!bs.pending) return;
+    const move = bs.pending;
+    if (el.bsSaveBtn) el.bsSaveBtn.disabled = true;
+    if (el.bsError) el.bsError.textContent = "";
+    try {
+      const res = await api("/api/expirations/backstock-move", {
+        method: "POST",
+        body: {
+          upc: bs.upc, shelf: move.shelf, backstock: move.backstock,
+          base_shelf: bs.current.shelf, base_backstock: bs.current.backstock,
+          op_id: opId(),
+        },
+      });
+      if (Array.isArray(res.entries)) {
+        state.entries = state.entries.filter((e) => e.upc !== bs.upc).concat(res.entries);
+      }
+      bs.current = {
+        shelf: Number(res.shelf), backstock: Number(res.backstock), total: Number(res.total),
+      };
+      bs.pending = null;
+      renderBackstockCurrent();
+      if (el.bsShelfInput) el.bsShelfInput.value = String(bs.current.shelf);
+      if (el.bsBackInput) el.bsBackInput.value = String(bs.current.backstock);
+      cacheState();
+      render();
+      if (el.bsPreview) {
+        el.bsPreview.textContent = `Moved ${Number(res.moved)} unit(s) to shelf — Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total ${bs.current.total} unchanged).`;
+      }
+      notice(`Back-stocker: ${bs.product.title || bs.upc} — moved ${Number(res.moved)} unit(s) backstock → shelf · Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total unchanged).`);
+      scheduleActivityRefresh();
+      setTimeout(() => {
+        if (state.authed && state.scanMode === "backstock" && el.scanInput && !el.scanInput.disabled) focusScanInput(20);
+      }, 30);
+    } catch (err) {
+      if (err && err.offline) {
+        if (el.bsError) el.bsError.textContent = "Back-stocker needs a connection — nothing changed. Reconnect and try again.";
+      } else {
+        if (el.bsError) el.bsError.textContent = (err && err.message) || "Could not move stock.";
+        if (err && err.status === 409) {
+          await loadData({ quiet: true }).catch(() => {});
+        }
+      }
+    } finally {
+      if (el.bsSaveBtn) {
+        el.bsSaveBtn.disabled = !(state.backstock && state.backstock.pending);
+        el.bsSaveBtn.textContent = state.backstock && state.backstock.pending
+          ? `Move ${state.backstock.pending.moved} to shelf` : "Move to shelf";
+      }
+    }
+  }
+
+  // -----------------------------------------------------------------------
   // Scanner / manual code entry
   // -----------------------------------------------------------------------
   async function handleCode(raw) {
@@ -3127,7 +3357,14 @@ function effectivePermissions() {
     state.lookingUp = true;
     try {
       const data = await api(`/api/products/${encodeURIComponent(upc)}`);
-      if (state.scanMode === "inventory") {
+      if (state.scanMode === "backstock") {
+        if (state.offlineMode || navigator.onLine === false) {
+          notice("Back-stocker needs a connection — reconnect, then scan again.", true);
+          return;
+        }
+        openBackstockPanel(data.product);
+        notice(`${upc}  ${data.product.title || "(no title)"}  [${data.product.source || ""}] — back-stocker: move backstock → shelf`);
+      } else if (state.scanMode === "inventory") {
         openInventoryCheck(data.product);
         notice(`${upc}  ${data.product.title || "(no title)"}  [${data.product.source || ""}] — inventory check: choose shelf or backstock`);
       } else {
@@ -3139,6 +3376,10 @@ function effectivePermissions() {
         notice(`${upc}: not found in reference databases — no expiration logged`, true);
         try { if (navigator.vibrate) navigator.vibrate(80); } catch (_) {}
       } else if (err.offline) {
+        if (state.scanMode === "backstock") {
+          notice("Back-stocker needs a connection — reconnect, then scan again.", true);
+          return;
+        }
         if (state.scanMode === "inventory") {
           notice("Inventory check needs a connection — reconnect, then scan again (offline backup supports delivery only).", true);
           return;
@@ -3633,6 +3874,21 @@ function effectivePermissions() {
     el.recipientsBtn.addEventListener("click", openRecipientsModal);
     el.modeDeliveryBtn.addEventListener("click", () => setScanMode("delivery"));
     el.modeInventoryBtn.addEventListener("click", () => setScanMode("inventory"));
+    if (el.modeBackstockBtn) el.modeBackstockBtn.addEventListener("click", () => setScanMode("backstock"));
+    if (el.bsShelfInput) {
+      el.bsShelfInput.addEventListener("input", () => updateBackstockPreview("shelf"));
+      el.bsShelfInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); submitBackstockMove(); }
+      });
+    }
+    if (el.bsBackInput) {
+      el.bsBackInput.addEventListener("input", () => updateBackstockPreview("backstock"));
+      el.bsBackInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); submitBackstockMove(); }
+      });
+    }
+    if (el.bsSaveBtn) el.bsSaveBtn.addEventListener("click", submitBackstockMove);
+    if (el.bsClearBtn) el.bsClearBtn.addEventListener("click", () => clearBackstockPanel());
     if (el.entryQty) el.entryQty.addEventListener("input", updateEntryStockInfo);
     if (el.entryShelfQty) el.entryShelfQty.addEventListener("input", updateEntryStockInfo);
     if (el.entryBackQty) el.entryBackQty.addEventListener("input", updateEntryStockInfo);
@@ -3800,7 +4056,10 @@ function effectivePermissions() {
       "auditCancelBtn", "auditSaveBtn",
       "undoModal", "undoWho", "undoList", "undoEmpty", "undoError", "undoCancelBtn", "undoApplyBtn",
       "trashModal", "trashSummary", "trashList", "trashEmpty", "trashError", "trashCloseBtn", "trashRestoreBtn",
-      "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "scanModeHint", "showThrownBtn", "syncNowBtn",
+      "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "modeBackstockBtn", "scanModeHint", "showThrownBtn", "syncNowBtn",
+      "backstockPanel", "bsEmpty", "bsBody", "bsProduct", "bsUpc",
+      "bsShelfNow", "bsBackNow", "bsTotalNow", "bsShelfInput", "bsBackInput",
+      "bsPreview", "bsError", "bsSaveBtn", "bsClearBtn",
       "columnsMenu", "columnsPanel",
       "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "exportSelCsvBtn", "exportSelJsonBtn",
       "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn", "chipThrownBtn",
@@ -3893,11 +4152,14 @@ function effectivePermissions() {
       return;
     }
     const inventoryMode = state.scanMode === "inventory";
+    const backstockMode = state.scanMode === "backstock";
     window.CameraScanner.open({
-      title: inventoryMode ? "Scan for inventory check" : "Scan to add spoilage",
-      hint: inventoryMode
-        ? "Hold barcode in frame — next: shelf / backstock count"
-        : "Hold barcode in frame — next: date + units",
+      title: backstockMode ? "Scan for back-stocker" : (inventoryMode ? "Scan for inventory check" : "Scan to add spoilage"),
+      hint: backstockMode
+        ? "Hold barcode in frame — next: move backstock → shelf"
+        : (inventoryMode
+          ? "Hold barcode in frame — next: shelf / backstock count"
+          : "Hold barcode in frame — next: date + units"),
       mode: "single",
       onDetect: (code) => { handleCode(code); },
       onClose: (reason) => {

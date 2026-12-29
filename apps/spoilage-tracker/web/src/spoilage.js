@@ -400,6 +400,15 @@ async function dateRowsRaw(env, upc, expirationDate, includeDeleted = false) {
   return (res.results || []).map((r) => ({ ...r }));
 }
 
+async function activeStockRowsForUpc(env, upc) {
+  const res = await env.DB.prepare(
+    `SELECT * FROM expirations WHERE upc = ? AND deleted = 0
+       AND LOWER(COALESCE(entry_mode, 'delivery')) != 'spoilage'
+     ORDER BY expiration_date ASC, id ASC`
+  ).bind(String(upc || "")).all();
+  return (res.results || []).map((r) => ({ ...r }));
+}
+
 function rowSignature(rows) {
   return rows.map((r) => [
     String(r.upc ?? ""), String(r.expiration_date ?? ""), Number(r.quantity ?? 0),
@@ -738,6 +747,173 @@ export async function handleInventoryCheck(request, env, auth = null) {
   const resp = {
     ok: true, upc, location, units, lots: lots.length,
     product_source: product.source || "", entries, inventory,
+  };
+  await rememberOp(env, opId, resp);
+  return json(resp);
+}
+
+/** POST /api/expirations/backstock-move — web-only Back-stocker mode.
+ *  Moves units from backstock lots onto shelf lots (FEFO by expiration date),
+ *  keeping the Spoilage total identical and never touching Barcode Inventory. */
+export async function handleBackstockMove(request, env, auth = null) {
+  if (!auth || !auth.permissions?.canWriteSpoilage) {
+    return apiError("forbidden", "Your permission level cannot move backstock.", 403);
+  }
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const opId = opIdFrom(request, body);
+  const cached = await findCachedOp(env, opId);
+  if (cached) return json(cached, 200);
+
+  const upc = String(body.upc ?? "").trim();
+  if (!upc || !/^\d+$/.test(upc)) {
+    return apiError("bad_upc", "UPC/EAN must contain digits only.", 400);
+  }
+  const product = await env.DB.prepare(
+    "SELECT upc, title, brand, category, size, source FROM reference_products WHERE upc = ?"
+  ).bind(upc).first();
+  if (!product) {
+    return apiError("not_in_reference", "UPC/EAN is not in the reference database.", 404);
+  }
+  const beforeRows = await activeStockRowsForUpc(env, upc);
+  const before = totalsFromRows(beforeRows);
+  const hasBaseShelf = body.base_shelf !== undefined && body.base_shelf !== null && body.base_shelf !== "";
+  const hasBaseBack = body.base_backstock !== undefined && body.base_backstock !== null && body.base_backstock !== "";
+  if ((hasBaseShelf && Number(body.base_shelf) !== before.shelf)
+      || (hasBaseBack && Number(body.base_backstock) !== before.backstock)) {
+    return apiError("conflict",
+      `Stock for ${upc} changed since it was scanned (Shelf ${before.shelf} · Backstock ${before.backstock}). Scan it again.`, 409);
+  }
+
+  const hasShelf = body.shelf !== undefined && body.shelf !== null && body.shelf !== "";
+  const hasBack = body.backstock !== undefined && body.backstock !== null && body.backstock !== "";
+  const hasMove = body.move !== undefined && body.move !== null && body.move !== "";
+  if (!hasShelf && !hasBack && !hasMove) {
+    return apiError("bad_input", "Provide the new shelf count, the new backstock count, or the units to move.", 400);
+  }
+  let targetShelf;
+  let targetBackstock;
+  try {
+    if (hasShelf) {
+      targetShelf = parseSplitQuantity(body.shelf, "Shelf count");
+      if (targetShelf > before.total) {
+        throw new Error(`Shelf count ${targetShelf} is above the total stock (${before.total}); enter ${before.shelf}–${before.total}.`);
+      }
+      targetBackstock = before.total - targetShelf;
+    } else if (hasBack) {
+      targetBackstock = parseSplitQuantity(body.backstock, "Backstock count");
+      if (targetBackstock > before.total) {
+        throw new Error(`Backstock count ${targetBackstock} is above the total stock (${before.total}).`);
+      }
+      targetShelf = before.total - targetBackstock;
+    } else {
+      const moved = parseSplitQuantity(body.move, "Units to move");
+      if (moved > before.backstock) {
+        throw new Error(`Not enough backstock — ${before.backstock} unit(s) in backstock, trying to move ${moved}.`);
+      }
+      targetShelf = before.shelf + moved;
+      targetBackstock = before.backstock - moved;
+    }
+  } catch (err) {
+    return apiError("bad_input", err.message, 400);
+  }
+  if (targetShelf < before.shelf || targetBackstock > before.backstock) {
+    return apiError("bad_input",
+      "Back-stocker only moves stock from backstock to the shelf — shelf cannot decrease and backstock cannot increase.", 400);
+  }
+  const delta = targetShelf - before.shelf;
+  if (delta <= 0) {
+    return apiError("bad_input", "No change — enter a higher shelf count (or lower backstock count) to move stock.", 400);
+  }
+
+  const backRows = beforeRows.filter((r) =>
+    normalizeLocation(r.location || "backstock") === "backstock"
+    && Math.max(0, Number(r.quantity || 0) - Number(r.thrown_away || 0)) > 0);
+  backRows.sort((a, b) =>
+    String(a.expiration_date || "").localeCompare(String(b.expiration_date || ""))
+    || Number(a.id || 0) - Number(b.id || 0));
+
+  const rev = await nextRev(env);
+  const now = nowIso();
+  const actor = actorLabel(auth);
+  const stmts = [];
+  const movedLots = [];
+  let need = delta;
+  for (const row of backRows) {
+    if (need <= 0) break;
+    const avail = Math.max(0, Number(row.quantity || 0) - Number(row.thrown_away || 0));
+    if (avail <= 0) continue;
+    const m = Math.min(avail, need);
+    const rowThrow = Number(row.thrown_away || 0);
+    const whole = m === avail && rowThrow === 0;
+    if (whole) {
+      stmts.push(env.DB.prepare(
+        `UPDATE expirations SET location = 'shelf', rev = ?, updated_at = ?, updated_by = ?, field_updates = ?
+          WHERE id = ? AND deleted = 0`
+      ).bind(rev, now, actor,
+        mergeFieldMeta(row.field_updates, ["location"], actor, now, rev), Number(row.id)));
+    } else {
+      stmts.push(env.DB.prepare(
+        `UPDATE expirations SET quantity = ?, rev = ?, updated_at = ?, updated_by = ?, field_updates = ?
+          WHERE id = ? AND deleted = 0`
+      ).bind(Number(row.quantity || 0) - m, rev, now, actor,
+        mergeFieldMeta(row.field_updates, ["quantity"], actor, now, rev), Number(row.id)));
+      stmts.push(env.DB.prepare(
+        `INSERT INTO expirations (upc, expiration_date, quantity, source_db, location, entry_mode,
+                                  thrown_away, note, short_dated, recorded_at, updated_at, client_key,
+                                  rev, deleted, created_by, updated_by, field_updates)
+         VALUES (?, ?, ?, ?, 'shelf', ?, 0, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)`
+      ).bind(
+        upc, String(row.expiration_date || ""), m,
+        String(row.source_db || product.source || ""),
+        normalizeEntryMode(row.entry_mode),
+        String(row.note || ""), Number(row.short_dated || 0),
+        String(row.recorded_at || now), now, rev,
+        String(row.created_by || actor), actor,
+        mergeFieldMeta("{}", ["quantity"], actor, now, rev),
+      ));
+    }
+    movedLots.push({
+      id: Number(row.id), expiration_date: String(row.expiration_date || ""),
+      quantity: m, from: "backstock", to: "shelf", whole_lot: whole,
+    });
+    need -= m;
+  }
+  if (need > 0) {
+    return apiError("conflict",
+      `Backstock lots changed while moving stock (${need} unit(s) unaccounted). Scan again to refresh.`, 409);
+  }
+  await env.DB.batch(stmts);
+  const afterRows = await activeStockRowsForUpc(env, upc);
+  const after = totalsFromRows(afterRows);
+  if (after.shelf !== targetShelf || after.backstock !== targetBackstock) {
+    return apiError("conflict",
+      `Stock changed while saving (Shelf ${after.shelf} · Backstock ${after.backstock}). Scan again to refresh.`, 409);
+  }
+
+  await recordSpoilageEdit(env, {
+    auth, action: "backstock-move", id: upc,
+    summary: `Back-stocker move · UPC ${upc}: ${product.title || upc} — moved ${delta} unit(s) backstock → shelf (Shelf ${before.shelf} → ${after.shelf} · Backstock ${before.backstock} → ${after.backstock} · total ${before.total} unchanged)`,
+    before: { upc, rows: beforeRows.map(entrySnapshot) },
+    after: { upc, rows: afterRows.map(entrySnapshot) },
+    changes: {
+      shelf: { before: before.shelf, after: after.shelf },
+      backstock: { before: before.backstock, after: after.backstock },
+      moved: { before: 0, after: delta },
+      total: { before: before.total, after: after.total },
+    },
+  });
+  await logActivity(env, auth, "backstock-move", {
+    target: upc,
+    detail: `back-stocker: ${product.title || upc} · moved ${delta} unit(s) backstock → shelf · Shelf ${after.shelf} · Backstock ${after.backstock} (total ${after.total} unchanged; Barcode Inventory not changed)`,
+  });
+  const resp = {
+    ok: true, upc, moved: delta,
+    shelf: after.shelf, backstock: after.backstock, total: after.total,
+    before: { shelf: before.shelf, backstock: before.backstock, total: before.total },
+    moved_lots: movedLots,
+    inventory_changed: false,
+    entries: await entriesForUpc(env, upc),
   };
   await rememberOp(env, opId, resp);
   return json(resp);
@@ -1681,7 +1857,63 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   let resultDeleted = false;
   let undoUpc = "";
 
-  if (edit.action === "inventory-check" || edit.action === "audit-stock") {
+  if (edit.action === "backstock-move") {
+    const before = edit.before || {};
+    const after = edit.after || {};
+    const upc = String(before.upc || after.upc || edit.target || "");
+    if (!upc) return apiError("bad_input", "Back-stocker history is missing its UPC.", 400);
+    undoUpc = upc;
+    const beforeRows = Array.isArray(before.rows) ? before.rows : [];
+    const afterRows = Array.isArray(after.rows) ? after.rows : [];
+    let applied = false;
+    for (let attempt = 0; attempt < 4 && !applied; attempt += 1) {
+      const live = await activeStockRowsForUpc(env, upc);
+      if (rowSignature(live) !== rowSignature(afterRows)) {
+        return conflict(`Cannot undo this back-stocker move: stock for UPC ${upc} changed afterwards. Undo the newer edit(s) first.`);
+      }
+      const rev = await nextRev(env);
+      const now = nowIso();
+      const stmts = [
+        env.DB.prepare(
+          `UPDATE expirations SET deleted = 1, deleted_at = '', rev = ?, updated_at = ?, updated_by = ?
+            WHERE upc = ? AND deleted = 0
+              AND LOWER(COALESCE(entry_mode, 'delivery')) != 'spoilage'`
+        ).bind(rev, now, actor, upc),
+      ];
+      for (const snap of beforeRows) {
+        const locVal = normalizeLocation(snap.location || "backstock");
+        const fu = typeof snap.field_updates === "string"
+          ? (snap.field_updates || "{}")
+          : JSON.stringify(snap.field_updates && typeof snap.field_updates === "object" ? snap.field_updates : {});
+        stmts.push(env.DB.prepare(
+          `UPDATE expirations SET upc = ?, expiration_date = ?, quantity = ?, source_db = ?,
+                  location = ?, entry_mode = ?, thrown_away = ?, note = ?, recorded_at = ?, updated_at = ?,
+                  deleted = 0, deleted_at = '', rev = ?, client_key = ?, created_by = ?, updated_by = ?, field_updates = ?
+            WHERE id = ?`
+        ).bind(
+          String(snap.upc || upc), String(snap.expiration_date || ""), Number(snap.quantity || 0),
+          String(snap.source_db || ""), locVal, normalizeEntryMode(snap.entry_mode), Number(snap.thrown_away || 0),
+          String(snap.note || ""),
+          String(snap.recorded_at || now), now, rev,
+          snap.client_key ? String(snap.client_key) : null, String(snap.created_by || actor),
+          actor, fu, Number(snap.id),
+        ));
+      }
+      const results = await env.DB.batch(stmts);
+      const changed = (results || []).map((r) => Number(r?.meta?.changes || 0));
+      const maxKeyResults = changed.slice(1);
+      const deleteOk = afterRows.length === 0 ? true : changed[0] > 0;
+      if (changed.length && deleteOk
+          && maxKeyResults.length === beforeRows.length
+          && maxKeyResults.every((n) => n > 0)) {
+        applied = true;
+        actionTaken = "undo-backstock-move";
+        break;
+      }
+    }
+    if (!applied) return conflict(`Cannot undo this back-stocker move: the entries changed on another device. Reload and try again.`);
+    resultEntry = await entriesForUpc(env, upc);
+  } else if (edit.action === "inventory-check" || edit.action === "audit-stock") {
     const before = edit.before || {};
     const after = edit.after || {};
     const upc = String(before.upc || after.upc || edit.target || "");
@@ -1888,7 +2120,7 @@ export async function handleUndoSpoilage(request, env, auth = null) {
   }
   const undoSource = resultEntry && !Array.isArray(resultEntry)
     ? (resultEntry.source_db || "") : "";
-  const inventory = undoUpc
+  const inventory = undoUpc && edit.action !== "backstock-move"
     ? await syncInventoryStock(env, undoUpc, undoSource, auth) : null;
   await deleteHistoryRow(env, edit.id);
   await logActivity(env, auth, actionTaken, {

@@ -10,7 +10,7 @@ import { handleUpdateProduct } from "../src/inventory_products.js";
 import {
   handleInventoryCheck, handleCreateEntry, handleUpdateEntry, handleUndoSpoilage,
   handleSyncSpoilage, handleSetEntryNote, handleAuditStock, handleReport,
-  handleDeleteEntry, handleListTrash, handleRestoreTrash,
+  handleDeleteEntry, handleListTrash, handleRestoreTrash, handleBackstockMove,
 } from "../src/spoilage.js";
 import { todayInTZ, addDaysIso } from "../src/util.js";
 
@@ -915,4 +915,167 @@ test("spoilage cloud sync carries deleted_at for Trash and excludes non-trash to
   const list2 = await (await handleListTrash(env)).json();
   assert.equal(list2.entries.length, 1);
   assert.equal(list2.entries[0].client_key, "sync-trash-1");
+});
+
+
+test("back-stocker moves backstock lots to shelf FEFO, never touches inventory, and undoes", async () => {
+  const { env, db, product } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('036000291452', '2027-01-01', 3, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'shelf', 'delivery', 1, 'Shelf lot', 0),
+           ('036000291452', '2027-01-10', 5, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'backstock', 'delivery', 0, 'Older backstock', 0),
+           ('036000291452', '2027-02-10', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'backstock', 'delivery', 0, 'Newer backstock', 0),
+           ('036000291452', '2027-01-15', 9, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'shelf', 'spoilage', 9, 'Daily spoilage marker', 0);
+  `);
+  const readonly = {
+    ...ADMIN, role: "readonly",
+    permissions: { ...ADMIN.permissions, canWriteSpoilage: false },
+  };
+  const denied = await handleBackstockMove(post({
+    upc: "036000291452", shelf: 7, op_id: "bs-deny",
+  }), env, readonly);
+  assert.equal(denied.status, 403);
+
+  assert.deepEqual(await spoilageStockTotals(env, "036000291452"), { shelf: 2, backstock: 9, total: 11 });
+  const res = await handleBackstockMove(post({
+    upc: "036000291452", shelf: 7,
+    base_shelf: 2, base_backstock: 9, op_id: "bs-1",
+  }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.moved, 5);
+  assert.equal(body.shelf, 7);
+  assert.equal(body.backstock, 4);
+  assert.equal(body.total, 11);
+  assert.equal(body.inventory_changed, false);
+  assert.deepEqual(body.moved_lots, [
+    { id: body.moved_lots[0].id, expiration_date: "2027-01-10", quantity: 5,
+      from: "backstock", to: "shelf", whole_lot: true },
+  ]);
+  assert.deepEqual(await spoilageStockTotals(env, "036000291452"), { shelf: 7, backstock: 4, total: 11 });
+
+  // FEFO picked the older backstock lot (whole-lot move keeps its id).
+  const older = db.prepare(
+    "SELECT location, quantity, thrown_away, note FROM expirations WHERE upc='036000291452' AND expiration_date='2027-01-10' AND deleted=0"
+  ).get();
+  assert.deepEqual([older.location, older.quantity, older.thrown_away, older.note], ["shelf", 5, 0, "Older backstock"]);
+  const newer = db.prepare(
+    "SELECT location, quantity FROM expirations WHERE upc='036000291452' AND expiration_date='2027-02-10' AND deleted=0"
+  ).get();
+  assert.deepEqual([newer.location, newer.quantity], ["backstock", 4]);
+
+  // Barcode Inventory numbers are untouched.
+  assert.deepEqual([product().shelf_stock, product().back_stock, product().quantity_on_hand], [9, 9, 18]);
+  assert.ok(!("inventory" in body));
+
+  // Replay is idempotent.
+  const replay = await handleBackstockMove(post({ upc: "036000291452", shelf: 99, op_id: "bs-1" }), env, ADMIN);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).shelf, 7);
+  assert.deepEqual(await spoilageStockTotals(env, "036000291452"), { shelf: 7, backstock: 4, total: 11 });
+
+  // Stale base counts conflict.
+  const stale = await handleBackstockMove(post({
+    upc: "036000291452", shelf: 8, base_shelf: 2, base_backstock: 9, op_id: "bs-stale",
+  }), env, ADMIN);
+  assert.equal(stale.status, 409);
+
+  const hist = db.prepare(
+    "SELECT id, changes_json, summary FROM edit_history WHERE app='spoilage' AND action='backstock-move' ORDER BY id DESC LIMIT 1"
+  ).get();
+  assert.ok(hist && hist.id);
+  const changes = JSON.parse(hist.changes_json);
+  assert.deepEqual(changes.moved, { before: 0, after: 5 });
+  assert.deepEqual(changes.total, { before: 11, after: 11 });
+  const act = db.prepare(
+    "SELECT action, detail FROM activity_log WHERE action='backstock-move' ORDER BY id DESC LIMIT 1"
+  ).get();
+  assert.ok(act && /moved 5 unit\(s\) backstock → shelf/.test(act.detail));
+
+  // Undo restores the original split and still leaves Barcode Inventory alone.
+  const undone = await handleUndoSpoilage(post({ id: hist.id, op_id: "undo-bs" }), env, ADMIN);
+  assert.equal(undone.status, 200);
+  const undoBody = await undone.json();
+  assert.equal(undoBody.action_taken, "undo-backstock-move");
+  assert.equal(undoBody.inventory, null);
+  assert.deepEqual(await spoilageStockTotals(env, "036000291452"), { shelf: 2, backstock: 9, total: 11 });
+  const restored = db.prepare(
+    "SELECT location, quantity, note FROM expirations WHERE upc='036000291452' AND expiration_date='2027-01-10' AND deleted=0"
+  ).get();
+  assert.deepEqual([restored.location, restored.quantity, restored.note], ["backstock", 5, "Older backstock"]);
+  assert.deepEqual([product().shelf_stock, product().back_stock, product().quantity_on_hand], [9, 9, 18]);
+});
+
+test("back-stocker splits partial lots, accepts backstock/move counts, and rejects invalid changes", async () => {
+  const { env, db, product } = makeD1();
+  db.exec(`
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('036000291452', '2027-01-05', 10, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'backstock', 'inventory', 2, 'Rotate', 0);
+  `);
+  // Shelf above total / no change / backstock increase are rejected.
+  const above = await handleBackstockMove(post({ upc: "036000291452", shelf: 9, op_id: "bs-above" }), env, ADMIN);
+  assert.equal(above.status, 400);
+  assert.match((await above.json()).message, /above the total stock \(8\)/);
+  const noChange = await handleBackstockMove(post({ upc: "036000291452", shelf: 0, op_id: "bs-same" }), env, ADMIN);
+  assert.equal(noChange.status, 400);
+  assert.match((await noChange.json()).message, /No change/);
+
+  // Enter the new backstock count (3) -> shelf becomes 5; throws are preserved.
+  const res = await handleBackstockMove(post({ upc: "036000291452", backstock: 3, op_id: "bs-2" }), env, ADMIN);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.moved, 5);
+  assert.equal(body.shelf, 5);
+  assert.equal(body.backstock, 3);
+  assert.deepEqual(body.moved_lots[0].whole_lot, false);
+  const rows = db.prepare(
+    "SELECT location, quantity, thrown_away, note, entry_mode, expiration_date FROM expirations WHERE upc='036000291452' AND deleted=0 ORDER BY location"
+  ).all();
+  assert.deepEqual(rows.map((r) => [r.location, r.quantity, r.thrown_away, r.note, r.entry_mode, r.expiration_date]), [
+    ["backstock", 5, 2, "Rotate", "inventory", "2027-01-05"],
+    ["shelf", 5, 0, "Rotate", "inventory", "2027-01-05"],
+  ]);
+  assert.deepEqual(await spoilageStockTotals(env, "036000291452"), { shelf: 5, backstock: 3, total: 8 });
+
+  // Shelf cannot decrease and backstock cannot increase after the move.
+  const down = await handleBackstockMove(post({ upc: "036000291452", shelf: 2, op_id: "bs-down" }), env, ADMIN);
+  assert.equal(down.status, 400);
+  assert.match((await down.json()).message, /only moves stock from backstock to the shelf/);
+  const up = await handleBackstockMove(post({ upc: "036000291452", backstock: 5, op_id: "bs-up" }), env, ADMIN);
+  assert.equal(up.status, 400);
+  assert.match((await up.json()).message, /only moves stock from backstock to the shelf/);
+
+  // A second product can move with the `move` units form.
+  db.exec(`
+    INSERT INTO inventory_products
+      (db_slug, upc, title, brand, category, size, shelf_stock, back_stock,
+       quantity_on_hand, rev, deleted, field_updates)
+    VALUES ('dairy', '012000161155', 'Tortilla Chips', 'Late July', 'Chips', '14 oz',
+            0, 4, 4, 1, 0, '{}');
+    INSERT INTO expirations (upc, expiration_date, quantity, source_db, recorded_at, updated_at,
+                             location, entry_mode, thrown_away, note, deleted)
+    VALUES ('012000161155', '2027-03-01', 4, 'Dairy', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z',
+            'backstock', 'delivery', 0, '', 0);
+  `);
+  const moved = await handleBackstockMove(post({ upc: "012000161155", move: 3, op_id: "bs-3" }), env, ADMIN);
+  assert.equal(moved.status, 200);
+  const movedBody = await moved.json();
+  assert.equal(movedBody.moved, 3);
+  assert.equal(movedBody.shelf, 3);
+  assert.equal(movedBody.backstock, 1);
+  const tooMuch = await handleBackstockMove(post({ upc: "012000161155", move: 5, op_id: "bs-4" }), env, ADMIN);
+  assert.equal(tooMuch.status, 400);
+  assert.match((await tooMuch.json()).message, /Not enough backstock/);
+  assert.equal(product().quantity_on_hand, 18);
+  const chips = db.prepare(
+    "SELECT shelf_stock, back_stock, quantity_on_hand FROM inventory_products WHERE upc='012000161155'"
+  ).get();
+  assert.deepEqual([chips.shelf_stock, chips.back_stock, chips.quantity_on_hand], [0, 4, 4]);
 });

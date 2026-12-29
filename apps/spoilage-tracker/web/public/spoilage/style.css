@@ -686,3 +686,66 @@ body.modal-open { overflow: hidden; }
   .dash-bars { height: 52px; gap: 4px; }
   .activity-panel.card { margin-top: 8px; }
 }
+
+/* ---------- Back-stocker (web-only third mode) ---------- */
+#appView.backstock-mode .app-nav,
+#appView.backstock-mode .title-line .sub,
+#appView.backstock-mode #stats,
+#appView.backstock-mode #wfHeaderActions,
+#appView.backstock-mode .user-chip,
+#appView.backstock-mode #themeSelect,
+#appView.backstock-mode .toolbar,
+#appView.backstock-mode > .rule,
+#appView.backstock-mode .search-row,
+#appView.backstock-mode .chip-row,
+#appView.backstock-mode .mobile-sort-row,
+#appView.backstock-mode #spoilageDashboard,
+#appView.backstock-mode #redFlagBanner,
+#appView.backstock-mode #shortDateBanner,
+#appView.backstock-mode .table-wrap,
+#appView.backstock-mode #activityPanel { display: none !important; }
+
+.backstock-panel { margin: 12px 0 0; }
+.backstock-panel .bs-counts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  margin: 12px 0 6px;
+}
+.backstock-panel .bs-stat {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0;
+  padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.backstock-panel .bs-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--secondary); white-space: nowrap; line-height: 1.25;
+}
+.backstock-panel .bs-num {
+  font-size: clamp(22px, 7vw, 34px); font-weight: 700; line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.backstock-panel .bs-total .bs-num { color: var(--secondary); }
+.backstock-panel .bs-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  margin: 10px 0 4px;
+}
+.backstock-panel .bs-fields .field-row {
+  margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0;
+}
+.backstock-panel .bs-fields input {
+  width: 100%; box-sizing: border-box; font-size: 22px; font-weight: 700;
+  text-align: center; padding: 8px 6px;
+}
+.backstock-panel .bs-preview { margin-top: 8px; font-size: 13px; font-weight: 600; min-height: 18px; }
+.backstock-panel .bs-actions { margin-top: 10px; }
+#appView.backstock-mode .scan-row { margin-top: 4px; }
+
+@media (max-width: 700px) {
+  .backstock-panel { padding: 12px; }
+  .backstock-panel .bs-counts { gap: 6px; margin: 8px 0 4px; }
+  .backstock-panel .bs-stat { padding: 8px 8px; }
+  .backstock-panel .bs-actions { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
+  .backstock-panel .bs-actions #bsSaveBtn { width: 100%; min-height: 48px; font-size: 16px; }
+  .backstock-panel .bs-actions #bsClearBtn { width: 100%; }
+  #appView.backstock-mode .header { margin-bottom: 6px; }
+  #appView.backstock-mode .scan-row > label { display: none; }
+}
