@@ -113,12 +113,18 @@ class ImportTab(QWidget):
         self.overwrite_cb = QCheckBox("Overwrite existing fields")
         self.overwrite_qty_cb = QCheckBox("Overwrite quantities")
         self.apply_new_cb = QCheckBox("Create new items")
+        self.movement_default_cb = QCheckBox("Movement UPCs → Default")
+        self.movement_default_cb.setChecked(True)
+        self.movement_default_cb.setToolTip(
+            "Automatically add unmatched UPCs/PLUs from a movement report to the Default database for manual sorting.")
+        self.movement_default_var = ql.CheckVar(self.movement_default_cb)
         self.overwrite_var = ql.CheckVar(self.overwrite_cb)
         self.overwrite_qty_var = ql.CheckVar(self.overwrite_qty_cb)
         self.apply_new_var = ql.CheckVar(self.apply_new_cb)
         top_row.addWidget(self.overwrite_cb)
         top_row.addWidget(self.overwrite_qty_cb)
         top_row.addWidget(self.apply_new_cb)
+        top_row.addWidget(self.movement_default_cb)
         top_row.addStretch(1)
         top_row.addWidget(button("Preview import", self.preview_import))
         top_row.addWidget(button("Apply import", self._apply_clicked, "primary"))
@@ -169,6 +175,12 @@ class ImportTab(QWidget):
         self.daily_apply_btn = button("Apply daily movement", self._apply_daily_clicked, "primary")
         self.daily_apply_btn.setEnabled(False)
         daily_row.addWidget(self.daily_apply_btn)
+        self.daily_add_default_cb = QCheckBox("Add new UPCs to Default")
+        self.daily_add_default_cb.setChecked(True)
+        self.daily_add_default_cb.setToolTip(
+            "Automatically add unmatched UPCs/PLUs from the movement report to the Default database for manual sorting.")
+        self.daily_add_default_cb.toggled.connect(self._daily_default_toggled)
+        daily_row.addWidget(self.daily_add_default_cb)
         self.daily_status = label(
             "Daily movement: add a CoPOS Option 3.21 report then Preview daily movement.",
             "muted", wrap=True)
@@ -462,7 +474,8 @@ class ImportTab(QWidget):
             fields = ()
         return (tuple(self.import_files), fields,
                 tuple(self.app.selected_database_slugs() or ()),
-                self.target_combo.currentText().strip(), self.current_barcode_dir())
+                self.target_combo.currentText().strip(), self.current_barcode_dir(),
+                bool(self.movement_default_cb.isChecked()))
 
     # -- preview / apply -------------------------------------------------
     def preview_import(self):
@@ -485,6 +498,7 @@ class ImportTab(QWidget):
         store = ql.BridgeStore(app.store_path)
         try:
             collected_items: list[dict] = []
+            movement_rows: list[dict] = []
             movement_top: list[dict] = []
             movement_label = "Movement preview — top 10 products"
             for path in self.import_files:
@@ -527,6 +541,11 @@ class ImportTab(QWidget):
                                 movement_label = "Movement preview — top 10 products by 6-month units sold"
                                 movement_top = self._merge_movement_top(
                                     movement_top, res.get("top_products") or [])
+                                try:
+                                    movement_rows.extend(
+                                        ql.fmt.parse_movement_text(ql.fmt._read_text(path)))
+                                except OSError:
+                                    pass
                 except Exception as exc:  # noqa: BLE001 - shown in the activity log
                     app.log(f"ERROR importing {base}: {exc}")
             if movement_top:
@@ -541,6 +560,7 @@ class ImportTab(QWidget):
                 app.log(f"ERROR loading local databases: {exc}")
                 return None
             app.catalog = catalog
+            full_catalog = catalog
             app.refresh_scope_vars()
             scope = app.selected_database_slugs()
             if scope == []:
@@ -553,6 +573,18 @@ class ImportTab(QWidget):
             plan = ql.tr.build_import_plan(
                 collected_items, catalog, app.mapping, cats_by_code,
                 fields=selected_fields, db_slugs=scope)
+            movement_default_items = []
+            if movement_rows and self.movement_default_cb.isChecked():
+                movement_default_items = ql.tr.mvd.build_new_items(
+                    movement_rows, ql.tr.mvd.catalog_existing_keys(full_catalog),
+                    source="movement")
+            plan["movement_default_items"] = movement_default_items
+            plan["movement_default_count"] = len(movement_default_items)
+            if movement_default_items:
+                app.log("New movement UPCs → Default database: "
+                        f"{len(movement_default_items)} item(s) will be added "
+                        f"({', '.join(it['upc'] for it in movement_default_items[:8])}"
+                        f"{'…' if len(movement_default_items) > 8 else ''})")
             self.plan = plan
             self._plan_sig = self._plan_signature()
             self.render_plan(plan)
@@ -563,9 +595,11 @@ class ImportTab(QWidget):
     def render_plan(self, plan: dict) -> None:
         self.import_model.set_rows(import_plan_rows(plan))
         counts = plan["counts"]
+        default_txt = (f" · {plan['movement_default_count']} movement new → Default"
+                       if plan.get("movement_default_count") else "")
         self.import_status.setText(
             f"{counts['matched']} matched · {counts['new']} new · "
-            f"{counts['conflicts']} conflicts · {counts['duplicate_copos']} CoPOS duplicates")
+            f"{counts['conflicts']} conflicts · {counts['duplicate_copos']} CoPOS duplicates{default_txt}")
         notify(self, f"Preview ready: {counts['matched']} matched · "
                      f"{counts['new']} new · {counts['conflicts']} conflicts", "info")
         fields_txt = ql.tr.field_selection_label(plan.get("selected_fields"))
@@ -600,17 +634,19 @@ class ImportTab(QWidget):
                 self.plan, app.barcode_dir, target_label=target_label,
                 mapping=app.mapping, overwrite=self.overwrite_cb.isChecked(),
                 overwrite_qty=self.overwrite_qty_cb.isChecked(),
-                apply_new=self.apply_new_cb.isChecked(), store=store)
+                apply_new=self.apply_new_cb.isChecked(), store=store,
+                movement_default_items=self.plan.get("movement_default_items") or [])
         finally:
             store.close()
         app.log(f"Applied import → target {os.path.basename(res['target_db'])}: "
                 f"{res['added']} added, {res['updated']} updated, {res['skipped']} skipped, "
+                f"{res.get('default_added', 0)} movement item(s) added to Default, "
                 f"{res['conflicts']} conflicts, {res['duplicates_copos']} CoPOS duplicates")
         app.log(f"  Fields applied: {ql.tr.field_selection_label(res.get('fields'))}")
         app.log(f"  Backup saved to {res['backup_dir']}")
         self.import_status.setText(
             f"Applied: {res['added']} added · {res['updated']} updated · "
-            f"{res['skipped']} skipped")
+            f"{res['skipped']} skipped · +{res.get('default_added', 0)} Default")
         notify(self, f"Import applied: {res['added']} added · {res['updated']} updated", "success")
         self.plan = None
         self._plan_sig = None
@@ -727,6 +763,14 @@ class ImportTab(QWidget):
     def _apply_counts_clicked(self):
         self.apply_counts_import()
 
+    def _daily_default_toggled(self, checked: bool):
+        self.daily_preview = None
+        if hasattr(self, "daily_apply_btn"):
+            self.daily_apply_btn.setEnabled(False)
+        if hasattr(self, "daily_status"):
+            self.daily_status.setText(
+                "Daily movement: Add new UPCs to Default changed — Preview daily movement again.")
+
     # -- daily sales / spoilage movement (CoPOS Option 3.21) --------------
     def _spoilage_db_path(self) -> str:
         return ql.dm.default_spoilage_store_path()
@@ -765,11 +809,12 @@ class ImportTab(QWidget):
                 self.daily_status.setText(str(exc))
                 self.daily_apply_btn.setEnabled(False)
                 return {"error": str(exc)}
-            scoped = ql.tr.filter_catalog(catalog, scope) if scope is not None else catalog
             try:
                 preview = ql.dm.build_daily_movement_preview(
-                    store, scoped, db_slugs=scope,
-                    spoilage_path=self._spoilage_db_path())
+                    store, catalog, db_slugs=scope,
+                    spoilage_path=self._spoilage_db_path(),
+                    add_new_default=bool(self.daily_add_default_cb.isChecked()),
+                    catalog_all=catalog)
             except Exception as exc:  # noqa: BLE001 - shown in GUI
                 app.log(f"ERROR previewing daily movement: {exc}")
                 self.daily_status.setText(str(exc))
@@ -779,12 +824,14 @@ class ImportTab(QWidget):
             t = preview["totals"]
             neg_txt = (f", {t['negative_rows']} negative row(s) ({t['negative_units']} units)"
                        if t.get("negative_rows") else "")
+            default_txt = (f", {t['default_new']} new UPC(s) will be added to Default database"
+                           if t.get("default_new") else "")
             message = (
                 f"Daily movement {preview['period_start']} → {preview['period_end']}: "
                 f"matched {t['matched']}, not found {t['not_found']}, "
                 f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
                 f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}"
-                f"{neg_txt}, {len(preview['markers'])} spoilage marker(s) · "
+                f"{default_txt}{neg_txt}, {len(preview['markers'])} spoilage marker(s) · "
                 f"spoilage DB {'found' if preview['spoilage_available'] else 'MISSING'}")
             app.log(message)
             self._show_movement_top(
@@ -802,7 +849,8 @@ class ImportTab(QWidget):
                     f"spoiled {entry['delta_spoiled_units']:+d})"
                     f"{' [unchanged]' if entry['status'] == 'unchanged' else ''}")
             self.daily_status.setText(message)
-            self.daily_apply_btn.setEnabled(bool(t["updates"] or preview["markers"]))
+            self.daily_apply_btn.setEnabled(bool(
+                t["updates"] or preview["markers"] or preview.get("default_new_items")))
             return preview
         finally:
             store.close()
@@ -821,6 +869,8 @@ class ImportTab(QWidget):
             f"spoiled units from {t['updates']} inventory row(s).\n"
             f"Mark {len(preview['markers'])} item(s) with Qty Spoiled as thrown away in "
             "Spoilage Tracker (and reconcile tracked lots).\n\n"
+            f"{t.get('default_new', 0)} new unmatched UPC(s) will be added to the Default "
+            "database for manual sorting.\n\n"
             "A backup of the touched databases is saved first; re-importing the same "
             "period only applies any changed quantities.",
         ) is False:
@@ -841,6 +891,7 @@ class ImportTab(QWidget):
             store.close()
         message = (
             f"Applied daily movement: {res['updated']} inventory row(s) updated, "
+            f"{res.get('default_added', 0)} new item(s) added to Default, "
             f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
             f"{res['spoilage_markers']} marker change(s), "
             f"{res.get('negative', 0)} negative stock row(s)")

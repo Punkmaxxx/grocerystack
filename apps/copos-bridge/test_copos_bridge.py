@@ -1732,6 +1732,11 @@ class DailyMovementTests(unittest.TestCase):
             self.store, cat, db_slugs=None, spoilage_path=self.sp)
         t = pv["totals"]
         self.assertEqual((t["rows"], t["matched"], t["not_found"]), (5, 3, 2))
+        self.assertEqual(t["default_new"], 2)
+        self.assertEqual(sorted(it["upc"] for it in pv["default_new_items"]),
+                         ["4011", "999000000004"])
+        self.assertTrue(next(e for e in pv["entries"]
+                             if e["code"] == "999000000004")["default_new"])
         self.assertEqual(t["updates"], 3)
         self.assertEqual(t["stock_sales_units"], 6)   # 3 + 1 + 2
         self.assertEqual(t["stock_spoiled_units"], 3)  # 1 + 2
@@ -1749,8 +1754,21 @@ class DailyMovementTests(unittest.TestCase):
         applied = dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp,
                                           source_files=[self.FIXTURE])
         self.assertEqual(applied["updated"], 3)
+        self.assertEqual(applied["default_added"], 2)
+        self.assertEqual(sorted(applied["default_items"]), ["4011", "999000000004"])
         self.assertEqual(applied["spoilage_markers"], 3)
         self.assertTrue(applied["backup_dir"] and os.path.isdir(applied["backup_dir"]))
+        default_db = os.path.join(self.bdir, "default.db")
+        self.assertTrue(os.path.isfile(default_db))
+        c = sqlite3.connect(default_db); c.row_factory = sqlite3.Row
+        soup = dict(c.execute("SELECT * FROM products WHERE upc='999000000004'").fetchone())
+        self.assertEqual((soup["title"], soup["brand"], soup["size"],
+                          soup["quantity_on_hand"], soup["lookup_status"]),
+                         ("Unmatched Deli Soup", "House", "16 OZ", 0, "not_found"))
+        plu = c.execute("SELECT title, vendor, quantity_on_hand FROM products "
+                        "WHERE upc='4011'").fetchone()
+        self.assertEqual(tuple(plu), ("Bananas CV", "4PRODUCE", 0))
+        c.close()
 
         c = sqlite3.connect(self.inv)
         inv = {r[0]: (r[1], r[2], r[3]) for r in c.execute(
@@ -1844,6 +1862,62 @@ class DailyMovementTests(unittest.TestCase):
             "WHERE upc='036000291452'").fetchone(), (-2, -2, 0))
         c.close()
 
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_tk_movement_import_adds_new_upcs_to_default(self):
+        import bridge_app
+        mov_path = os.path.join(self.tmp, "MOVEMENT.TXT")
+        rows = [
+            {"code": "012000161001", "description": "Cheerios Original",
+             "department": "1", "category": "Cereal", "brand": "General Mills",
+             "vendor": "UNFI", "cost": "3.25", "srp": "5.99", "cogs": "",
+             "gross_profit": "", "achieved_margin": "", "applied_margin": "",
+             "date_added": "", "date_last_sold": "", "sold_6mo": "5",
+             "sold_3mo": "2", "sold_30d": "1", "inactive": ""},
+            {"code": "888888888888", "description": "New Register Item",
+             "department": "2", "category": "Misc", "brand": "House",
+             "vendor": "VENDOR", "cost": "1.25", "srp": "2.99", "cogs": "",
+             "gross_profit": "", "achieved_margin": "", "applied_margin": "",
+             "date_added": "", "date_last_sold": "", "sold_6mo": "3",
+             "sold_3mo": "1", "sold_30d": "1", "inactive": ""},
+        ]
+        fmt.write_table_file(mov_path, fmt.MOVEMENT_COLUMNS, rows)
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir,
+                                   store_path=os.path.join(self.tmp, "legacy-bridge.db"))
+        try:
+            app.update()
+            app.import_files = [mov_path]
+            app.apply_new_var.set(False)
+            plan = app.preview_import()
+            self.assertIsNotNone(plan)
+            self.assertTrue(app.movement_default_var.get())
+            self.assertEqual(plan["movement_default_count"], 1)
+            self.assertEqual([it["upc"] for it in plan["movement_default_items"]],
+                             ["888888888888"])
+            self.assertIn("1 movement new → Default", app.import_status.cget("text"))
+            # Opting out suppresses the Default addition.
+            app.movement_default_var.set(False)
+            app.plan = None
+            plan_off = app.preview_import()
+            self.assertEqual(plan_off["movement_default_count"], 0)
+            app.movement_default_var.set(True)
+            app.plan = None
+            app.preview_import()
+            res = app.apply_import()
+            self.assertEqual(res["default_added"], 1)
+            self.assertEqual(res["default_items"], ["888888888888"])
+            c = sqlite3.connect(os.path.join(self.bdir, "default.db"))
+            c.row_factory = sqlite3.Row
+            new_row = dict(c.execute(
+                "SELECT * FROM products WHERE upc='888888888888'").fetchone())
+            c.close()
+            self.assertEqual((new_row["title"], new_row["brand"], new_row["vendor"],
+                              new_row["srp"], new_row["cost"],
+                              new_row["quantity_on_hand"], new_row["lookup_status"]),
+                             ("New Register Item", "House", "VENDOR",
+                              2.99, 1.25, 0, "not_found"))
+        finally:
+            app.destroy()
+
     def test_legacy_movement_top_products(self):
         rows = [
             {"code": "A", "description": "Low seller", "sold_6mo": 2, "sold_3mo": 1,
@@ -1868,6 +1942,7 @@ class DailyMovementTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("Daily movement 2026-12-26", proc.stdout)
         self.assertIn("matched 3", proc.stdout)
+        self.assertIn("New items → Default database: 2 UPC(s)", proc.stdout)
         self.assertIn("Top 10 products by Qty Sold", proc.stdout)
         proc = subprocess.run(
             [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
@@ -1876,9 +1951,13 @@ class DailyMovementTests(unittest.TestCase):
             capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("Applied daily movement: 3 inventory row(s)", proc.stdout)
+        self.assertIn("2 new item(s) added to Default", proc.stdout)
         c = sqlite3.connect(self.inv)
         self.assertEqual(c.execute(
             "SELECT quantity_on_hand FROM products WHERE upc='012000161001'").fetchone()[0], 6)
+        c.close()
+        c = sqlite3.connect(os.path.join(self.bdir, "default.db"))
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0], 2)
         c.close()
         proc = subprocess.run(
             [sys.executable, CLI, "--store", os.path.join(self.tmp, "cli.db"),
@@ -1980,15 +2059,30 @@ class TestDailyMovementGui(unittest.TestCase):
             pv = app.preview_daily_movement()
             self.assertEqual(pv["totals"]["matched"], 1)
             self.assertEqual(pv["totals"]["not_found"], 4)
+            self.assertEqual(pv["totals"]["default_new"], 4)
+            self.assertTrue(app.daily_add_default_var.get())
+            self.assertIn("4 new UPC(s) will be added to Default database",
+                          app.daily_status.cget("text"))
+            # Opt-out produces no Default additions on a fresh preview.
+            app.daily_add_default_var.set(False)
+            pv_off = app.preview_daily_movement()
+            self.assertEqual(pv_off["totals"]["default_new"], 0)
+            self.assertEqual(pv_off["default_new_items"], [])
+            app.daily_add_default_var.set(True)
+            pv = app.preview_daily_movement()
             self.assertGreater(len(app.movement_top_tree.get_children()), 0)
             self.assertIn("top 10 products", app.movement_top_label.cget("text").lower())
             self.assertEqual(str(app.daily_apply_btn.cget("state")), "normal")
             res = app.apply_daily_movement_import(confirm=True)
             self.assertEqual(res["updated"], 1)
+            self.assertEqual(res["default_added"], 4)
             c = sqlite3.connect(self.inv)
             self.assertEqual(c.execute(
                 "SELECT quantity_on_hand, shelf_stock, back_stock FROM products").fetchone(),
                 (6, 4, 2))
+            c.close()
+            c = sqlite3.connect(os.path.join(self.bdir, "default.db"))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0], 4)
             c.close()
         finally:
             bridge_app.messagebox.askyesno, bridge_app.messagebox.showinfo, bridge_app.messagebox.showerror = (

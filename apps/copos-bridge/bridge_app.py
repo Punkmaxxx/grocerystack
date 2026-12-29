@@ -331,6 +331,9 @@ class BridgeApp(tk.Tk):
         ttk.Checkbutton(row, text="Overwrite existing fields", variable=self.overwrite_var).pack(side="left", padx=(12, 4))
         ttk.Checkbutton(row, text="Overwrite quantities", variable=self.overwrite_qty_var).pack(side="left", padx=(4, 4))
         ttk.Checkbutton(row, text="Create new items", variable=self.apply_new_var).pack(side="left", padx=(4, 12))
+        self.movement_default_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row, text="Movement UPCs → Default",
+                        variable=self.movement_default_var).pack(side="left", padx=(0, 12))
         ttk.Button(row, text="Preview import", command=self.preview_import).pack(side="right")
         ttk.Button(row, text="Apply import", style="Accent.TButton",
                    command=self._apply_clicked).pack(side="right", padx=6)
@@ -389,6 +392,12 @@ class BridgeApp(tk.Tk):
                                           command=self._apply_daily_clicked,
                                           state="disabled")
         self.daily_apply_btn.pack(side="left", padx=6)
+        self.daily_add_default_var = tk.BooleanVar(value=True)
+        self.daily_add_default_cb = ttk.Checkbutton(
+            self.daily_row, text="Add new UPCs to Default",
+            variable=self.daily_add_default_var,
+            command=lambda: self._invalidate_daily_preview("Add new UPCs to Default changed"))
+        self.daily_add_default_cb.pack(side="left", padx=(0, 6))
         self.daily_status = tk.Label(
             self.daily_row,
             text="Daily movement: add a CoPOS Option 3.21 report then Preview daily movement.",
@@ -1196,7 +1205,8 @@ class BridgeApp(tk.Tk):
             fields = ()
         return (tuple(self.import_files), fields,
                 tuple(self.selected_database_slugs() or ()),
-                self.target_var.get().strip(), self.barcode_var.get().strip())
+                self.target_var.get().strip(), self.barcode_var.get().strip(),
+                bool(self.movement_default_var.get()))
 
     def _counts_catalog_scope(self):
         cat = tr.load_local_catalog(self.barcode_dir)
@@ -1327,6 +1337,13 @@ class BridgeApp(tk.Tk):
         )
         return merged[:10]
 
+    def _invalidate_daily_preview(self, reason: str = "Scope changed"):
+        self.daily_preview = None
+        if hasattr(self, "daily_apply_btn"):
+            self.daily_apply_btn.configure(state="disabled")
+        if hasattr(self, "daily_status"):
+            self.daily_status.configure(text=f"Daily movement: {reason} — Preview daily movement again.")
+
     def _stage_daily_movement_files(self, store):
         files = []
         for path in self.import_files:
@@ -1358,11 +1375,12 @@ class BridgeApp(tk.Tk):
                 if hasattr(self, "daily_apply_btn"):
                     self.daily_apply_btn.configure(state="disabled")
                 return {"error": str(exc)}
-            scoped = tr.filter_catalog(catalog, scope) if scope is not None else catalog
             try:
                 preview = dm.build_daily_movement_preview(
-                    store, scoped, db_slugs=scope,
-                    spoilage_path=self._spoilage_db_path())
+                    store, catalog, db_slugs=scope,
+                    spoilage_path=self._spoilage_db_path(),
+                    add_new_default=bool(self.daily_add_default_var.get()),
+                    catalog_all=catalog)
             except Exception as exc:  # noqa: BLE001 - shown in GUI
                 self.log(f"ERROR previewing daily movement: {exc}")
                 if hasattr(self, "daily_status"):
@@ -1374,11 +1392,13 @@ class BridgeApp(tk.Tk):
             t = preview["totals"]
             neg_txt = (f", {t['negative_rows']} negative row(s) ({t['negative_units']} units)"
                        if t.get("negative_rows") else "")
+            default_txt = (f", {t['default_new']} new UPC(s) will be added to Default database"
+                           if t.get("default_new") else "")
             msg = (f"Daily movement {preview['period_start']} → {preview['period_end']}: "
                    f"matched {t['matched']}, not found {t['not_found']}, "
                    f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
                    f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}"
-                   f"{neg_txt}, {len(preview['markers'])} spoilage marker(s) · spoilage DB "
+                   f"{default_txt}{neg_txt}, {len(preview['markers'])} spoilage marker(s) · spoilage DB "
                    f"{'found' if preview['spoilage_available'] else 'MISSING'}")
             self.log(msg)
             self._show_movement_top(
@@ -1398,7 +1418,8 @@ class BridgeApp(tk.Tk):
                 self.daily_status.configure(text=msg)
             if hasattr(self, "daily_apply_btn"):
                 self.daily_apply_btn.configure(
-                    state="normal" if (t["updates"] or preview["markers"]) else "disabled")
+                    state="normal" if (t["updates"] or preview["markers"]
+                                       or preview.get("default_new_items")) else "disabled")
             return preview
         finally:
             store.close()
@@ -1416,6 +1437,8 @@ class BridgeApp(tk.Tk):
             f"spoiled units from {t['updates']} inventory row(s).\n"
             f"Mark {len(preview['markers'])} item(s) with Qty Spoiled as thrown away in "
             "Spoilage Tracker (and reconcile tracked lots).\n\n"
+            f"{t.get('default_new', 0)} new unmatched UPC(s) will be added to the Default "
+            "database for manual sorting.\n\n"
             "A backup of the touched databases is saved first; re-importing the same "
             "period only applies any changed quantities.",
         ):
@@ -1437,6 +1460,7 @@ class BridgeApp(tk.Tk):
         finally:
             store.close()
         msg = (f"Applied daily movement: {res['updated']} inventory row(s) updated, "
+               f"{res.get('default_added', 0)} new item(s) added to Default, "
                f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
                f"{res['spoilage_markers']} marker change(s), "
                f"{res.get('negative', 0)} negative stock row(s)")
@@ -1483,6 +1507,7 @@ class BridgeApp(tk.Tk):
         store = BridgeStore(self.store_path)
         try:
             collected_items: list[dict] = []
+            movement_rows: list[dict] = []
             movement_top: list[dict] = []
             movement_label = "Movement preview — top 10 products"
             for path in self.import_files:
@@ -1516,6 +1541,11 @@ class BridgeApp(tk.Tk):
                             movement_label = "Movement preview — top 10 products by 6-month units sold"
                             movement_top = self._merge_movement_top(
                                 movement_top, res.get("top_products") or [])
+                            try:
+                                movement_rows.extend(
+                                    fmt.parse_movement_text(fmt._read_text(path)))
+                            except OSError:
+                                pass
             if movement_top:
                 self._show_movement_top(movement_top, movement_label)
             if not collected_items and store.items():
@@ -1527,6 +1557,7 @@ class BridgeApp(tk.Tk):
                 self.log(f"ERROR loading local databases: {exc}")
                 return None
             self.catalog = catalog
+            full_catalog = catalog
             self._rebuild_db_scope()
             scope = self.selected_database_slugs()
             if scope == []:
@@ -1539,6 +1570,18 @@ class BridgeApp(tk.Tk):
             plan = tr.build_import_plan(collected_items, catalog, self.mapping,
                                         cats_by_code, fields=selected_fields,
                                         db_slugs=scope)
+            movement_default_items = []
+            if movement_rows and self.movement_default_var.get():
+                movement_default_items = tr.mvd.build_new_items(
+                    movement_rows, tr.mvd.catalog_existing_keys(full_catalog),
+                    source="movement")
+            plan["movement_default_items"] = movement_default_items
+            plan["movement_default_count"] = len(movement_default_items)
+            if movement_default_items:
+                self.log(f"New movement UPCs → Default database: "
+                         f"{len(movement_default_items)} item(s) will be added "
+                         f"({', '.join(it['upc'] for it in movement_default_items[:8])}"
+                         f"{'…' if len(movement_default_items) > 8 else ''})")
             self.plan = plan
             self._plan_sig = self._plan_signature()
             self._render_plan(plan)
@@ -1584,9 +1627,11 @@ class BridgeApp(tk.Tk):
                 action))
         c = plan["counts"]
         fields_txt = tr.field_selection_label(plan.get("selected_fields"))
+        default_txt = (f" · {plan['movement_default_count']} movement new → Default"
+                       if plan.get("movement_default_count") else "")
         self.import_status.configure(
             text=f"{c['matched']} matched · {c['new']} new · {c['conflicts']} conflicts · "
-                 f"{c['duplicate_copos']} CoPOS duplicates")
+                 f"{c['duplicate_copos']} CoPOS duplicates{default_txt}")
         self.import_log_status.configure(
             text=f"Fields: {fields_txt} · Preview: {len(plan['entries'])} CoPOS items compared "
                  f"against {plan['local_rows']} local rows. Conflict rows list differing fields; "
@@ -1616,16 +1661,19 @@ class BridgeApp(tk.Tk):
                 self.plan, self.barcode_dir, target_label=target_label,
                 mapping=self.mapping, overwrite=self.overwrite_var.get(),
                 overwrite_qty=self.overwrite_qty_var.get(),
-                apply_new=self.apply_new_var.get(), store=store)
+                apply_new=self.apply_new_var.get(), store=store,
+                movement_default_items=self.plan.get("movement_default_items") or [])
         finally:
             store.close()
         self.log(f"Applied import → target {os.path.basename(res['target_db'])}: "
                  f"{res['added']} added, {res['updated']} updated, {res['skipped']} skipped, "
+                 f"{res.get('default_added', 0)} movement item(s) added to Default, "
                  f"{res['conflicts']} conflicts, {res['duplicates_copos']} CoPOS duplicates")
         self.log(f"  Fields applied: {tr.field_selection_label(res.get('fields'))}")
         self.log(f"  Backup saved to {res['backup_dir']}")
         self.import_status.configure(
-            text=f"Applied: {res['added']} added · {res['updated']} updated · {res['skipped']} skipped")
+            text=f"Applied: {res['added']} added · {res['updated']} updated · "
+                 f"{res['skipped']} skipped · +{res.get('default_added', 0)} Default")
         # local DBs changed: refresh export preview quietly and clear plan
         self.plan = None
         self.reload_export_preview()
@@ -1660,6 +1708,7 @@ class BridgeApp(tk.Tk):
             messagebox.showinfo(
                 "Import applied",
                 f"Added {res['added']}, updated {res['updated']}, skipped {res['skipped']}.\n"
+                f"Movement UPCs added to Default: {res.get('default_added', 0)}\n"
                 f"Backup: {res['backup_dir']}")
 
 

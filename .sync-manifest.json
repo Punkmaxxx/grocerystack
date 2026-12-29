@@ -111,6 +111,7 @@
     "fixtures/pack-edge/ITEMS001.TXT",
     "fixtures/pack-edge/ITMCAT.TXT",
     "fixtures/pack-edge/manifest.json",
+    "movement_defaults.py",
     "normalize.py",
     "samples/IN202612-example.txt",
     "samples/IPTMP-example.txt",

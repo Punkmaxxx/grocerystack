@@ -91,14 +91,24 @@ Suite desktop apps.
   text; overrides `SUITEQT_UI_FONT`, `SUITEQT_MONO_FONT`, `SUITEQT_FONT_PT`,
   `SUITEQT_FONT_SCALE`.
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
-  copos_bridge_qt/tests` (**40/40**) and `… -s suiteqt/tests` (**54/54**).
-  Needs PySide6. `test_copos_bridge.py` (**58/58**) + integration (**1**) stays
+  copos_bridge_qt/tests` (**42/42**) and `… -s suiteqt/tests` (**54/54**).
+  Needs PySide6. `test_copos_bridge.py` (**66/66**) + integration (**1**) stays
   green with `xvfb-run -a python3 -m unittest test_copos_bridge
   test_integration_copos_sim -q`.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime (`python3-pyside6.*`
   packages or vendored `PySide6-Essentials` + xcb/EGL system libraries);
   Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
   runner (no cross-compile).
+
+## Automatic Default database capture for new movement UPCs (2026-12-28 — latest)
+
+When a CoPOS movement report is imported, every numeric UPC/PLU code that is absent from **all** local inventory databases is now added automatically to the catch-all **Default** database (`databases/default.db`; cloud `inventory_products` `db_slug='default'`) so un-scanned register items can be sorted into their proper aisle and category later. Preview reports the count **before** apply; creation is on by default with an opt-out checkbox; no existing database is modified by this safety net.
+
+- **Shared helper:** new `movement_defaults.py` builds candidates from movement rows (description→title, brand, vendor/vendor_code→vendor, pack_size→size, current_unit_srp→srp, current_unit_cost→cost; `lookup_status='not_found'`, zero stock, category/GPC blank, manually_populated 0, no lookup queue), dedupes by canonical code, skips any code present in the full local catalog (including out-of-scope aisle DBs), resolves `<barcode folder>/default.db`, creates it with the current barcode-inventory schema if missing, and maps fields safely onto older manufacturer/lowest_price schemas.
+- **Daily movement (Option 3.21) — desktop Qt/Tk + CLI + web:** preview returns `totals.default_new`, `default_new_items` and `entries[].default_new`; status/log/CLI/web summary call out “N new UPC(s) will be added to Default database” and the UI adds **Add new UPCs to Default** (default checked). Apply inserts the new rows into Default, includes `default.db` in the `import-daily-movement` BackupLedger snapshot (with `existed:false` if created; restore removes it), records this period’s Qty Sold/Qty Spoiled on the new Default rows in `daily_movement_applied` / `copos_daily_movement_applied` so re-importing the same report stays delta-idempotent, and returns `default_added`/`default_skipped`/`default_db`/`default_items`. Web `POST /api/copos/bridge/import/daily-movement(/preview)` accepts `add_new_default:false` (default true), ensures the Default database row exists in D1 when needed, and returns `default_added`/`default_items`/`default_new`; CLI adds `--no-default-new`.
+- **Legacy 18-column movement import — desktop Qt/Tk:** generic Import tab plan carries `movement_default_count` / `movement_default_items`; status/log shows **N movement new → Default** and apply returns `default_added`/`default_items` (backed up via the existing `import-items` snapshot including `default.db`). **Movement UPCs → Default** checkbox defaults on; existing generic `Create new items` safety/target controls are unchanged.
+- **Fields/limits:** only numeric codes (digits after stripping CoPOS’ leading apostrophe) are added; non-numeric legacy codes are ignored; existing codes are never duplicated across DBs; the automatic capture does not subtract this report’s sales from the newly-created zero-stock Default rows (manual sorting/stock entry comes next; same-period totals are remembered for idempotency).
+- **Tests/deploy:** copos-bridge **66/66** + integration **1/1** = 67 (Qt **42/42**; new daily counts/opt-out, legacy Tk/Qt generic preview/apply, default.db schema/mapping assertions); web **147/147** (daily preview/apply default + opt-out assertions); spoilage Tk **72/72**, Qt **59/59**, suiteqt **54/54**, staging **386/386**, slim web **110/110**. Live Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v68`** (slim shell **`groceryslim-shell-v17`**); no D1 migration. Live read-only verification: `/api/health` 200, unauth daily preview 401, `/sw.js` v68, `/co-pos/bridge/` has `dailyAddDefault`, `/co-pos/bridge/app.js` has `defaultTxt`/`default_new`, `/co-pos/lib/daily.js` has `buildDefaultNewItems`; authenticated preview using the synthetic fixture against `default` scope returned `totals.default_new=4` and per-entry `default_new` flags (no production rows written).
 
 ## Current status (2026-12-22)
 
@@ -341,7 +351,7 @@ python3 copos_bridge_cli.py backups prune         # keep newest 20 per target
 | `import-tlog FILE...` | Import `txMMDDYY.txt` transaction logs; totals, top items, unmatched codes |
 | `import-counts FILE... [--month YYYY-MM] [--apply]` | Import `INYYYYMM.TXT`, compare with local QOH, optionally set matched local quantities |
 | `counts [--month YYYY-MM] [--apply]` | Re-compare imported counts with local catalog |
-| `import-daily-movement FILE... [--apply] [--spoilage-db PATH] [--date YYYY-MM-DD] [--db-scope DB]` | Parse + stage a CoPOS **Option 3.21 Daily Sales (Movement) By Item** report; without `--apply` only previews matched inventory + spoilage throw-away markers and prints the top-10 products by Qty Sold. With `--apply`, backs up then subtracts `Qty Sold` + `Qty Spoiled` from matched inventory rows (negative quantity allowed so over-sold/bad movement is exposed), records Qty Spoiled as thrown-away markers in the local Spoilage Tracker (reconciling tracked lots). Re-import is delta-idempotent; `SPOILAGE_STORE` or sibling `../spoilage-tracker/spoilage.db` is the default spoilage DB |
+| `import-daily-movement FILE... [--apply] [--spoilage-db PATH] [--date YYYY-MM-DD] [--db-scope DB] [--no-default-new]` | Parse + stage a CoPOS **Option 3.21 Daily Sales (Movement) By Item** report; without `--apply` only previews matched inventory + spoilage throw-away markers, the count of new unmatched UPCs that will be added to the Default database, and the top-10 products by Qty Sold. With `--apply`, backs up then subtracts `Qty Sold` + `Qty Spoiled` from matched inventory rows (negative quantity allowed so over-sold/bad movement is exposed), adds new numeric UPC/PLUs to `databases/default.db` automatically (disable with `--no-default-new`), records Qty Spoiled as thrown-away markers in the local Spoilage Tracker (reconciling tracked lots). Re-import is delta-idempotent; `SPOILAGE_STORE` or sibling `../spoilage-tracker/spoilage.db` is the default spoilage DB |
 | `daily-movement [--date YYYY-MM-DD] [--upc CODE] [--json]` | Show staged daily movement report totals/metadata/rows (daily numbers for suite reporting) |
 | `import-file FILE... [--kind KIND]` | Import any non-item CoPOS file into staging |
 | `report` | Sales/returns/net/tax/gross-profit summary + top items from TLOG imports |
@@ -534,7 +544,8 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_formats.py` | Tab-delimited codecs for all CoPOS layouts + TLOG field names/parser/writer + file-kind detection |
 | `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
 | `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, daily movement reports/rows/applied deltas, counts, sale sheet, links, audit |
-| `daily_movement.py` | Option 3.21 daily movement preview/apply: top-10 product preview (Qty Sold ranking), local inventory sales + spoilage deductions with negative stock exposed (no clamp), FIFO lot reconciliation, `entry_mode='spoilage'` thrown-away markers, per-period delta idempotency, BackupLedger snapshot |
+| `daily_movement.py` | Option 3.21 daily movement preview/apply: top-10 product preview (Qty Sold ranking), local inventory sales + spoilage deductions with negative stock exposed (no clamp), FIFO lot reconciliation, `entry_mode='spoilage'` thrown-away markers, automatic new-UPC Default capture, per-period delta idempotency, BackupLedger snapshot |
+| `movement_defaults.py` | Shared automatic Default database capture for unmatched movement UPC/PLUs (preview candidate list, dedupe against all local DBs, default.db schema/create, safe field mapping, apply with added/skipped UPCS) |
 | `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports, read-only per-UPC lookup (`lookup_copos_items`) |
 | `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
 | `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
@@ -545,7 +556,7 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 65 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, daily movement parse/preview/top-10/negative-stock/apply/idempotency/parity/CLI/GUI, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
+| `test_copos_bridge.py` | 66 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, daily movement parse/preview/top-10/negative-stock/default-capture/apply/idempotency/parity/CLI/GUI, legacy movement default capture, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 

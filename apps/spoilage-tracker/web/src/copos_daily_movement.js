@@ -16,7 +16,7 @@ import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
 import { cleanText, parseNumber, canonicalCode, parseDateIso } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
 import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
-import { dailyMovementTopProducts } from "../public/co-pos/lib/daily.js";
+import { dailyMovementTopProducts, buildDefaultNewItems } from "../public/co-pos/lib/daily.js";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MARKER_PREFIX = "copos-dm-";
@@ -320,11 +320,30 @@ export async function handleDailyMovementPreview(request, env, auth) {
   const index = buildIndex(catalog, dbSlugs);
   const applied = await appliedForPeriod(env, start, end);
   const { entries, markers, totals, top_products } = summarizeRows(body.rows, index, applied);
+  const addNewDefault = body.add_new_default !== false;
+  let defaultNewItems = [];
+  if (addNewDefault) {
+    const notFoundCodes = entries.filter((e) => e.status === "not_found").map((e) => e.code);
+    defaultNewItems = buildDefaultNewItems(body.rows, catalog, notFoundCodes, "daily_movement");
+    const newKeys = new Set(defaultNewItems.map((it) => canonicalFor(it.upc)));
+    for (const e of entries) {
+      if (e.status === "not_found") e.default_new = newKeys.has(canonicalFor(e.code));
+    }
+    totals.default_new = defaultNewItems.length;
+  } else {
+    for (const e of entries) if (e.status === "not_found") e.default_new = false;
+    totals.default_new = 0;
+  }
+  const defaultItemsOut = defaultNewItems.map((it) => ({
+    upc: it.upc, title: it.title, brand: it.brand, vendor: it.vendor,
+    size: it.size, srp: it.srp, cost: it.cost,
+  }));
   return json({
     ok: true, period_start: start, period_end: end,
     metadata: (body.metadata && typeof body.metadata === "object") ? body.metadata : {},
     report_totals: (body.totals && typeof body.totals === "object") ? body.totals : {},
     totals, entries: entries.slice(0, 400), entries_total: entries.length,
+    default_new_items: defaultItemsOut,
     top_products, markers,
     spoilage_marker_count: markers.filter((m) => Number(m.spoiled_units) > 0).length,
   });
@@ -430,6 +449,7 @@ export async function handleDailyMovementApply(request, env, auth) {
   const items = [];
   let updated = 0, unchanged = 0, missing = 0, markersChanged = 0, appliedRecorded = 0;
   let negative = 0;
+  let defaultAdded = 0, defaultSkipped = 0;
   const negativeItems = [];
   const reconcileQueue = [];
   const markersInChunk = new Map();
@@ -526,6 +546,68 @@ export async function handleDailyMovementApply(request, env, auth) {
       };
       m.spoiled_units += spoiledUnits;
       markersInChunk.set(code, m);
+    }
+  }
+
+  // New movement UPCs go automatically into the Default database (unless the
+  // caller explicitly opted out) so un-scanned register items can be sorted
+  // into their proper aisle/category later.  Only codes absent from every
+  // catalog database are candidates.  Record this period's applied totals on
+  // the new Default rows so a re-import of the same report is idempotent.
+  const addNewDefault = body.add_new_default !== false;
+  const defaultNewItems = addNewDefault
+    ? buildDefaultNewItems(rows, catalog, unmatched.map((u) => u.code), "daily_movement")
+    : [];
+  if (defaultNewItems.length) {
+    const hasDefaultDb = (catalog.databases || []).some((d) => d.slug === "default");
+    if (!hasDefaultDb) {
+      const maxSort = Math.max(0, ...(catalog.databases || []).map((d) => Number(d.sort_order || 0)));
+      statements.push(env.DB.prepare(
+        `INSERT INTO inventory_databases(
+           slug, label, sort_order, created_at, updated_at, rev, deleted)
+         VALUES('default', 'Default', ?, ?, ?, 1, 0)
+         ON CONFLICT(slug) DO UPDATE SET
+           deleted = 0,
+           updated_at = excluded.updated_at`
+      ).bind(maxSort + 1, now, now));
+    }
+    const unmatchedByKey = new Map();
+    for (const u of unmatched) {
+      const key = canonicalFor(u.code);
+      if (!unmatchedByKey.has(key)) unmatchedByKey.set(key, u);
+    }
+    for (const item of defaultNewItems) {
+      const key = canonicalFor(item.upc);
+      const u = unmatchedByKey.get(key);
+      const soldUnits = roundUnits(rowNum(u && u.row, "qty_sold"));
+      const spoiledUnits = roundUnits(rowNum(u && u.row, "qty_spoiled"));
+      statements.push(env.DB.prepare(
+        `INSERT INTO inventory_products(
+           db_slug, upc, title, brand, vendor, description, category, gpc_category,
+           size, image_url, srp, cost, shelf_stock, back_stock, discontinued,
+           manually_populated, allergens, ingredients, nutriments, lookup_status,
+           lookup_sources, quantity_on_hand, last_scanned_at, created_at, updated_at,
+           rev, deleted, created_by, updated_by, field_updates)
+         VALUES('default', ?, ?, ?, ?, '', '', '', ?, '', ?, ?, 0, 0, 0, 0,
+               '', '', '', 'not_found', '', 0, '', ?, ?, ?, 0, ?, ?, '{}')
+         ON CONFLICT(db_slug, upc) DO NOTHING`
+      ).bind(
+        item.upc, item.title, item.brand, item.vendor, item.size,
+        item.srp, item.cost, now, now, rev, actor, actor,
+      ));
+      defaultAdded += 1;
+      statements.push(env.DB.prepare(
+        `INSERT INTO copos_daily_movement_applied(
+           period_start, period_end, db_slug, upc, qty_sold_applied,
+           qty_spoiled_applied, updated_at, updated_by)
+         VALUES(?,?,?,?,?,?,?,?)
+         ON CONFLICT(period_start, period_end, db_slug, upc) DO UPDATE SET
+           qty_sold_applied = excluded.qty_sold_applied,
+           qty_spoiled_applied = excluded.qty_spoiled_applied,
+           updated_at = excluded.updated_at,
+           updated_by = excluded.updated_by`
+      ).bind(start, end, "default", item.upc, soldUnits, spoiledUnits, now, actor));
+      appliedRecorded += 1;
     }
   }
 
@@ -630,12 +712,14 @@ export async function handleDailyMovementApply(request, env, auth) {
   if (final || rows.length) {
   await logActivity(env, auth, "copos-bridge-daily-movement", {
     target: `${start}|${end}`,
-    detail: `daily movement ${start} → ${end}: inventory updated ${updated}, unchanged ${unchanged}, not found ${unmatched.length}, negative ${negative}, spoilage markers changed ${markersChanged}, movement rows ${rows.length}`,
+    detail: `daily movement ${start} → ${end}: inventory updated ${updated}, unchanged ${unchanged}, not found ${unmatched.length}, default added ${defaultAdded}, negative ${negative}, spoilage markers changed ${markersChanged}, movement rows ${rows.length}`,
   });
   }
   return json({
   ok: true, period_start: start, period_end: end,
   rows: rows.length, matched: matched.length, not_found: unmatched.length,
+  default_new: defaultNewItems.length, default_added: defaultAdded,
+  default_skipped: defaultSkipped, default_items: defaultNewItems.map((it) => it.upc),
   missing_local: missing, updated, unchanged, applied_recorded: appliedRecorded,
   negative, negative_items: negativeItems,
   spoilage_reconciled: reconciled, spoilage_markers: markersChanged,

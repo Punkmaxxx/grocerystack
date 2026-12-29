@@ -156,6 +156,10 @@ test("daily movement preview matches best stocked cloud rows and reports markers
   const preview = buildDailyMovementPreview(parsed, catalog, { db_slugs: ["grocery"] });
   assert.equal(preview.totals.matched, 2);
   assert.equal(preview.totals.not_found, 3);
+  assert.equal(preview.totals.default_new, 3);
+  assert.deepEqual(preview.default_new_items.map((it) => it.upc).sort(), ["036000291452", "4011", "999000000004"]);
+  assert.equal(preview.entries.find((e) => e.code === "999000000004").default_new, true);
+  assert.equal(preview.entries.find((e) => e.code === "4011").default_new, true);
   assert.equal(preview.totals.stock_sales_units, 4);
   assert.equal(preview.totals.stock_spoiled_units, 3);
   assert.equal(preview.markers.length, 3);
@@ -192,6 +196,14 @@ test("daily movement preview endpoint requires write permission and reports delt
   const body = await res.json();
   assert.equal(body.totals.matched, 3);
   assert.equal(body.totals.not_found, 2);
+  assert.equal(body.totals.default_new, 2);
+  assert.equal(body.default_new_items.length, 2);
+  const offRes = await handleDailyMovementPreview(
+    post(payload(parsed.rows, { add_new_default: false }), "https://x.test/preview"), env, ADMIN);
+  const off = await offRes.json();
+  assert.equal(off.totals.default_new, 0);
+  assert.equal(off.default_new_items.length, 0);
+  assert.equal(off.entries.find((e) => e.code === "999000000004").default_new, false);
   assert.equal(body.totals.updates, 3);
   assert.equal(body.totals.stock_sales_units, 6);
   assert.equal(body.totals.stock_spoiled_units, 3);
@@ -220,7 +232,22 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   const body = await res.json();
   assert.equal(body.updated, 3);
   assert.equal(body.not_found, 2);
+  assert.equal(body.default_added, 2);
+  assert.deepEqual([...body.default_items].sort(), ["4011", "999000000004"]);
   assert.equal(body.spoilage_markers, 3);
+  const defaultDb = db.prepare("SELECT label, deleted FROM inventory_databases WHERE slug='default'").get();
+  assert.equal(defaultDb.label, "Default");
+  assert.equal(defaultDb.deleted, 0);
+  const newDefault = db.prepare(
+    "SELECT title, brand, size, quantity_on_hand, lookup_status FROM inventory_products WHERE db_slug='default' AND upc='999000000004'").get();
+  assert.deepEqual({ ...newDefault }, {
+    title: "Unmatched Deli Soup", brand: "House", size: "16 OZ", quantity_on_hand: 0, lookup_status: "not_found",
+  });
+  const newPlu = db.prepare(
+    "SELECT title, vendor, quantity_on_hand FROM inventory_products WHERE db_slug='default' AND upc='4011'").get();
+  assert.equal(newPlu.title, "Bananas CV");
+  assert.equal(newPlu.vendor, "4PRODUCE");
+  assert.equal(newPlu.quantity_on_hand, 0);
 
   const cheerios = db.prepare(
     "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE db_slug='grocery' AND upc='012000161001'").get();
@@ -261,7 +288,10 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   const report = db.prepare("SELECT * FROM copos_daily_movement_reports").get();
   assert.equal(report.period_start, "2026-12-26");
   assert.equal(JSON.parse(report.totals_json).qty_sold, 10.5);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM copos_daily_movement_applied").get().n, 3);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM copos_daily_movement_applied").get().n, 5);
+  const defaultApplied = db.prepare(
+    "SELECT qty_sold_applied, qty_spoiled_applied FROM copos_daily_movement_applied WHERE db_slug='default' AND upc='999000000004'").get();
+  assert.deepEqual({ ...defaultApplied }, { qty_sold_applied: 5, qty_spoiled_applied: 1 });
 
   // Re-applying the same report is idempotent (no double subtraction).
   const res2 = await handleDailyMovementApply(
@@ -269,7 +299,10 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   const body2 = await res2.json();
   assert.equal(body2.updated, 0);
   assert.equal(body2.unchanged, 3);
+  assert.equal(body2.not_found, 2);
+  assert.equal(body2.default_added, 0);
   assert.equal(body2.spoilage_markers, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inventory_products WHERE db_slug='default'").get().n, 2);
   assert.equal(db.prepare("SELECT quantity_on_hand FROM inventory_products WHERE upc='012000161001'").get().quantity_on_hand, 6);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM expirations WHERE entry_mode='spoilage' AND deleted=0").get().n, 3);
 

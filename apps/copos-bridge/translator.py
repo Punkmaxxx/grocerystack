@@ -26,6 +26,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 import backups as backups_mod
+import movement_defaults as mvd
 import copos_formats as fmt
 import normalize as nz
 from store import BridgeStore, now_iso
@@ -1306,7 +1307,8 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                       target_label: str | None = None,
                       mapping: MappingConfig | None = None,
                       overwrite: bool = False, overwrite_qty: bool = False,
-                      apply_new: bool = True, store: BridgeStore | None = None) -> dict:
+                      apply_new: bool = True, store: BridgeStore | None = None,
+                      movement_default_items: list[dict] | None = None) -> dict:
     """Apply a previewed plan.  Local DBs are backed up before any write.
 
     * matched rows: only empty local fields are filled by default; with
@@ -1354,12 +1356,19 @@ def apply_import_plan(plan: dict, barcode_dir: str,
             return True
         return False
 
+    movement_default_items = list(movement_default_items or [])
+    default_path = (mvd.default_database_path(barcode_dir)
+                    if movement_default_items else "")
+    pending_default = (mvd.filter_pending_items(movement_default_items, barcode_dir)
+                       if movement_default_items else [])
     touched_files = set()
     for e in plan["entries"]:
         if _would_change_matched(e):
             touched_files.add(e["local"]["file"])
         elif e["status"] == "new" and apply_new and e.get("fill", {}).get("upc"):
             touched_files.add(target_path)
+    if default_path and pending_default:
+        touched_files.add(default_path)
     ledger = backups_mod.BackupLedger(barcode_dir)
     backup_record = ledger.create(
         "import-items", target_path, list(touched_files),
@@ -1367,13 +1376,17 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         metadata={"target_label": target_label, "fields": selected_fields,
                   "overwrite": bool(overwrite), "overwrite_qty": bool(overwrite_qty),
                   "copos_target": bool(copos_target)},
-        summary={"added": 0, "updated": 0, "skipped": 0},
+        summary={"added": 0, "updated": 0, "skipped": 0,
+                 "default_new": len(pending_default)},
     )
     backup = backup_record["backup_dir"]
     if target_path in touched_files and not copos_target:
         ensure_products_db(target_path)
 
     summary = {"added": 0, "updated": 0, "skipped": 0,
+               "default_new": len(pending_default), "default_added": 0,
+               "default_db": default_path,
+               "default_items": [],
                "conflicts": sum(len(e.get("conflicts", [])) for e in plan["entries"]
                                 if e["status"] == "matched"),
                "duplicates_copos": 0, "backup_dir": backup,
@@ -1668,10 +1681,20 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         for c in conns.values():
             c.close()
 
+    # Legacy movement files: unmatched UPC/PLU codes go into the Default
+    # database (same policy as the daily movement import) instead of the
+    # generic item target/database switch.
+    if pending_default:
+        default_res = mvd.apply_new_items(pending_default, barcode_dir, actor="CoPOS Bridge")
+        summary["default_added"] = int(default_res.get("added") or 0)
+        summary["default_items"] = list(default_res.get("added_upcs") or [])
+        summary["default_db"] = default_res.get("default_db") or default_path
+
     ledger.finalize(backup_record["id"], summary={
         "added": summary["added"], "updated": summary["updated"],
         "skipped": summary["skipped"], "conflicts": summary["conflicts"],
         "duplicates_copos": summary["duplicates_copos"],
+        "default_added": summary.get("default_added", 0),
         "target_db": summary["target_db"],
     }, status="applied")
     if store is not None:
@@ -1679,6 +1702,7 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         summary["source"] = "copos"
         store.audit("import", "apply", summary["target_db"],
                     json.dumps({"fields": summary.get("fields"),
+                                "default_added": summary.get("default_added", 0),
                                 **{k: summary[k] for k in ("added", "updated", "skipped",
                                                            "conflicts", "duplicates_copos")}}))
     return summary

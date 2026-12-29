@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import backups as backups_mod
+import movement_defaults as mvd
 import normalize as nz
 
 SPOILAGE_MARKER_PREFIX = "copos-dm-"
@@ -221,8 +222,16 @@ def top_daily_products_from_parsed(rows: list[dict], limit: int = 10) -> list[di
 
 def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
                                  period_end: str | None = None,
-                                 spoilage_path: str | None = None) -> dict:
-    """Match a staged daily movement report against local inventory rows."""
+                                 spoilage_path: str | None = None,
+                                 add_new_default: bool = True,
+                                 catalog_all: dict | None = None) -> dict:
+    """Match a staged daily movement report against local inventory rows.
+
+    ``catalog`` may be filtered to the matching scope, but ``catalog_all``
+    should be the complete local catalog (all databases) when a scope is in
+    use: any UPC absent from every database is a candidate for Default, while
+    a code that lives only in an out-of-scope aisle must not be duplicated.
+    """
     report = store.daily_movement_report(period_end)
     if not report:
         raise ValueError(
@@ -239,9 +248,10 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
         "matched_qty_sold": 0.0, "matched_qty_spoiled": 0.0,
         "stock_sales_units": 0, "stock_spoiled_units": 0,
         "stock_units_before": 0, "stock_units_after": 0,
-        "negative_rows": 0, "negative_units": 0,
+        "negative_rows": 0, "negative_units": 0, "default_new": 0,
     }
     markers: dict[str, dict] = {}
+    unmatched_rows: list[dict] = []
     for row in rows:
         code = str(row.get("item_code") or row.get("code") or "").strip().lstrip("'").strip()
         if not code:
@@ -256,13 +266,14 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
         local = _pick_local(code, by_key, by_upc)
         if not local:
             totals["not_found"] += 1
+            unmatched_rows.append(row)
             entries.append({
                 "status": "not_found", "code": code,
                 "canonical_key": _canonical(code),
                 "description": row.get("description") or "",
                 "qty_sold": sold_raw, "qty_spoiled": spoiled_raw,
                 "sold_units": sold_units, "spoiled_units": spoiled_units,
-                "local": None,
+                "local": None, "default_new": False,
             })
         else:
             upc = str(local.get("upc") or code)
@@ -321,12 +332,25 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
             m["spoiled_units"] += spoiled_units
             if local and not m["source_db"]:
                 m["source_db"] = local.get("source_db") or local.get("source_slug") or ""
+    default_new_items: list[dict] = []
+    if add_new_default and unmatched_rows:
+        all_catalog = catalog_all or catalog
+        default_new_items = mvd.build_new_items(
+            unmatched_rows, mvd.catalog_existing_keys(all_catalog),
+            source="daily_movement")
+        new_keys = {mvd.code_key(it.get("upc")) for it in default_new_items}
+        for entry in entries:
+            if entry.get("status") == "not_found":
+                entry["default_new"] = (
+                    mvd.code_key(entry.get("code")) in new_keys)
+        totals["default_new"] = len(default_new_items)
     spoilage_exists = bool(spoilage_path and os.path.isfile(str(spoilage_path)))
     return {
         "period_start": period_start, "period_end": period_end,
         "metadata": report.get("metadata") or {},
         "report_totals": report.get("totals") or {},
         "entries": entries, "markers": list(markers.values()),
+        "default_new_items": default_new_items,
         "top_products": top_daily_movement_products(entries, rows, 10),
         "totals": totals,
         "spoilage_path": os.path.abspath(str(spoilage_path)) if spoilage_path else "",
@@ -810,13 +834,21 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
     touched_inv = sorted({str(e["local"].get("file") or "") for e in updates
                           if e.get("local") and e["local"].get("file")})
     markers_need_change = _spoilage_marker_changes_needed(preview, spoilage_path)
-    needs_apply = bool(updates or markers_need_change)
+    default_items = preview.get("default_new_items") or []
+    default_path = (mvd.default_database_path(barcode_dir)
+                    if default_items else "")
+    pending_default = (mvd.filter_pending_items(default_items, barcode_dir)
+                       if default_items else [])
+    needs_apply = bool(updates or markers_need_change or pending_default)
     backup_record = None
     backup_dir = ""
     if needs_apply:
         ledger_target = os.path.abspath(str(barcode_dir or "."))
         ledger = backups_mod.BackupLedger(ledger_target)
         paths = [os.path.abspath(p) for p in touched_inv if os.path.isfile(p)]
+        if default_path and pending_default:
+            # Keep existed:false metadata when Default is created by this run.
+            paths.append(os.path.abspath(default_path))
         if spoilage_exists:
             paths.append(os.path.abspath(spoilage_path))
         backup_record = ledger.create(
@@ -824,9 +856,13 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
             source_files=list(source_files or []),
             metadata={"period_start": period_start, "period_end": period_end,
                       "source_file": preview.get("source_file") or ""},
-            summary={"updates": len(updates), "markers": len(markers)},
+            summary={"updates": len(updates), "markers": len(markers),
+                     "default_new": len(pending_default)},
         )
         backup_dir = backup_record["backup_dir"]
+    default_res = mvd.apply_new_items(pending_default, barcode_dir, actor=actor)
+    if pending_default and default_path and not default_res.get("added"):
+        default_res = dict(default_res)
     inventory = _write_inventory(preview, actor=actor) if updates else {
         "updated": 0, "skipped": 0, "items": [], "by_upc": {}}
     spoilage = {"ok": True, "changed": False, "reconciled": 0, "markers": 0}
@@ -835,7 +871,10 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
         if spoilage.get("error"):
             raise RuntimeError(spoilage["error"])
     # Record absolute applied totals for every matched row so re-import of the
-    # same report period computes the remaining delta (idempotent).
+    # same report period computes the remaining delta (idempotent).  Newly
+    # added Default rows get their period totals recorded too, so the very
+    # next preview matches them at 0 stock instead of re-subtracting this
+    # report's sales.
     applied_rows = []
     for e in matched_entries:
         applied_rows.append({
@@ -844,12 +883,31 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
             "qty_sold_applied": int(e.get("sold_units") or 0),
             "qty_spoiled_applied": int(e.get("spoiled_units") or 0),
         })
+    added_upcs = list(default_res.get("added_upcs") or [])
+    added_keys = {mvd.code_key(upc) for upc in added_upcs}
+    if added_keys and default_path:
+        for e in entries:
+            if e.get("status") != "not_found":
+                continue
+            if mvd.code_key(e.get("code")) not in added_keys:
+                continue
+            applied_rows.append({
+                "target_path": os.path.abspath(default_path),
+                "upc": mvd.clean_upc(e.get("code")),
+                "qty_sold_applied": int(e.get("sold_units") or 0),
+                "qty_spoiled_applied": int(e.get("spoiled_units") or 0),
+            })
     recorded = store.record_daily_movement_applied(period_start, period_end, applied_rows) if applied_rows else 0
     summary = {
         "ok": True, "period_start": period_start, "period_end": period_end,
         "rows": int((preview.get("totals") or {}).get("rows") or len(entries)),
         "matched": int((preview.get("totals") or {}).get("matched") or len(matched_entries)),
         "not_found": int((preview.get("totals") or {}).get("not_found") or 0),
+        "default_new": len(default_items),
+        "default_added": int(default_res.get("added") or 0),
+        "default_skipped": int(default_res.get("skipped") or 0),
+        "default_db": default_res.get("default_db") or "",
+        "default_items": default_res.get("added_upcs") or [],
         "updated": int(inventory.get("updated") or 0),
         "unchanged": int((preview.get("totals") or {}).get("unchanged") or 0),
         "stock_sales_units": int((preview.get("totals") or {}).get("stock_sales_units") or 0),
@@ -878,6 +936,7 @@ def apply_daily_movement(preview: dict, store, barcode_dir: str,
         backups_mod.BackupLedger(os.path.abspath(str(barcode_dir or "."))).finalize(
             backup_record["id"],
             summary={"updated": summary["updated"],
+                     "default_added": summary.get("default_added", 0),
                      "spoilage_markers": summary["spoilage_markers"],
                      "period_start": period_start, "period_end": period_end},
             status="applied")

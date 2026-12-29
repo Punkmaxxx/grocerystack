@@ -71,10 +71,11 @@ def cmd_import_daily_movement(args) -> int:
         except ValueError as exc:
             print(f"ERROR: {exc}")
             return 2
-        scoped = tr.filter_catalog(catalog, scope) if scope is not None else catalog
         preview = dm.build_daily_movement_preview(
-            store, scoped, db_slugs=scope, period_end=getattr(args, "date", None),
-            spoilage_path=_spoilage_db(args))
+            store, catalog, db_slugs=scope, period_end=getattr(args, "date", None),
+            spoilage_path=_spoilage_db(args),
+            add_new_default=not getattr(args, "no_default_new", False),
+            catalog_all=catalog)
         t = preview["totals"]
         print(f"Daily movement {preview['period_start']} → {preview['period_end']}: "
               f"rows {t['rows']} · matched {t['matched']} · not found {t['not_found']}")
@@ -83,6 +84,11 @@ def cmd_import_daily_movement(args) -> int:
         print(f"  Inventory: {t['updates']} row(s) to change, {t['unchanged']} already applied · "
               f"{t['stock_units_before']} → {t['stock_units_after']} units "
               f"(−{t['stock_sales_units']} sales, −{t['stock_spoiled_units']} spoilage)")
+        if t.get("default_new"):
+            print(f"  New items → Default database: {t['default_new']} UPC(s) will be added "
+                  f"automatically for manual sorting")
+        elif getattr(args, "no_default_new", False):
+            print("  New items → Default database: disabled (--no-default-new)")
         print(f"  Spoilage marker(s): {len(preview['markers'])} UPC(s) · "
               f"db available: {preview['spoilage_available']} ({preview['spoilage_path']})")
         if t.get("negative_rows"):
@@ -114,6 +120,7 @@ def cmd_import_daily_movement(args) -> int:
                 preview, store, bdir, spoilage_path=_spoilage_db(args),
                 source_files=list(args.files), actor="copos-bridge CLI")
             print(f"Applied daily movement: {result['updated']} inventory row(s) updated, "
+                  f"{result.get('default_added', 0)} new item(s) added to Default, "
                   f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
                   f"{result['spoilage_markers']} marker change(s); "
                   f"{result.get('negative', 0)} negative stock row(s); backup {result['backup_dir']}")
@@ -615,6 +622,8 @@ def main(argv=None) -> int:
     sp.add_argument("--date", help="report period end date YYYY-MM-DD when several reports are staged")
     sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
                     help="only match/update these inventory database labels or slugs (default all)")
+    sp.add_argument("--no-default-new", action="store_true",
+                    help="do not auto-add unmatched UPCs to the Default database (default: add them)")
     sp.set_defaults(func=cmd_import_daily_movement)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")

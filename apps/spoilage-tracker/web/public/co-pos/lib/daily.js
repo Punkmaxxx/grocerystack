@@ -244,6 +244,64 @@ export function movementTopProducts(rows, limit = 10) {
  * The bridge page asks the Worker preview endpoint for exact deltas that
  * account for previously applied report quantities.
  */
+/** Movement codes are added to Default only when numeric (UPC/PLU style). */
+export function isDefaultNewCode(code) {
+  const upc = cleanText(code).replace(/^'/, "").trim();
+  return Boolean(upc) && /^\d+$/.test(upc);
+}
+
+export function defaultMovementProduct(row, source = "daily_movement") {
+  if (!row || typeof row !== "object") return null;
+  const upc = cleanText(row.item_code ?? row.code).replace(/^'/, "").trim();
+  if (!isDefaultNewCode(upc)) return null;
+  const isLegacy = source === "movement";
+  return {
+    upc,
+    title: cleanText(row.description),
+    brand: cleanText(row.brand),
+    vendor: cleanText(isLegacy ? row.vendor : (row.vendor || row.vendor_code)),
+    description: "", category: "", gpc_category: "",
+    size: isLegacy ? "" : cleanText(row.pack_size),
+    image_url: "",
+    srp: parseNumber(isLegacy
+      ? row.srp
+      : (row.current_unit_srp ?? row.unit_srp)),
+    cost: parseNumber(isLegacy
+      ? row.cost
+      : (row.current_unit_cost ?? row.unit_cost)),
+    shelf_stock: 0, back_stock: 0, quantity_on_hand: 0,
+    discontinued: 0, manually_populated: 0,
+    allergens: "", ingredients: "", nutriments: "",
+    lookup_status: "not_found", lookup_sources: "",
+    source,
+  };
+}
+
+/** Deduplicated Default products for unmatched movement rows (all DBs checked). */
+export function buildDefaultNewItems(rows, catalog, unmatchedCodes = null, source = "daily_movement") {
+  const wanted = unmatchedCodes ? new Set([...unmatchedCodes].map((c) => cleanText(c).replace(/^'/, "").trim())) : null;
+  const existingKeys = new Set();
+  for (const p of (catalog && catalog.products) || []) {
+    if (Number(p.deleted || 0) !== 0) continue;
+    const upc = cleanText(p.upc);
+    const key = canonicalCode(upc) || `RAW:${upc.toUpperCase()}`;
+    if (key) existingKeys.add(key);
+  }
+  const seen = new Set();
+  const items = [];
+  for (const row of rows || []) {
+    const code = cleanText(row.item_code ?? row.code).replace(/^'/, "").trim();
+    if (wanted && !wanted.has(code)) continue;
+    const item = defaultMovementProduct(row, source);
+    if (!item) continue;
+    const key = canonicalCode(item.upc) || `RAW:${item.upc.toUpperCase()}`;
+    if (!key || existingKeys.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
+  }
+  return items;
+}
+
 export function buildDailyMovementPreview(report, catalog, { db_slugs = null } = {}) {
   const norm = normalizeCatalog(catalog);
   const allowed = db_slugs && db_slugs.length ? new Set(db_slugs) : null;
@@ -326,11 +384,18 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
       markers.set(code, cur);
     }
   }
+  const defaultNewItems = buildDefaultNewItems(report.rows || [], catalog, null, "daily_movement");
+  const defaultNewKeys = new Set(defaultNewItems.map((it) => canonicalCode(it.upc)));
+  for (const e of entries) {
+    if (e.status === "not_found") e.default_new = defaultNewKeys.has(canonicalCode(e.code));
+  }
+  totals.default_new = defaultNewItems.length;
   return {
     period_start: report.metadata?.from_date || "",
     period_end: report.metadata?.to_date || "",
     metadata: report.metadata || {}, report_totals: report.totals || {},
     entries, markers: [...markers.values()],
+    default_new_items: defaultNewItems,
     top_products: dailyMovementTopProducts(entries, report.rows || [], 10),
     totals,
   };
