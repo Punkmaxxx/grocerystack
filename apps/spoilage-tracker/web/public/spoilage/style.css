@@ -725,15 +725,16 @@ body.modal-open { overflow: hidden; }
 }
 .backstock-panel .bs-total .bs-num { color: var(--secondary); }
 .backstock-panel .bs-fields {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px;
   margin: 10px 0 4px;
 }
 .backstock-panel .bs-fields .field-row {
-  margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0;
 }
+.backstock-panel .bs-fields label { font-size: 15px; font-weight: 700; }
 .backstock-panel .bs-fields input {
-  width: 100%; box-sizing: border-box; font-size: 22px; font-weight: 700;
-  text-align: center; padding: 8px 6px;
+  width: 100%; box-sizing: border-box; font-size: clamp(26px, 8vw, 36px); font-weight: 700;
+  text-align: center; padding: 10px 8px; min-height: 58px;
 }
 .backstock-panel .bs-preview { margin-top: 8px; font-size: 13px; font-weight: 600; min-height: 18px; }
 .backstock-panel .bs-actions { margin-top: 10px; }

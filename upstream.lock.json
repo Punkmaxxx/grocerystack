@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-29T14:06:21+00:00",
+  "generated_at": "2026-12-29T14:49:51+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
@@ -39,7 +39,7 @@
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "ec1d4b727bea326a564b3877221267d58fd12b27",
+      "commit": "6f031ad97f74730fdcb5b5e09b0adb854bf0b5f5",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,

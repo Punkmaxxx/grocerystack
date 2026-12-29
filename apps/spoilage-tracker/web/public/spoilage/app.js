@@ -3176,11 +3176,11 @@ function effectivePermissions() {
     if (bs) bs.pending = null;
     if (el.bsSaveBtn) {
       el.bsSaveBtn.disabled = true;
-      el.bsSaveBtn.textContent = "Move to shelf";
+      el.bsSaveBtn.textContent = "Stock on shelf";
     }
   }
 
-  function updateBackstockPreview(changed) {
+  function updateBackstockPreview() {
     const bs = state.backstock;
     if (!bs) return;
     if (el.bsError) el.bsError.textContent = "";
@@ -3197,33 +3197,24 @@ function effectivePermissions() {
       if (el.bsPreview) el.bsPreview.textContent = "No backstock remaining — nothing to move to the shelf.";
       return;
     }
-    if (changed === "shelf") {
-      const n = parseBackstockCount(el.bsShelfInput.value);
-      if (n === null) return fail(`Shelf count must be a whole number (${cur.shelf}–${cur.total}).`);
-      if (n > cur.total) return fail(`Shelf count cannot go above the total ${cur.total} (backstock would be negative).`);
-      if (n < cur.shelf) return fail(`Shelf cannot go down — Back-stocker only moves stock from backstock to the shelf (shelf now ${cur.shelf}).`);
-      if (el.bsBackInput) el.bsBackInput.value = String(cur.total - n);
-    } else {
-      const n = parseBackstockCount(el.bsBackInput.value);
-      if (n === null) return fail(`Backstock count must be a whole number (0–${cur.backstock}).`);
-      if (n > cur.backstock) return fail(`Backstock cannot go up — Back-stocker only moves stock from backstock to the shelf (backstock now ${cur.backstock}).`);
-      if (el.bsShelfInput) el.bsShelfInput.value = String(cur.total - n);
-    }
-    const shelf = parseBackstockCount(el.bsShelfInput.value);
-    const back = parseBackstockCount(el.bsBackInput.value);
-    if (shelf === null || back === null) return;
-    const moved = shelf - cur.shelf;
-    if (moved <= 0) {
-      if (el.bsPreview) el.bsPreview.textContent = `No change — edit the shelf or backstock count to move stock (total stays ${cur.total}).`;
+    const raw = String(el.bsMoveInput ? el.bsMoveInput.value : "").trim();
+    if (raw === "") {
+      if (el.bsPreview) el.bsPreview.textContent = `How many units did you stock on the shelf? (1–${cur.backstock} available in backstock)`;
       return;
     }
-    bs.pending = { shelf, backstock: back, moved };
+    const moved = parseBackstockCount(raw);
+    if (moved === null) return fail(`Enter a whole number of units stocked on the shelf (1–${cur.backstock}).`);
+    if (moved <= 0) return fail("Enter at least 1 unit stocked on the shelf.");
+    if (moved > cur.backstock) return fail(`Only ${cur.backstock} unit(s) in backstock — you cannot stock more than that.`);
+    const nextShelf = cur.shelf + moved;
+    const nextBack = cur.backstock - moved;
+    bs.pending = { shelf: nextShelf, backstock: nextBack, moved };
     if (el.bsPreview) {
-      el.bsPreview.textContent = `Move ${moved} unit(s) from backstock → shelf · after: Shelf ${shelf} · Backstock ${back} (total ${cur.total} unchanged — Barcode Inventory not changed)`;
+      el.bsPreview.textContent = `Stocking ${moved} on the shelf: Shelf ${cur.shelf} → ${nextShelf} · Backstock ${cur.backstock} → ${nextBack} (total ${cur.total} unchanged — Barcode Inventory not changed)`;
     }
     if (el.bsSaveBtn) {
       el.bsSaveBtn.disabled = false;
-      el.bsSaveBtn.textContent = `Move ${moved} to shelf`;
+      el.bsSaveBtn.textContent = `Stock ${moved} on shelf`;
     }
   }
 
@@ -3242,20 +3233,19 @@ function effectivePermissions() {
     if (el.bsProduct) el.bsProduct.textContent = bits.join(" · ");
     if (el.bsUpc) el.bsUpc.textContent = `UPC/EAN  ${product.upc || ""}`;
     renderBackstockCurrent();
-    if (el.bsShelfInput) el.bsShelfInput.value = String(totals.shelf);
-    if (el.bsBackInput) el.bsBackInput.value = String(totals.backstock);
+    if (el.bsMoveInput) el.bsMoveInput.value = "";
     if (el.bsError) el.bsError.textContent = "";
     if (el.bsPreview) {
       el.bsPreview.textContent = totals.backstock > 0
-        ? `Edit the shelf or backstock count to move stock — total stays ${totals.total}.`
+        ? `How many units did you stock on the shelf? (1–${totals.backstock} available in backstock; total stays ${totals.total})`
         : "No backstock remaining — nothing to move to the shelf.";
     }
     backstockResetAction();
     applyBackstockView();
     setTimeout(() => {
-      if (el.bsShelfInput) {
-        el.bsShelfInput.focus();
-        try { el.bsShelfInput.select(); } catch (_) {}
+      if (el.bsMoveInput) {
+        el.bsMoveInput.focus();
+        try { el.bsMoveInput.select(); } catch (_) {}
       }
     }, 40);
   }
@@ -3264,8 +3254,7 @@ function effectivePermissions() {
     state.backstock = null;
     if (el.bsProduct) el.bsProduct.textContent = "";
     if (el.bsUpc) el.bsUpc.textContent = "";
-    if (el.bsShelfInput) el.bsShelfInput.value = "";
-    if (el.bsBackInput) el.bsBackInput.value = "";
+    if (el.bsMoveInput) el.bsMoveInput.value = "";
     if (el.bsPreview) el.bsPreview.textContent = "";
     if (el.bsError) el.bsError.textContent = "";
     backstockResetAction();
@@ -3292,7 +3281,7 @@ function effectivePermissions() {
       const res = await api("/api/expirations/backstock-move", {
         method: "POST",
         body: {
-          upc: bs.upc, shelf: move.shelf, backstock: move.backstock,
+          upc: bs.upc, move: move.moved,
           base_shelf: bs.current.shelf, base_backstock: bs.current.backstock,
           op_id: opId(),
         },
@@ -3305,14 +3294,13 @@ function effectivePermissions() {
       };
       bs.pending = null;
       renderBackstockCurrent();
-      if (el.bsShelfInput) el.bsShelfInput.value = String(bs.current.shelf);
-      if (el.bsBackInput) el.bsBackInput.value = String(bs.current.backstock);
+      if (el.bsMoveInput) el.bsMoveInput.value = "";
       cacheState();
       render();
       if (el.bsPreview) {
-        el.bsPreview.textContent = `Moved ${Number(res.moved)} unit(s) to shelf — Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total ${bs.current.total} unchanged).`;
+        el.bsPreview.textContent = `Stocked ${Number(res.moved)} on the shelf — Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total ${bs.current.total} unchanged).`;
       }
-      notice(`Back-stocker: ${bs.product.title || bs.upc} — moved ${Number(res.moved)} unit(s) backstock → shelf · Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total unchanged).`);
+      notice(`Back-stocker: ${bs.product.title || bs.upc} — stocked ${Number(res.moved)} on the shelf · Shelf ${bs.current.shelf} · Backstock ${bs.current.backstock} (total unchanged).`);
       scheduleActivityRefresh();
       setTimeout(() => {
         if (state.authed && state.scanMode === "backstock" && el.scanInput && !el.scanInput.disabled) focusScanInput(20);
@@ -3330,7 +3318,7 @@ function effectivePermissions() {
       if (el.bsSaveBtn) {
         el.bsSaveBtn.disabled = !(state.backstock && state.backstock.pending);
         el.bsSaveBtn.textContent = state.backstock && state.backstock.pending
-          ? `Move ${state.backstock.pending.moved} to shelf` : "Move to shelf";
+          ? `Stock ${state.backstock.pending.moved} on shelf` : "Stock on shelf";
       }
     }
   }
@@ -3875,15 +3863,9 @@ function effectivePermissions() {
     el.modeDeliveryBtn.addEventListener("click", () => setScanMode("delivery"));
     el.modeInventoryBtn.addEventListener("click", () => setScanMode("inventory"));
     if (el.modeBackstockBtn) el.modeBackstockBtn.addEventListener("click", () => setScanMode("backstock"));
-    if (el.bsShelfInput) {
-      el.bsShelfInput.addEventListener("input", () => updateBackstockPreview("shelf"));
-      el.bsShelfInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") { ev.preventDefault(); submitBackstockMove(); }
-      });
-    }
-    if (el.bsBackInput) {
-      el.bsBackInput.addEventListener("input", () => updateBackstockPreview("backstock"));
-      el.bsBackInput.addEventListener("keydown", (ev) => {
+    if (el.bsMoveInput) {
+      el.bsMoveInput.addEventListener("input", () => updateBackstockPreview());
+      el.bsMoveInput.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") { ev.preventDefault(); submitBackstockMove(); }
       });
     }
@@ -4058,8 +4040,7 @@ function effectivePermissions() {
       "trashModal", "trashSummary", "trashList", "trashEmpty", "trashError", "trashCloseBtn", "trashRestoreBtn",
       "sendEmailBtn", "recipientsBtn", "modeDeliveryBtn", "modeInventoryBtn", "modeBackstockBtn", "scanModeHint", "showThrownBtn", "syncNowBtn",
       "backstockPanel", "bsEmpty", "bsBody", "bsProduct", "bsUpc",
-      "bsShelfNow", "bsBackNow", "bsTotalNow", "bsShelfInput", "bsBackInput",
-      "bsPreview", "bsError", "bsSaveBtn", "bsClearBtn",
+      "bsShelfNow", "bsBackNow", "bsTotalNow", "bsMoveInput", "bsPreview", "bsError", "bsSaveBtn", "bsClearBtn",
       "columnsMenu", "columnsPanel",
       "redFlagBanner", "exportCsvBtn", "exportJsonBtn", "exportSelCsvBtn", "exportSelJsonBtn",
       "chipExpiringBtn", "chipExpiredBtn", "chipBackstockBtn", "chipShelfBtn", "chipThrownBtn",

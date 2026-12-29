@@ -156,22 +156,18 @@
             <span id="bsTotalNow" class="bs-num">0</span>
           </div>
         </div>
-        <p class="hint">Edit either count — the other follows so the total never changes. Only backstock → shelf moves are allowed.</p>
+        <p class="hint">Enter how many units you stocked on the shelf — backstock goes down by that amount. The total never changes and Barcode Inventory is not changed.</p>
         <div class="bs-fields">
           <div class="field-row">
-            <label for="bsShelfInput">On shelf after move</label>
-            <input id="bsShelfInput" type="number" min="0" step="1" inputmode="numeric" autocomplete="off">
-          </div>
-          <div class="field-row">
-            <label for="bsBackInput">In backstock after move</label>
-            <input id="bsBackInput" type="number" min="0" step="1" inputmode="numeric" autocomplete="off">
+            <label for="bsMoveInput">How many did you stock on the shelf?</label>
+            <input id="bsMoveInput" type="number" min="1" step="1" inputmode="numeric" autocomplete="off" placeholder="Units">
           </div>
         </div>
         <div id="bsPreview" class="bs-preview" aria-live="polite"></div>
         <div id="bsError" class="error" role="alert"></div>
         <div class="modal-buttons bs-actions">
           <button id="bsClearBtn" class="btn" type="button">Cancel</button>
-          <button id="bsSaveBtn" class="btn primary" type="button" disabled>Move to shelf</button>
+          <button id="bsSaveBtn" class="btn primary" type="button" disabled>Stock on shelf</button>
         </div>
       </div>
     </section>

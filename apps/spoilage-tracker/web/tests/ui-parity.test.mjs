@@ -317,7 +317,7 @@ test("spoilage Trash can and hidden thrown-away filter are shipped on web", () =
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v7[2345]|groceryslim-shell-v2[012])"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v7[234567]|groceryslim-shell-v2[012])"/);
   assert.match(swJs, /"\/ui\.js"/);
 });
 
@@ -341,9 +341,11 @@ test("spoilage mode toggle uses two buttons and mobile check actions share a row
 test("spoilage web has the web-only Back-stocker third mode (stripped UI, totals fixed)", () => {
   assert.match(spoHtml, /id="modeBackstockBtn"[^>]*>Back-stocker</);
   assert.match(spoHtml, /id="backstockPanel"/);
-  assert.match(spoHtml, /id="bsShelfInput"/);
-  assert.match(spoHtml, /id="bsBackInput"/);
-  assert.match(spoHtml, /id="bsSaveBtn"[^>]*>Move to shelf</);
+  assert.match(spoHtml, /id="bsMoveInput"/);
+  assert.match(spoHtml, /How many did you stock on the shelf\?</);
+  assert.doesNotMatch(spoHtml, /id="bsShelfInput"/);
+  assert.doesNotMatch(spoHtml, /id="bsBackInput"/);
+  assert.match(spoHtml, /id="bsSaveBtn"[^>]*>Stock on shelf</);
   assert.match(spoHtml, /id="bsClearBtn"[^>]*>Cancel</);
   assert.match(spoHtml, /id="bsShelfNow"/);
   assert.match(spoHtml, /id="bsBackNow"/);
@@ -360,12 +362,17 @@ test("spoilage web has the web-only Back-stocker third mode (stripped UI, totals
   assert.match(spoJs, /function backstockStockTotals\(/);
   assert.match(spoJs, /\/api\/expirations\/backstock-move/);
   assert.match(spoJs, /if \(state\.scanMode === "backstock"\)/);
-  assert.match(spoJs, /Shelf cannot go down — Back-stocker only moves stock from backstock to the shelf/);
+  assert.match(spoJs, /el\.bsMoveInput\.addEventListener\("input", \(\) => updateBackstockPreview\(\)\)/);
+  assert.match(spoJs, /Only \$\{cur\.backstock\} unit\(s\) in backstock — you cannot stock more than that/);
+  assert.match(spoJs, /Stocking \$\{moved\} on the shelf: Shelf \$\{cur\.shelf\} → \$\{nextShelf\}/);
+  assert.match(spoJs, /upc: bs\.upc, move: move\.moved,/);
+  assert.match(spoJs, /el\.bsSaveBtn\.textContent = `Stock \$\{moved\} on shelf`/);
   assert.match(spoJs, /Back-stocker needs a connection/);
   assert.match(spoCss, /#appView\.backstock-mode \.toolbar,/);
   assert.match(spoCss, /#appView\.backstock-mode \.table-wrap,/);
   assert.match(spoCss, /#appView\.backstock-mode #activityPanel \{ display: none !important; \}/);
   assert.match(spoCss, /\.backstock-panel \.bs-counts \{/);
-  assert.match(spoCss, /\.backstock-panel \.bs-fields \{/);
+  assert.match(spoCss, /\.backstock-panel \.bs-fields \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(spoCss, /\.backstock-panel \.bs-fields input \{[^}]*min-height: 58px;/);
   assert.match(spoCss, /\.backstock-panel \.bs-actions #bsSaveBtn \{ width: 100%; min-height: 48px;/);
 });
