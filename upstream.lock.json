@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-29T21:49:19+00:00",
+  "generated_at": "2026-12-29T22:11:35+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
   "upstreams": {
     "barcode-inventory": {
-      "commit": "c05e1f58d7e04161edd2a52fc0f87505f46c6ace",
+      "commit": "78268df32c2218fddb91d73b62ac9092bac398d5",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -39,7 +39,7 @@
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "92f9b838ea2f41da7586251aba87814c6418a400",
+      "commit": "649684165d76df8404083062aa8e62064f0b4f1c",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -64,7 +64,7 @@
           },
           {
             "index": 3,
-            "count": 10
+            "count": 11
           },
           {
             "index": 4,
@@ -72,7 +72,7 @@
           },
           {
             "index": 5,
-            "count": 10
+            "count": 11
           },
           {
             "index": 6,
@@ -99,7 +99,7 @@
             "count": 1
           }
         ],
-        "total": 91
+        "total": 93
       },
       "source": "../spoilage-tracker",
       "dest": "apps/spoilage-tracker"
@@ -139,7 +139,7 @@
       "dest": "apps/copos-sim"
     },
     "copos-bridge": {
-      "commit": "31639d7a39496d90f4e81a424d8f68d2197b9227",
+      "commit": "f05e04c21032ff64302668bd279d342ca27b65b1",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -156,7 +156,7 @@
           },
           {
             "index": 1,
-            "count": 5
+            "count": 6
           },
           {
             "index": 2,
@@ -164,10 +164,10 @@
           },
           {
             "index": 3,
-            "count": 5
+            "count": 6
           }
         ],
-        "total": 13
+        "total": 15
       },
       "source": "../copos-bridge",
       "dest": "apps/copos-bridge"

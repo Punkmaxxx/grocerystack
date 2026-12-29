@@ -3833,6 +3833,30 @@ class TestDataQualityCore(unittest.TestCase):
         self.assertEqual([r["db_slug"] for r in rep["duplicates"][0]["rows"]], ["chips", "dairy"])
         self.assertFalse(rep["invalid_gtins"][0]["gs1"]["valid"])
 
+    def test_duplicate_keeper_prefers_aisle_over_default_even_when_default_has_more_data(self):
+        """Keeper default must not assume Default is correct."""
+        rows = [
+            self.row(db_slug="default", db_label="Default", upc="012000161001",
+                     title="Rich Default", brand="Brand", vendor="Vendor", category="Dairy",
+                     size="1 gal", srp=5.0, cost=2.0, quantity_on_hand=9),
+            self.row(db_slug="produce", db_label="Produce", upc="012000161001",
+                     title="", brand="", vendor="", category="", size="", srp=None, cost=None,
+                     quantity_on_hand=0, lookup_status="not_found"),
+        ]
+        rep = dq.analyze_products(rows)
+        self.assertEqual(rep["summary"]["duplicate_groups"], 1)
+        self.assertEqual(rep["duplicates"][0]["keeper_slug"], "produce")
+        # Two non-Default aisles still prefer the more complete / stocked row.
+        rows2 = [
+            self.row(db_slug="dairy", db_label="Dairy", upc="012000161001",
+                     title="", brand="", vendor="", category="", size="", srp=None, cost=None,
+                     quantity_on_hand=0, lookup_status="not_found"),
+            self.row(db_slug="chips", db_label="Chips", upc="012000161001",
+                     title="Milk duplicate", vendor="ACME", cost=2.0, quantity_on_hand=4),
+        ]
+        rep2 = dq.analyze_products(rows2)
+        self.assertEqual(rep2["duplicates"][0]["keeper_slug"], "chips")
+
     def test_cross_aisle_preview_never_overwrites_and_uses_sources(self):
         rows = [
             self.row(vendor="", cost=None, category="", title="Milk A", srp=4.5),

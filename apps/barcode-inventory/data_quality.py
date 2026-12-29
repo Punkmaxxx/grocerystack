@@ -109,6 +109,31 @@ def make_row_key(row: dict) -> tuple[str, str]:
     return (_row_db_slug(row), str(row.get("upc") or "").strip())
 
 
+def choose_duplicate_keeper(rows: list[dict]) -> str:
+    """Pick the default keeper for a duplicate group.
+
+    Prefer a real aisle database over ``default`` (Default is the staging
+    database, not automatically the keeper); among aisles prefer a stocked
+    row, then the most complete metadata, then the higher quantity.  Rows are
+    sorted by label first, so exact ties pick the first label deterministically.
+    """
+    if not rows:
+        return ""
+    def score(r: dict) -> tuple[int, int, int, int]:
+        slug = str(r.get("db_slug") or "").strip().lower()
+        nondefault = 0 if slug == "default" else 1
+        try:
+            stock = int(r.get("quantity_on_hand") or 0)
+        except (TypeError, ValueError):
+            stock = 0
+        filled = sum(1 for f in ("title", "brand", "vendor", "category", "size")
+                     if str(r.get(f) or "").strip())
+        filled += 1 if r.get("srp") is not None else 0
+        filled += 1 if r.get("cost") is not None else 0
+        return (nondefault, 1 if stock > 0 else 0, filled, stock)
+    return str(max(rows, key=score).get("db_slug") or "")
+
+
 def analyze_products(rows: Iterable[dict], labels: dict[str, str] | None = None) -> dict:
     """Build duplicate / missing-field / GS1 reports for active products."""
     all_rows = list(rows or [])
@@ -137,7 +162,9 @@ def analyze_products(rows: Iterable[dict], labels: dict[str, str] | None = None)
             continue
         rows_c = sorted((compact_row(r, labels) for r in group),
                         key=lambda r: (r["db_label"].lower(), r["db_slug"]))
-        duplicates.append({"upc": upc, "rows": rows_c, "databases": [r["db_label"] for r in rows_c]})
+        keeper_slug = choose_duplicate_keeper(rows_c)
+        duplicates.append({"upc": upc, "rows": rows_c, "databases": [r["db_label"] for r in rows_c],
+                           "keeper_slug": keeper_slug})
     duplicates.sort(key=lambda g: (-len(g["rows"]), g["upc"]))
     for field in missing:
         missing[field].sort(key=lambda r: (r["db_label"].lower(), r["upc"]))

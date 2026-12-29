@@ -350,6 +350,57 @@ class TestDuplicates(DqUiCase):
         # Selection follows the same row after repopulating.
         self.assertEqual(dlg._selected_dup_entry()["row"]["db_slug"], "default")
 
+    def test_keeper_default_prefers_aisle_over_default(self):
+        w = self.make_window()
+        # Default has the richer row and sorts before Produce, but Produce is the aisle.
+        self.seed_current(w, UPC_A, "Rich Default", qty=9)
+        self.seed_in("Produce", UPC_A, title="", qty=0, brand="", vendor="",
+                     category="", size="", srp=None, cost=None, lookup_status="not_found")
+        w.refresh_list()
+        dlg = self.open_dialog(w)
+        marks = {e["row"]["db_slug"]: e["is_keeper"] for e in dlg._dup_rows}
+        self.assertTrue(marks["produce"])
+        self.assertFalse(marks["default"])
+        produce_row = next(r for r in dlg.dup_model.rows if r["db_label"] == "Produce")
+        default_row = next(r for r in dlg.dup_model.rows if r["db_label"] == "Default")
+        self.assertEqual(produce_row["keeper_text"], "★ keeper")
+        self.assertEqual(default_row["keeper_text"], "")
+
+    def test_remove_selected_duplicates_deletes_multiple_rows_at_once(self):
+        w = self.make_window()
+        self.seed_current(w, UPC_A, "Milk")
+        self.seed_in("Dairy", UPC_A, "Dairy Milk")
+        self.seed_current(w, UPC_B, "Bread")
+        self.seed_in("Baking", UPC_B, "Baking Bread")
+        w.refresh_list()
+        prompts = []
+        dlg = self.open_dialog(w)
+        dlg.confirm_fn = lambda title, text: (prompts.append((title, text)) or True)
+        rows = [self.dup_index(dlg, UPC_A, "default"),
+                self.dup_index(dlg, UPC_B, "default")]
+        self.select_rows(dlg.dup_table, rows)
+        APP.processEvents()
+        self.assertTrue(dlg.dup_delete_btn.isEnabled())
+        self.assertFalse(dlg.dup_keeper_btn.isEnabled())
+        self.assertFalse(dlg.dup_open_btn.isEnabled())
+        res = dlg.remove_selected_duplicate()
+        self.assertEqual(res["count"], 2)
+        self.assertEqual(set(res["removed"]), {UPC_A, UPC_B})
+        self.assertEqual(set(res["db_slugs"]), {"default"})
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0][0], "Remove duplicate products")
+        self.assertIn("2 selected duplicate", prompts[0][1])
+        self.assertIsNone(w.db.get(UPC_A))
+        self.assertIsNone(w.db.get(UPC_B))
+        for label, upc in (("Dairy", UPC_A), ("Baking", UPC_B)):
+            aisle = self.open_aisle(label)
+            try:
+                self.assertIsNotNone(aisle.get(upc))
+            finally:
+                aisle.close()
+        self.assertEqual(len(dlg.analysis["duplicates"]), 0)
+        self.assertFalse(dlg.dup_delete_btn.isEnabled())
+
     def test_fill_from_keeper_writes_only_empty_fields_and_logs_history(self):
         w = self.make_window()
         self.seed_current(w, UPC_A, "Milk", vendor="", cost=None, category="",

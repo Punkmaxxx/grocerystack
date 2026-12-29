@@ -2136,7 +2136,7 @@ function effectivePermissions() {
       thead.appendChild(hr);
       table.appendChild(thead);
       const tbody = document.createElement("tbody");
-      const keeper = dqKeepers[group.upc] || group.rows[0].db_slug;
+      const keeper = dqKeepers[group.upc] || group.keeper_slug || group.rows[0].db_slug;
       group.rows.forEach((row) => {
         if (q && !dqRowMatches(row, q) && !String(group.upc || "").toLowerCase().includes(q)) return;
         const tr = document.createElement("tr");

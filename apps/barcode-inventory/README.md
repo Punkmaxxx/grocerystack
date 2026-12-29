@@ -9,7 +9,13 @@ UI (`--legacy-tk` / `GROCERY_UI=tk`), and a **terminal CLI**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![GUI](https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt%206-blue) ![DB](https://img.shields.io/badge/Storage-SQLite-lightgrey)
 
-## Local↔web UI/feature parity wave (2026-12-28 — latest)
+## Duplicates: multi-select delete + aisle-first keeper (2026-12-29 — latest)
+
+- **Qt + Tk Data quality → Duplicates multi-select:** the duplicates table now supports extended selection (Ctrl/Shift-click or drag). **Remove selected duplicates…** shows one confirmation listing the selected rows (first 20 plus a count) and deletes all selected copies in one batch, logging each `Data quality: removed duplicate …`, queuing cloud deletes for non-current databases, and reloading the report once. Single-selection actions (`Open product`, `Set keeper`, `Fill blank fields…`, `Move to aisle…`) stay enabled only for exactly one selected row; with multiple selected only removal is enabled. Existing single-row removal behavior/return shape is unchanged.
+- **Keeper no longer assumes Default:** `data_quality.analyze_products` (Python) and `analyzeProducts` (web JS) now attach `keeper_slug` chosen by `choose_duplicate_keeper`: real aisle database over `default` first (Default is staging, even if it has more data/stock), then a stocked row, metadata completeness and quantity. Qt, Tk and web inventory duplicate tables use `keeper_slug` before the old row-0 fallback; manual **Set keeper** still overrides.
+- **Tests:** Tk `test_inventory.py` **180/180** (`xvfb-run`; new `test_duplicate_keeper_prefers_aisle_over_default_even_when_default_has_more_data`), PySide6 `inventory_qt` **196/196** (new aisle-keeper + multi-row delete tests in `test_dq_ui.py`); spoilage web **163/163** (+ keeper test). No migration.
+
+## Local↔web UI/feature parity wave (2026-12-28)
 
 - **Desktop Qt:** Product ▾ now includes **+1 Qty** and **−1 Qty** beside **Edit quantity in bulk…** (matching the web Product menu), enabled with the same selected-row/write permission gate. Tests: inventory Qt **194/194** (upstream and staging); slim override synced.
 - **Web `/inventory/`:** bulk category change is now easy to reach — search-row **Category:** select and **Bulk ▾ → Set category** list apply the category to all selected products; **+ Add product…** manual modal backed by new `POST /api/inventory/products`; **Tools ▾ → Populate from CoPOS…** moved under Tools to match desktop; menus ordered **Databases/Sync/Product/Tools/Categories/Audit**; Audit adds **Reset audit marks**; product/source controls congruent. Web tests **155/155**; Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v71`** (slim **`groceryslim-shell-v20`**).

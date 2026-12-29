@@ -286,6 +286,14 @@ export function buildDefaultNewItems(rows, catalog, unmatchedCodes = null, sourc
     const upc = cleanText(p.upc);
     const key = canonicalCode(upc) || `RAW:${upc.toUpperCase()}`;
     if (key) existingKeys.add(key);
+    if (upc) existingKeys.add(`UPC:${upc}`);
+    if (isZeroPaddedPlu(upc)) {
+      const titleText = cleanText(p.title || p.description || "");
+      const statusText = cleanText(p.lookup_status || "").toLowerCase();
+      if (!titleText || statusText === "not_found") {
+        for (const alias of pluCrossCheckCanonicalKeys(upc)) existingKeys.add(alias);
+      }
+    }
   }
   const seen = new Set();
   const items = [];
@@ -295,8 +303,14 @@ export function buildDefaultNewItems(rows, catalog, unmatchedCodes = null, sourc
     const item = defaultMovementProduct(row, source);
     if (!item) continue;
     const key = canonicalCode(item.upc) || `RAW:${item.upc.toUpperCase()}`;
-    if (!key || existingKeys.has(key) || seen.has(key)) continue;
-    seen.add(key);
+    const candidateKeys = key ? [key] : [];
+    if (key && isZeroPaddedPlu(item.upc)) {
+      for (const alias of pluCrossCheckCanonicalKeys(item.upc)) {
+        if (alias && !candidateKeys.includes(alias)) candidateKeys.push(alias);
+      }
+    }
+    if (!candidateKeys.length || candidateKeys.some((k) => existingKeys.has(k) || seen.has(k))) continue;
+    for (const k of candidateKeys) seen.add(k);
     items.push(item);
   }
   return items;

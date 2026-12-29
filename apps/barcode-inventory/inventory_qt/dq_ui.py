@@ -493,14 +493,15 @@ class DataQualityDialog(QDialog):
         layout.setSpacing(6)
         layout.addWidget(label(
             "Same UPC in multiple aisle databases. Choose a keeper, preview filling empty "
-            "fields from the keeper, move rows to another aisle, or explicitly remove a "
-            "duplicate (confirmation required; recorded in Undo history). Nothing is deleted "
-            "automatically.", "muted", wrap=True))
+            "fields from the keeper, move rows to another aisle, or select one or more "
+            "duplicates and explicitly remove them (confirmation required; recorded in Undo "
+            "history). The default keeper prefers the aisle database over Default. Nothing is "
+            "deleted automatically.", "muted", wrap=True))
 
         self.dup_columns = _dup_columns()
         self.dup_model = ListTableModel(self.dup_columns, [], row_key="iid")
         self.dup_table = QTableView()
-        configure_table_view(self.dup_table, self.dup_model, select_rows=True, single=True)
+        configure_table_view(self.dup_table, self.dup_model, select_rows=True, single=False)
         autosize_columns(self.dup_table, self.dup_columns, stretch_key="title")
         self.dup_table.selectionModel().selectionChanged.connect(
             lambda *_a: self._update_dup_buttons())
@@ -512,7 +513,8 @@ class DataQualityDialog(QDialog):
         self.dup_keeper_btn = button("Set keeper", self.set_selected_keeper)
         self.dup_fill_btn = button("Fill blank fields from keeper…", self.fill_from_keeper)
         self.dup_move_btn = button("Move to aisle…", self.move_selected_duplicate_ui)
-        self.dup_delete_btn = button("Remove duplicate…", self.remove_selected_duplicate)
+        self.dup_delete_btn = button("Remove selected duplicates…", self.remove_selected_duplicate)
+        self.dup_delete_btn.setToolTip("Select one or more duplicate rows (Ctrl/Shift-click), then remove them after confirmation.")
         for b in (self.dup_open_btn, self.dup_keeper_btn, self.dup_fill_btn,
                   self.dup_move_btn, self.dup_delete_btn):
             actions.addWidget(b)
@@ -532,7 +534,8 @@ class DataQualityDialog(QDialog):
                     for r in group["rows"]
                     for k in ("db_label", "title", "brand", "upc", "vendor", "category")):
                 continue
-            keeper = self.keepers.get(group["upc"]) or group["rows"][0]["db_slug"]
+            keeper = (self.keepers.get(group["upc"])
+                      or group.get("keeper_slug") or group["rows"][0]["db_slug"])
             for ri, row in enumerate(group["rows"]):
                 if query and not self._matches_query([
                         row.get(k) for k in ("upc", "db_label", "title", "brand", "vendor", "category")
@@ -557,23 +560,30 @@ class DataQualityDialog(QDialog):
         self.dup_status.setText(f"{len(self.analysis.get('duplicates') or [])} duplicate group(s)")
         self._update_dup_buttons()
 
-    def _selected_dup_entry(self) -> dict | None:
+    def _selected_dup_entries(self) -> list[dict]:
         sel = self.dup_table.selectionModel()
         if sel is None:
-            return None
-        rows = sel.selectedRows()
-        if not rows:
-            return None
-        idx = rows[0].row()
-        if 0 <= idx < len(self._dup_rows):
-            return self._dup_rows[idx]
-        return None
+            return []
+        rows = sorted(sel.selectedRows(), key=lambda i: i.row())
+        return [self._dup_rows[i.row()] for i in rows
+                if 0 <= i.row() < len(self._dup_rows)]
+
+    def _selected_dup_entry(self) -> dict | None:
+        entries = self._selected_dup_entries()
+        return entries[0] if entries else None
 
     def _update_dup_buttons(self):
-        has = self._selected_dup_entry() is not None
+        entries = self._selected_dup_entries()
+        one = len(entries) == 1
+        any_selected = bool(entries)
         for btn in (self.dup_open_btn, self.dup_keeper_btn, self.dup_fill_btn,
-                    self.dup_move_btn, self.dup_delete_btn):
-            btn.setEnabled(has)
+                    self.dup_move_btn):
+            btn.setEnabled(one)
+        self.dup_delete_btn.setEnabled(any_selected)
+        if any_selected and not one:
+            self.dup_status.setText(f"{len(entries)} duplicate row(s) selected")
+        elif any_selected:
+            self.dup_status.setText(f"{len(self.analysis.get('duplicates') or [])} duplicate group(s)")
 
     def set_selected_keeper(self):
         entry = self._selected_dup_entry()
@@ -602,7 +612,8 @@ class DataQualityDialog(QDialog):
             return None
         group = entry["group"]
         dup = group["upc"]
-        keeper_slug = self.keepers.get(dup) or group["rows"][0]["db_slug"]
+        keeper_slug = (self.keepers.get(dup) or group.get("keeper_slug")
+                       or group["rows"][0]["db_slug"])
         group_keys, _raw = self._raw_rows_for_group(group)
         target_keys = {k for k in group_keys if k[0] != keeper_slug}
         if not target_keys:
@@ -747,22 +758,11 @@ class DataQualityDialog(QDialog):
             return None
         return self.move_duplicate_to(dest, entry=entry)
 
-    def remove_duplicate(self, entry: dict | None = None, confirm: bool = True) -> dict | None:
-        entry = entry or self._selected_dup_entry()
-        if not entry:
-            return None
+    def _delete_dup_entry(self, entry: dict) -> dict | None:
+        """Delete one duplicate row (current or other DB) and queue cloud sync."""
         row = entry["row"]
         slug = row["db_slug"]
         upc = row["upc"]
-        if confirm:
-            ok = self._ask_confirm(
-                "Remove duplicate product",
-                f"Delete {upc} ({row['title'] or 'unknown'}) from database "
-                f"'{row['db_label']}'?\n\n"
-                "This is recorded in Undo history (and queued for cloud sync when "
-                "configured). Nothing else in this duplicate group is changed.")
-            if not ok:
-                return None
         labels = list(self.app.registry.list_labels())
         src_is_current = (slug == app_db_slug(self.app.label))
         if src_is_current:
@@ -794,9 +794,31 @@ class DataQualityDialog(QDialog):
                 except Exception:
                     pass
         if missing_before:
+            return None
+        return {"ok": True, "removed": upc, "db_slug": slug,
+                "_src_is_current": src_is_current}
+
+    def remove_duplicate(self, entry: dict | None = None, confirm: bool = True) -> dict | None:
+        entry = entry or self._selected_dup_entry()
+        if not entry:
+            return None
+        row = entry["row"]
+        upc = row["upc"]
+        if confirm:
+            ok = self._ask_confirm(
+                "Remove duplicate product",
+                f"Delete {upc} ({row['title'] or 'unknown'}) from database "
+                f"'{row['db_label']}'?\n\n"
+                "This is recorded in Undo history (and queued for cloud sync when "
+                "configured). Nothing else in this duplicate group is changed.")
+            if not ok:
+                return None
+        res = self._delete_dup_entry(entry)
+        if res is None:
             self.reload_report()
             return None
-        if src_is_current:
+        current_changed = bool(res.pop("_src_is_current", False))
+        if current_changed:
             refresh = getattr(self.app, "refresh_list", None)
             if callable(refresh):
                 try:
@@ -804,10 +826,51 @@ class DataQualityDialog(QDialog):
                 except Exception:
                     pass
         self.reload_report()
-        return {"ok": True, "removed": upc, "db_slug": slug}
+        return res
+
+    def remove_selected_duplicates(self):
+        entries = self._selected_dup_entries()
+        if not entries:
+            return None
+        if len(entries) == 1:
+            return self.remove_duplicate(entry=entries[0], confirm=True)
+        lines = []
+        for e in entries[:20]:
+            row = e["row"]
+            lines.append(f"• {row['upc']} ({row['title'] or 'unknown'}) from '{row['db_label']}'")
+        if len(entries) > 20:
+            lines.append(f"… and {len(entries) - 20} more")
+        ok = self._ask_confirm(
+            "Remove duplicate products",
+            f"Delete {len(entries)} selected duplicate row(s)?\n\n" + "\n".join(lines) +
+            "\n\nEach deletion is recorded in Undo history (and queued for cloud sync "
+            "when configured). Other rows in each duplicate group are not changed.")
+        if not ok:
+            return None
+        removed: list[dict] = []
+        current_changed = False
+        for entry in entries:
+            res = self._delete_dup_entry(entry)
+            if res is None:
+                continue
+            if res.pop("_src_is_current", False):
+                current_changed = True
+            removed.append(res)
+        if current_changed:
+            refresh = getattr(self.app, "refresh_list", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:
+                    pass
+        self.reload_report()
+        if not removed:
+            return None
+        return {"ok": True, "removed": [r["removed"] for r in removed],
+                "db_slugs": [r["db_slug"] for r in removed], "count": len(removed)}
 
     def remove_selected_duplicate(self):
-        return self.remove_duplicate(confirm=True)
+        return self.remove_selected_duplicates()
 
     # ---------------------------------------------------------- missing fields
     def _build_missing_tab(self):

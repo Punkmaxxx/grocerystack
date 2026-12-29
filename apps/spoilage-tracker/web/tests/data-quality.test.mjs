@@ -47,7 +47,20 @@ test("analyzeProducts reports duplicates, missing fields and invalid GTINs", () 
   assert.equal(rep.summary.invalid_gtins, 2);
   assert.equal(rep.duplicates[0].upc, "012000161001");
   assert.deepEqual(rep.duplicates[0].rows.map((r) => r.db_slug), ["chips", "dairy"]);
+  assert.equal(rep.duplicates[0].keeper_slug, "chips");
   assert.equal(rep.invalid_gtins[0].gs1.valid, false);
+});
+
+test("duplicate keeper defaults to the aisle database instead of Default", () => {
+  const rows = [
+    baseRow({ db_slug: "default", db_label: "Default", upc: "012000161001",
+              title: "Rich Default", quantity_on_hand: 9, srp: 5, cost: 2 }),
+    baseRow({ db_slug: "produce", db_label: "Produce", upc: "012000161001",
+              title: "", brand: "", vendor: "", category: "", size: "", srp: null, cost: null,
+              quantity_on_hand: 0, lookup_status: "not_found" }),
+  ];
+  const rep = analyzeProducts(rows);
+  assert.equal(rep.duplicates[0].keeper_slug, "produce");
 });
 
 test("cross-aisle preview fills only empty fields and never overwrites", () => {

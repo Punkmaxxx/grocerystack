@@ -501,3 +501,22 @@ test("daily movement prefers proper aisle database over a Default duplicate and 
     "SELECT quantity_on_hand, shelf_stock, back_stock FROM inventory_products WHERE db_slug='default' AND upc='099999000022'").get();
   assert.deepEqual({ ...def }, { quantity_on_hand: 0, shelf_stock: 0, back_stock: 0 });
 });
+
+test("daily movement does not add a PLU match already in an out-of-scope aisle to Default", async () => {
+  const { env, db } = makeD1();
+  db.prepare("INSERT INTO inventory_databases (slug, label, sort_order) VALUES ('other', 'Other', 2)").run();
+  db.prepare(`INSERT INTO inventory_products
+      (db_slug, upc, title, brand, category, size, shelf_stock, back_stock, quantity_on_hand, lookup_status, rev, field_updates)
+    VALUES ('grocery', '000000506670', '', '', '', '', 6, 2, 8, 'not_found', 4, '{}')`).run();
+  const rows = [{ code: "50667", description: "APRICOT RESERVES", qty_sold: 2, qty_spoiled: 0 }];
+  const pvRes = await handleDailyMovementPreview(
+    post(payload(rows, { db_slugs: ["other"] }), "https://x.test/preview"), env, ADMIN);
+  assert.equal(pvRes.status, 200);
+  const pv = await pvRes.json();
+  assert.equal(pv.totals.matched, 0);
+  assert.equal(pv.totals.not_found, 1);
+  assert.equal(pv.totals.default_new, 0);
+  assert.deepEqual(pv.default_new_items, []);
+  const def = db.prepare("SELECT count(*) AS n FROM inventory_products WHERE db_slug='default' AND upc='50667'").get();
+  assert.equal(def.n, 0);
+});

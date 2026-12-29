@@ -151,7 +151,13 @@ def item_from_row(row: dict, source: str = "daily_movement") -> dict | None:
 
 
 def catalog_existing_keys(catalog: dict | None) -> set[str]:
-    """Match keys for every product already present in any database scope."""
+    """Match keys for every product already present in any database scope.
+
+    Includes the scale-style PLU cross-check aliases for existing unmatched
+    (empty-title / ``not_found``) zero-padded UPCs so a movement code like
+    ``000000506670`` is recognised as already sitting in an aisle database as
+    PLU ``50667`` and is never re-created in Default.
+    """
     keys: set[str] = set()
     for row in (catalog or {}).get("rows") or []:
         if not isinstance(row, dict):
@@ -162,6 +168,13 @@ def catalog_existing_keys(catalog: dict | None) -> set[str]:
         raw = clean_text(row.get("upc"))
         if raw:
             keys.add(f"UPC:{raw}")
+            if nz.is_zero_padded_plu(raw):
+                title_text = clean_text(row.get("title") or row.get("description") or "")
+                status_text = clean_text(row.get("lookup_status") or "").lower()
+                if not title_text or status_text == "not_found":
+                    for alias in nz.plu_crosscheck_plu_keys(raw):
+                        if alias:
+                            keys.add(alias)
     return keys
 
 
@@ -176,9 +189,12 @@ def build_new_items(rows, existing_keys: set[str] | None = None,
         if not item:
             continue
         key = code_key(item["upc"])
-        if not key or key in keys or key in seen:
+        candidate_keys = [key] if key else []
+        if key and nz.is_zero_padded_plu(item["upc"]):
+            candidate_keys.extend(k for k in nz.plu_crosscheck_plu_keys(item["upc"]) if k)
+        if not candidate_keys or any(k in keys or k in seen for k in candidate_keys):
             continue
-        seen.add(key)
+        seen.update(candidate_keys)
         items.append(item)
     return items
 

@@ -56,7 +56,12 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
-## Negative stock across every database — movement matching prefers the real aisle (2026-12-29 — latest)
+## Default auto-add check covers every aisle + PLU aliases (2026-12-29 — latest)
+
+- **No Default duplicates for existing aisle products:** `movement_defaults.catalog_existing_keys` now adds scale-style PLU cross-check aliases (`plu_crosscheck_plu_keys`) for existing zero-padded unmatched (`not_found` / empty-title) aisle products, and `build_new_items` checks candidate movement codes against both their canonical key and PLU aliases (symmetric in web `buildDefaultNewItems`). A movement UPC already present in any aisle database — including via PLU reference or when that database is outside the selected update scope — is never imported as a new Default product; only genuinely unmatched numeric codes are staged in `default` for manual sorting.
+- **Tests/deploy:** copos-bridge **71/71** (9 skipped; new `test_daily_movement_default_new_skips_plu_match_in_out_of_scope_database`), web **163/163** (new `daily movement does not add a PLU match already in an out-of-scope aisle to Default`; slim **115/115**). Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v79`**, `/api/health` 200. No D1 migration; no production rows written.
+
+## Negative stock across every database — movement matching prefers the real aisle (2026-12-29)
 
 - **Root cause fixed:** daily movement matching (`_pick_local`) could select a stale **Default** duplicate instead of the sorted aisle row when a UPC existed in both databases (Default sorts earlier and often had a title while the new aisle row was still `not_found`, or all scores tied). Those aisle databases never went negative because their movement rows were being applied to the Default copy. Matching now prefers a non-Default database after stock (`qty > 0`) and before title/qty ties, so movement updates the proper aisle product; positive stock in Default still wins if Default is the stocked row. Sales/spoilage then subtract shelf stock first and backstock after, and inventory can go negative (`quantity_on_hand` and `shelf_stock` negative with `back_stock = 0`, preserving `shelf + back = quantity_on_hand`) in every database.
 - **Default staging still works:** unmatched numeric UPCs still auto-add to the `default` database for manual sorting; the full-catalog key check keeps existing UPCs (including out-of-scope databases) from being duplicated into Default.

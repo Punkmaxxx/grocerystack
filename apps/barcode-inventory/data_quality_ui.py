@@ -135,7 +135,7 @@ class DataQualityDialog(tk.Toplevel):
         widths = (120, 110, 220, 45, 100, 60, 90, 70)
         wrap = tk.Frame(self.dup_tab)
         wrap.pack(fill="both", expand=True, padx=8, pady=(0, 6))
-        self.dup_tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse")
+        self.dup_tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="extended")
         for col, head, w in zip(cols, headings, widths):
             self.dup_tree.heading(col, text=head)
             self.dup_tree.column(col, width=w, anchor="w")
@@ -156,7 +156,7 @@ class DataQualityDialog(tk.Toplevel):
         self.dup_move_btn = tk.Button(actions, text="Move to aisle…",
                                       command=self.move_selected_duplicate_ui)
         self.dup_move_btn.pack(side="left", padx=4)
-        self.dup_delete_btn = tk.Button(actions, text="Remove duplicate…",
+        self.dup_delete_btn = tk.Button(actions, text="Remove selected duplicates…",
                                         command=self.remove_selected_duplicate)
         self.dup_delete_btn.pack(side="left", padx=4)
         self.dup_status = tk.Label(actions, text="", fg="#666")
@@ -173,7 +173,8 @@ class DataQualityDialog(tk.Toplevel):
                     query in str(r.get(k) or "").lower()
                     for r in group["rows"] for k in ("db_label", "title", "brand", "upc", "vendor", "category")):
                 continue
-            keeper = self.keepers.get(group["upc"]) or group["rows"][0]["db_slug"]
+            keeper = (self.keepers.get(group["upc"]) or group.get("keeper_slug")
+                      or group["rows"][0]["db_slug"])
             for ri, row in enumerate(group["rows"]):
                 if query and not self._matches_query([row.get(k) for k in (
                         "upc", "db_label", "title", "brand", "vendor", "category")]) \
@@ -189,18 +190,23 @@ class DataQualityDialog(tk.Toplevel):
         self.dup_status.configure(text=f"{len(self.analysis.get('duplicates') or [])} duplicate group(s)")
         self._update_dup_buttons()
 
+    def _selected_dup_entries(self) -> list[dict]:
+        wanted = list(self.dup_tree.selection())
+        by_iid = {e["iid"]: e for e in self._dup_rows}
+        return [by_iid[iid] for iid in wanted if iid in by_iid]
+
     def _selected_dup_entry(self) -> dict | None:
-        sel = self.dup_tree.selection()
-        if not sel:
-            return None
-        wanted = sel[0]
-        return next((e for e in self._dup_rows if e["iid"] == wanted), None)
+        entries = self._selected_dup_entries()
+        return entries[0] if entries else None
 
     def _update_dup_buttons(self):
-        has = self._selected_dup_entry() is not None
+        entries = self._selected_dup_entries()
+        one = len(entries) == 1
+        any_sel = bool(entries)
         for btn in (self.dup_open_btn, self.dup_keeper_btn, self.dup_fill_btn,
-                    self.dup_move_btn, self.dup_delete_btn):
-            btn.configure(state="normal" if has else "disabled")
+                    self.dup_move_btn):
+            btn.configure(state="normal" if one else "disabled")
+        self.dup_delete_btn.configure(state="normal" if any_sel else "disabled")
 
     def set_selected_keeper(self):
         entry = self._selected_dup_entry()
@@ -227,7 +233,8 @@ class DataQualityDialog(tk.Toplevel):
             return None
         group = entry["group"]
         dup = group["upc"]
-        keeper_slug = self.keepers.get(dup) or group["rows"][0]["db_slug"]
+        keeper_slug = (self.keepers.get(dup) or group.get("keeper_slug")
+                       or group["rows"][0]["db_slug"])
         group_keys, _raw = self._raw_rows_for_group(group)
         target_keys = {k for k in group_keys if k[0] != keeper_slug}
         if not target_keys:
@@ -317,21 +324,10 @@ class DataQualityDialog(tk.Toplevel):
                             labels, lambda dest: self.move_duplicate_to(dest, entry=entry))
         return dlg
 
-    def remove_duplicate(self, entry: dict | None = None, confirm: bool = True) -> dict | None:
-        entry = entry or self._selected_dup_entry()
-        if not entry:
-            return None
+    def _delete_dup_entry(self, entry: dict) -> dict | None:
         row = entry["row"]
         slug = row["db_slug"]
         upc = row["upc"]
-        if confirm:
-            ok = messagebox.askyesno(
-                "Remove duplicate product",
-                f"Delete {upc} ({row['title'] or 'unknown'}) from database '{row['db_label']}'?\n\n"
-                "This is recorded in Undo history (and queued for cloud sync when configured). "
-                "Nothing else in this duplicate group is changed.")
-            if not ok:
-                return None
         labels = list(self.app.registry.list_labels())
         src_is_current = (slug == app_db_slug(self.app.label))
         src_db = self.app.db if src_is_current else self.app.registry.open(
@@ -339,7 +335,6 @@ class DataQualityDialog(tk.Toplevel):
         try:
             before = src_db.get(upc)
             if before is None:
-                self.reload_report()
                 return None
             src_db.delete(upc)
             if (not src_is_current) and self.app.cloud_agent is not None:
@@ -354,16 +349,74 @@ class DataQualityDialog(tk.Toplevel):
                     src_db.close()
                 except Exception:
                     pass
-        if src_is_current:
+        return {"ok": True, "removed": upc, "db_slug": slug,
+                "_src_is_current": src_is_current}
+
+    def remove_duplicate(self, entry: dict | None = None, confirm: bool = True) -> dict | None:
+        entry = entry or self._selected_dup_entry()
+        if not entry:
+            return None
+        row = entry["row"]
+        upc = row["upc"]
+        if confirm:
+            ok = messagebox.askyesno(
+                "Remove duplicate product",
+                f"Delete {upc} ({row['title'] or 'unknown'}) from database '{row['db_label']}'?\n\n"
+                "This is recorded in Undo history (and queued for cloud sync when configured). "
+                "Nothing else in this duplicate group is changed.")
+            if not ok:
+                return None
+        res = self._delete_dup_entry(entry)
+        if res is None:
+            self.reload_report()
+            return None
+        current_changed = bool(res.pop("_src_is_current", False))
+        if current_changed:
             try:
                 self.app.refresh_list()
             except Exception:
                 pass
         self.reload_report()
-        return {"ok": True, "removed": upc, "db_slug": slug}
+        return res
 
     def remove_selected_duplicate(self):
-        return self.remove_duplicate(confirm=True)
+        entries = self._selected_dup_entries()
+        if not entries:
+            return None
+        if len(entries) == 1:
+            return self.remove_duplicate(entry=entries[0], confirm=True)
+        lines = []
+        for e in entries[:20]:
+            row = e["row"]
+            lines.append(f"• {row['upc']} ({row['title'] or 'unknown'}) from '{row['db_label']}'")
+        if len(entries) > 20:
+            lines.append(f"… and {len(entries) - 20} more")
+        ok = messagebox.askyesno(
+            "Remove duplicate products",
+            f"Delete {len(entries)} selected duplicate row(s)?\n\n" + "\n".join(lines) +
+            "\n\nEach deletion is recorded in Undo history (and queued for cloud sync when "
+            "configured). Other rows in each duplicate group are not changed.")
+        if not ok:
+            return None
+        removed: list[dict] = []
+        current_changed = False
+        for entry in entries:
+            res = self._delete_dup_entry(entry)
+            if res is None:
+                continue
+            if res.pop("_src_is_current", False):
+                current_changed = True
+            removed.append(res)
+        if current_changed:
+            try:
+                self.app.refresh_list()
+            except Exception:
+                pass
+        self.reload_report()
+        if not removed:
+            return None
+        return {"ok": True, "removed": [r["removed"] for r in removed],
+                "db_slugs": [r["db_slug"] for r in removed], "count": len(removed)}
 
     # ---------------------------------------------------------- missing fields
     def _build_missing_tab(self):

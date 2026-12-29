@@ -120,7 +120,30 @@ export function analyzeProducts(rows, labels = {}) {
     if (slugs.size < 2) continue;
     const groupRows = group.map((r) => compactRow(r, labels))
       .sort((a, b) => (a.db_label.toLowerCase().localeCompare(b.db_label.toLowerCase())) || a.db_slug.localeCompare(b.db_slug));
-    duplicates.push({ upc, rows: groupRows, databases: groupRows.map((r) => r.db_label) });
+    const scoreKeeper = (r) => {
+      const slug = String(r.db_slug || "").trim().toLowerCase();
+      const nondefault = slug === "default" ? 0 : 1;
+      const stock = Number(r.quantity_on_hand || 0) || 0;
+      let filled = ["title", "brand", "vendor", "category", "size"]
+        .reduce((n, f) => n + (String(r[f] || "").trim() ? 1 : 0), 0);
+      if (r.srp !== null && r.srp !== undefined) filled += 1;
+      if (r.cost !== null && r.cost !== undefined) filled += 1;
+      return [nondefault, stock > 0 ? 1 : 0, filled, stock];
+    };
+    let keeperRow = groupRows[0] || null;
+    let keeperScore = keeperRow ? scoreKeeper(keeperRow) : null;
+    for (const r of groupRows.slice(1)) {
+      const sc = scoreKeeper(r);
+      let better = false;
+      for (let i = 0; i < sc.length; i += 1) {
+        if (sc[i] !== keeperScore[i]) { better = sc[i] > keeperScore[i]; break; }
+      }
+      if (better) { keeperRow = r; keeperScore = sc; }
+    }
+    duplicates.push({
+      upc, rows: groupRows, databases: groupRows.map((r) => r.db_label),
+      keeper_slug: keeperRow ? keeperRow.db_slug : "",
+    });
   }
   duplicates.sort((a, b) => (b.rows.length - a.rows.length) || a.upc.localeCompare(b.upc));
   for (const field of MISSING_FIELDS) {

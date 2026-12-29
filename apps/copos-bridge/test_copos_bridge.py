@@ -1809,6 +1809,26 @@ class DailyMovementTests(unittest.TestCase):
         c.close()
         self.assertEqual(tuple(row), (6, 4, 2))
 
+    def test_daily_movement_default_new_skips_plu_match_in_out_of_scope_database(self):
+        """A zero-padded aisle PLU row (even out of update scope) must not be re-added to Default."""
+        c = sqlite3.connect(self.inv)
+        c.execute(
+            "INSERT INTO products VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("000000506670", "", "", "", "", "", None, None, 6, 2, 8, "", "", "not_found"))
+        c.commit(); c.close()
+        self.store.upsert_daily_movement(
+            [{"code": "50667", "item_code": "50667", "description": "APRICOT RESERVES",
+              "qty_sold": "2", "qty_spoiled": "0"}],
+            {"from_date": "2026-12-28", "to_date": "2026-12-28"})
+        cat = tr.load_local_catalog(self.bdir)
+        # Scope excludes grocery -> entry is unmatched, but full catalog has the PLU product.
+        pv = dm.build_daily_movement_preview(
+            self.store, cat, db_slugs=["baking"], spoilage_path=self.sp)
+        self.assertEqual(pv["totals"]["matched"], 0)
+        self.assertEqual(pv["totals"]["not_found"], 1)
+        self.assertEqual(pv["totals"]["default_new"], 0)
+        self.assertEqual(pv["default_new_items"], [])
+
     def test_import_preview_apply_markers_parity_and_idempotency(self):
         res = tr.import_daily_movement_file(self.FIXTURE, self.store)
         self.assertEqual(res["parsed"], 5)
