@@ -119,6 +119,7 @@ from dialogs import (  # noqa: E402
     ManualAddDialog,
     MoveToDatabaseDialog,
     ProductDetailsDialog,
+    QuickAddProductDialog,
     TextReportDialog,
     UndoHistoryDialog,
     default_fetch_image,
@@ -912,15 +913,17 @@ class InventoryMainWindow(QMainWindow):
     def _passes_quick_filters(self, row: dict) -> bool:
         active = self._active_quick_filters()
         unknown = needs_lookup_highlight(row)
+        reveal_key = f"{row.get('db_slug') or self._current_slug()}::{row.get('upc')}"
+        revealed = reveal_key in getattr(self, "_quick_add_reveal", set())
         if "notfound" in active:
             if not unknown:
                 return False
         elif (unknown and not (getattr(self, "audit_lost_mode", False)
                                or getattr(self, "audit_product_mode", False))
-              and not self._row_lookup_pending(row)):
+              and not self._row_lookup_pending(row) and not revealed):
             # Unknown (not found, not manually populated) products are hidden
-            # from the normal view; audit catalog modes and in-flight scans remain
-            # visible so new scans keep their green highlight/feedback.
+            # from the normal view; audit catalog modes, in-flight scans and
+            # quick-added products stay visible so lookup results can be seen.
             return False
         if not active:
             return True
@@ -4578,17 +4581,89 @@ class InventoryMainWindow(QMainWindow):
         dlg.show()
         return dlg
 
-    def open_add_product_prefilled(self, upc):
-        """Open the manual add-product dialog prefilled for a scanned UPC."""
+    def quick_add_product_to_label(self, upc, label):
+        """Add a placeholder product to one chosen database and queue its online lookup."""
+        if self._guard_all_databases("add products"):
+            return False, "Choose one database first."
+        if not self._workflow_perm("canCreateProducts", True) or not self._workflow_perm("canWriteInventory", True):
+            return False, "Your account does not have permission to create new products."
+        code = idb.normalize_code(str(upc or ""))
+        if not code or not code.isdigit():
+            return False, "Invalid UPC/EAN."
+        target = idb.display_label(idb.slugify(str(label or "")))
+        allowed = self._workflow_allowed_labels(self.registry.list_labels())
+        if target not in allowed:
+            return False, "Choose an aisle database you can access."
+        if self._workflow_access_label(target) not in ("write", "manage"):
+            return False, f"You only have read access to '{target}'."
+        if idb.slugify(target) != idb.slugify(self.label):
+            self._switch_db(target)
+        if idb.slugify(target) != idb.slugify(self.label):
+            return False, f"Could not switch to '{target}'."
+        if not self._workflow_write_ok("add products", target):
+            return False, f"You do not have write access to '{target}'."
+        existing = self.db.get(code)
+        if existing is not None:
+            self.refresh_list(prefer_code=code)
+            try:
+                self.select_row(code)
+            except Exception:
+                pass
+            return False, f"UPC {code} is already in '{self.label}'."
+        rec = self.db.record_scan(code, {"lookup_status": "not_found"}, [], 0)
+        try:
+            self._mirror_spoilage_after_stock_change(code)
+        except Exception:
+            pass
+        reveal = getattr(self, "_quick_add_reveal", None)
+        if reveal is None:
+            reveal = set()
+            self._quick_add_reveal = reveal
+        reveal.add(f"{self._current_slug()}::{code}")
+        self._queue_refresh(code, log=True)
+        self._log(f"Quick add: added product {code} to '{self.label}' — queued for automatic lookup.")
+        self._toast(f"Added product {code} to {self.label}", "success")
+        self.refresh_list(prefer_code=code)
+        try:
+            self.select_row(code)
+        except Exception:
+            pass
+        return True, self.db.get(code) or rec
+
+    def open_quick_add_for_upc(self, upc):
+        """Unknown-product handoff: choose database -> confirm -> add -> stay on that DB."""
         code = idb.normalize_code(str(upc or ""))
         if not code:
             return None
-        self.scan_entry.setText(code)
-        dlg = self._open_manual_add(code)
-        if dlg is not None:
-            self._log(f"Add product for {code} — make sure you're in the right "
-                      "aisle/database before saving.")
-        return dlg
+        if self._guard_all_databases("add products"):
+            return None
+        if not self._workflow_perm("canCreateProducts", True) or not self._workflow_perm("canWriteInventory", True):
+            self._log("Workflow: quick add blocked — your account does not have permission to create products.")
+            self._toast("Your account cannot create new products", "error")
+            return None
+        labels = [lbl for lbl in sorted(self._workflow_allowed_labels(self.registry.list_labels()),
+                                        key=str.casefold)
+                  if self._workflow_access_label(lbl) in ("write", "manage")]
+        if not labels:
+            self._log("Workflow: quick add blocked — no writable aisle databases available.")
+            return None
+        dlg = QuickAddProductDialog(self, code, labels)
+        self._quick_add_dialog = dlg
+        dlg.setModal(True)
+        result = dlg.exec()
+        chosen = getattr(dlg, "result", None)
+        if not result or not chosen:
+            return None
+        ok, msg = self.quick_add_product_to_label(code, chosen)
+        if not ok:
+            self._log(msg)
+            self._toast(msg, "error")
+            return None
+        return msg
+
+    def open_add_product_prefilled(self, upc):
+        """Back-compat alias for the unknown-product deep link (now streamlined)."""
+        return self.open_quick_add_for_upc(upc)
 
     # ------------------------------------------------------------------
     # Undo history

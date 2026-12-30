@@ -48,6 +48,7 @@ from dialogs import (  # noqa: E402
     EditDatabasesDialog,
     InventoryAuditDialog,
     ManualAddDialog,
+    QuickAddProductDialog,
     ProductDetailsDialog,
     UndoHistoryDialog,
 )
@@ -987,14 +988,34 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertEqual(w._delete_selected(), 1)
         self.assertIsNone(w.db.get(UPC_C))
 
-    def test_open_add_product_prefilled_for_deep_link(self):
+    def test_quick_add_requires_database_selection_and_lands_on_chosen_db(self):
         w = self.make_window()
-        dlg = w.open_add_product_prefilled("  012000161555  ")
-        self.assertIsNotNone(dlg)
-        self.assertEqual(dlg.upc_edit.text(), "012000161555")
-        self.assertEqual(w.scan_entry.text(), "012000161555")
-        self.assertIn("right aisle/database", w.log_text().lower())
+        # Add a second aisle DB so selection can be tested.
+        ok, dairy = w.create_database("Dairy")
+        self.assertTrue(ok)
+        self.assertEqual(w.label, dairy)
+        w._switch_db("Default")
+        self.assertEqual(w.label, "Default")
+        # Dialog requires choosing a database before Add is enabled.
+        dlg = QuickAddProductDialog(w, "012000161555", sorted(w.registry.list_labels()))
+        self.assertFalse(dlg.add_btn.isEnabled())
+        dlg.combo.setCurrentIndex(0)
+        self.assertFalse(dlg.add_btn.isEnabled())
+        idx = dlg.combo.findText(dairy)
+        self.assertGreater(idx, 0)
+        dlg.combo.setCurrentIndex(idx)
+        self.assertTrue(dlg.add_btn.isEnabled())
         dlg.close()
+        # Confirmed quick add switches to chosen DB, adds qty-0 placeholder and queues lookup.
+        ok, row = w.quick_add_product_to_label("  012000161555  ", dairy)
+        self.assertTrue(ok, row)
+        self.assertEqual(w.label, dairy)
+        row = w.db.get("012000161555")
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["quantity_on_hand"]), 0)
+        self.assertEqual(row["lookup_status"], "not_found")
+        self.assertIn("012000161555", w._pending_jobs.get(w._current_slug(), {}))
+        self.assertIn("quick", w.log_text().lower())
 
     def test_manual_add_dialog_and_app_duplicate_and_stock_defaults(self):
         w = self.make_window()

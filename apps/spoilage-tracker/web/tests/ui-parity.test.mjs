@@ -389,7 +389,15 @@ test("unknown-product dialog, inventory add deep link and user permission toggle
   assert.match(spoJs, /canCreateProducts/);
   assert.match(invJs, /function maybeOpenAddDeepLink\(/);
   assert.match(invJs, /params\.get\("add"\)/);
-  assert.match(invJs, /openManualAddModal\(upc\)/);
+  assert.match(invJs, /function openQuickAddModal\(/);
+  assert.match(invJs, /function submitQuickAdd\(/);
+  assert.match(invJs, /Select database…/);
+  assert.match(invJs, /quickAddSaveBtn\.disabled = quickAddBusy \|\| !el\.quickAddDb\.value/);
+  assert.match(invJs, /openQuickAddModal\(upc\)/);
+  assert.doesNotMatch(invJs, /openManualAddModal\(upc\)/);
+  assert.match(invHtml, /id="quickAddModal"/);
+  assert.match(invHtml, /id="quickAddDb"/);
+  assert.match(invHtml, /id="quickAddSaveBtn"[^>]*disabled/);
   assert.match(invJs, /inventory_audit: true/);
   assert.match(invJs, /canCreateProducts/);
   assert.match(workflowJs, /function userPermissionsHtml\(/);

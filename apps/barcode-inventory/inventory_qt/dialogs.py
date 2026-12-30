@@ -1774,8 +1774,66 @@ class MoveToDatabaseDialog(BaseDialog):
         self.accept()
 
 
+class QuickAddProductDialog(BaseDialog):
+    """Streamlined unknown-product handoff: pick database, confirm, add (no details)."""
+
+    def __init__(self, parent, upc: str, labels):
+        super().__init__(parent, "Add product to Barcode Inventory")
+        self.upc = str(upc or "")
+        self.labels = list(labels or [])
+        self.result = None
+        self.setMinimumWidth(520)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(8)
+        outer.addWidget(label(f"UPC/EAN {self.upc}", "bigPrompt", wrap=True))
+        outer.addWidget(label(
+            "Choose the aisle/database this item belongs in. The item is added "
+            "with quantity 0 and no product details; the online lookup runs "
+            "automatically so you can see whether it was found.", "muted", wrap=True))
+        outer.addWidget(label("Database to add this item to", "muted"))
+        self.combo = QComboBox()
+        self.combo.addItem("Select database…")
+        for name in self.labels:
+            self.combo.addItem(str(name))
+        self.combo.currentIndexChanged.connect(self._refresh_add)
+        outer.addWidget(self.combo)
+        self.err_label = label("", "error", wrap=True)
+        outer.addWidget(self.err_label)
+        self.add_btn = button("Add product", self._submit, "primary")
+        self.add_btn.setEnabled(False)
+        cancel = button("Cancel", self.reject)
+        outer.addLayout(button_row(cancel, self.add_btn, stretch=True))
+
+    def _refresh_add(self, *_args) -> None:
+        self.add_btn.setEnabled(self.combo.currentIndex() > 0)
+
+    def selected_label(self) -> str:
+        if self.combo.currentIndex() <= 0:
+            return ""
+        return self.combo.currentText().strip()
+
+    def _submit(self) -> None:
+        chosen = self.selected_label()
+        if not chosen:
+            self.err_label.setText("Select the database to add this item to.")
+            return
+        answer = QMessageBox.question(
+            self, "Confirm add product",
+            f"Add product {self.upc} to database '{chosen}'?\n\n"
+            "It will be added with quantity 0 and no product details; the "
+            "online lookup runs automatically.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.result = chosen
+        self.accept()
+
+
 __all__ = [
     "ProductDetailsDialog", "EditDatabasesDialog", "BulkQuantityDialog",
     "MoveToDatabaseDialog", "InventoryAuditDialog", "UndoHistoryDialog",
     "AuditAnomaliesDialog", "ManualAddDialog", "DataQualityDialog",
+    "QuickAddProductDialog",
 ]

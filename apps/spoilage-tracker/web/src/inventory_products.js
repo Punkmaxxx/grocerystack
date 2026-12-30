@@ -564,7 +564,15 @@ export async function handleCreateProduct(request, env, auth = null) {
     });
     await mirrorSpoilageStockFromInventory(env, auth, dbSlug, upc, finalRow, false);
   }
-  const resp = { product: mapProduct(finalRow) };
+  if (finalRow && finalRow.lookup_status !== "found") {
+    try {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO inventory_lookup_queue
+           (db_slug, upc, state, queued_at) VALUES (?, ?, 'queued', ?)`
+      ).bind(dbSlug, upc, now).run();
+    } catch (_) { /* queue table may not exist in legacy test stubs */ }
+  }
+  const resp = { product: mapProduct(finalRow), lookup: { queued: !!(finalRow && finalRow.lookup_status !== "found") } };
   await rememberOp(env, opId, resp);
   return json(resp);
 }

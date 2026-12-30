@@ -50,6 +50,8 @@
     sortDesc: true,
     selectedUpc: null,
     selectedUpcs: new Set(),
+    quickAddUpc: "",
+    revealUnknown: new Set(),
     selectionAnchor: null,
     visibleRows: [],
     relookupBusy: false,
@@ -113,6 +115,10 @@
     const rec = state.databases.find((d) => d.slug === slug);
     return (rec && (rec.label || rec.slug)) || slug || "";
   }
+  function quickAddRowKey(dbSlug, upc) {
+    return `${String(dbSlug || "")}::${String(upc || "")}`;
+  }
+
 
   function rowKeyFor(product) {
     if (!product) return "";
@@ -596,11 +602,14 @@ function effectivePermissions() {
   function productMatchesQuickFilters(p) {
     const active = state.quickFilters;
     const unknown = productIsNotFound(p);
+    const revealKey = quickAddRowKey(p.db_slug || state.dbSlug || "", p.upc || "");
+    const revealed = state.revealUnknown && state.revealUnknown.has(revealKey);
     if (active && active.has("notfound")) {
       if (!unknown) return false;
-    } else if (unknown && !state.auditMode) {
+    } else if (unknown && !state.auditMode && !revealed) {
       // Unknown rows stay hidden from the normal view; audit catalog modes
       // still show everything so newly scanned UPCs keep their highlights.
+      // Quick-added unknown products stay visible so their lookup result shows.
       return false;
     }
     if (!active || !active.size) return true;
@@ -1789,7 +1798,7 @@ function effectivePermissions() {
       inventoryAudit = null;
     }
     resetAuditKeyRun();
-    for (const m of [el.productModal, el.manualAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.manualAddModal, el.quickAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.inventoryAuditModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.classList.add("hidden");
     }
     undoBusy = false;
@@ -5024,6 +5033,97 @@ function effectivePermissions() {
     }
   }
 
+  let quickAddBusy = false;
+
+  function updateQuickAddControls() {
+    if (!el.quickAddSaveBtn) return;
+    el.quickAddSaveBtn.disabled = quickAddBusy || !el.quickAddDb.value;
+  }
+
+  function openQuickAddModal(upc) {
+    const code = String(upc || "").trim();
+    if (!/^\d{4,24}$/.test(code)) {
+      notice("Add-product link: invalid UPC/EAN.", true);
+      return;
+    }
+    const perms = effectivePermissions();
+    if (!perms.canWriteInventory || perms.canCreateProducts === false) {
+      notice(`Your role cannot add products (${code}). Ask an admin for the Create products permission.`, true);
+      return;
+    }
+    state.quickAddUpc = code;
+    el.quickAddError.textContent = "";
+    el.quickAddMessage.textContent = `UPC/EAN ${code} — select the aisle/database to add this item to.`;
+    el.quickAddDb.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select database…";
+    el.quickAddDb.appendChild(placeholder);
+    for (const d of state.databases || []) {
+      if (!d || !d.slug) continue;
+      const opt = document.createElement("option");
+      opt.value = d.slug;
+      opt.textContent = d.label || d.slug;
+      el.quickAddDb.appendChild(opt);
+    }
+    el.quickAddDb.value = "";
+    quickAddBusy = false;
+    updateQuickAddControls();
+    state.modal = "quickAdd";
+    showModal(el.quickAddModal);
+    setTimeout(() => el.quickAddDb.focus(), 30);
+  }
+
+  async function submitQuickAdd() {
+    if (quickAddBusy) return;
+    const upc = String(state.quickAddUpc || "").trim();
+    const dbSlug = String(el.quickAddDb.value || "").trim();
+    el.quickAddError.textContent = "";
+    if (!/^\d{4,24}$/.test(upc)) {
+      el.quickAddError.textContent = "Invalid UPC/EAN.";
+      return;
+    }
+    if (!dbSlug) {
+      el.quickAddError.textContent = "Select the database to add this item to.";
+      updateQuickAddControls();
+      return;
+    }
+    const db = (state.databases || []).find((d) => d.slug === dbSlug);
+    const label = (db && db.label) || dbSlug;
+    if (!window.confirm(`Add product ${upc} to database "${label}"?\n\nIt will be added with quantity 0 and no product details; the online lookup will run automatically.`)) {
+      return;
+    }
+    quickAddBusy = true;
+    updateQuickAddControls();
+    try {
+      const data = await api("/api/inventory/products", { method: "POST", body: {
+        db: dbSlug, upc,
+        title: "", brand: "", vendor: "", category: "", size: "", description: "",
+        srp: null, cost: null, quantity_on_hand: 0, shelf_stock: 0, back_stock: 0,
+        discontinued: 0, manually_populated: 0, op_id: opId(),
+      }});
+      if (!data || !data.product) throw new Error("Product was not returned.");
+      state.revealUnknown.add(quickAddRowKey(dbSlug, upc));
+      closeModal();
+      if (state.dbSlug !== dbSlug) {
+        state.dbSlug = dbSlug;
+        try { localStorage.setItem("inv_db_slug", dbSlug); } catch (_) {}
+      }
+      await loadState(dbSlug);
+      state.queuedCurrent = true;
+      scheduleQueuePoll(150);
+      notice(`Added product ${upc} to "${label}" — online lookup is running; you can see its status in the table.`);
+      if (el.scanInput) el.scanInput.value = "";
+    } catch (err) {
+      el.quickAddError.textContent = err && err.offline
+        ? "Adding a product needs a connection."
+        : (err.message || "Could not add product.");
+    } finally {
+      quickAddBusy = false;
+      if (el.quickAddModal && !el.quickAddModal.classList.contains("hidden")) updateQuickAddControls();
+    }
+  }
+
   let addDeepLinkBusy = false;
 
   function maybeOpenAddDeepLink() {
@@ -5045,18 +5145,12 @@ function effectivePermissions() {
         return;
       }
       const perms = effectivePermissions();
-      if (isAllDatabasesView()) {
-        notice(`Add-product link for ${upc}: choose one aisle database, then Add product.`, true);
-        if (el.scanInput) el.scanInput.value = upc;
-        return;
-      }
       if (!perms.canWriteInventory || perms.canCreateProducts === false) {
         notice(`Your role cannot add products (${upc}). Ask an admin for the Create products permission.`, true);
         return;
       }
       if (el.scanInput) el.scanInput.value = upc;
-      notice(`Add-product link for ${upc} — adding in '${dbLabel(state.dbSlug)}'. Choose the right aisle database first if this is not it.`);
-      openManualAddModal(upc);
+      openQuickAddModal(upc);
     } finally {
       addDeepLinkBusy = false;
     }
@@ -5680,6 +5774,9 @@ function effectivePermissions() {
     if (el.manualAddBtn) el.manualAddBtn.addEventListener("click", openManualAddModal);
     if (el.manualAddForm) {
       el.manualAddForm.addEventListener("submit", submitManualAdd);
+    if (el.quickAddDb) el.quickAddDb.addEventListener("change", updateQuickAddControls);
+    if (el.quickAddCancelBtn) el.quickAddCancelBtn.addEventListener("click", closeModal);
+    if (el.quickAddSaveBtn) el.quickAddSaveBtn.addEventListener("click", submitQuickAdd);
     }
     if (el.maCancel) el.maCancel.addEventListener("click", closeModal);
     const attachBulkFlag = (buttons, field, value, label) => {
@@ -5828,7 +5925,7 @@ function effectivePermissions() {
     el.pfRelookupBtn.addEventListener("click", relookupCurrent);
     el.manageDbClose.addEventListener("click", closeModal);
 
-    for (const m of [el.productModal, el.manualAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
+    for (const m of [el.productModal, el.manualAddModal, el.quickAddModal, el.newDbModal, el.manageDbModal, el.catModal, el.manageCatModal, el.bulkQtyModal, el.bulkCatModal, el.syncDataModal, el.passwordModal, el.anomaliesModal, el.undoModal, el.dqModal, el.dqPreviewModal, el.coposModal]) {
       if (m) m.addEventListener("click", (ev) => { if (ev.target === m) closeModal(); });
     }
 
@@ -5982,6 +6079,7 @@ function effectivePermissions() {
       "bulkMarkDiscontinuedBtn", "bulkClearDiscontinuedBtn", "bulkMarkManualBtn", "bulkClearManualBtn",
       "moveToBulkBtn", "exportSelCsvBulkBtn", "exportSelJsonBulkBtn",
       "manualAddModal", "manualAddForm", "maUpc", "maTitle", "maBrand", "maVendor", "maCategory", "maSize",
+      "quickAddModal", "quickAddMessage", "quickAddDb", "quickAddError", "quickAddSaveBtn", "quickAddCancelBtn",
       "maSrp", "maCost", "maShelf", "maBack", "maQuantity", "maDiscontinued", "maManuallyPopulated",
       "maDescription", "maError", "maCancel", "maSave",
       "columnsMenu", "columnsPanel",

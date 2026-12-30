@@ -361,6 +361,22 @@
     </div>
   </div>
 
+  <!-- Streamlined quick-add modal for unknown-product handoff (no item edit form) -->
+  <div id="quickAddModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="quickAddTitle">
+    <div class="modal-card card inventory-modal">
+      <h2 id="quickAddTitle">Add product to Barcode Inventory</h2>
+      <p id="quickAddMessage" class="hint"></p>
+      <p class="hint">Choose the aisle/database this item belongs in. The product is added with quantity 0 and no product details; the online lookup runs automatically so you can see whether it was found.</p>
+      <label for="quickAddDb">Database to add this item to</label>
+      <select id="quickAddDb"></select>
+      <div id="quickAddError" class="error" role="alert"></div>
+      <div class="modal-buttons">
+        <button id="quickAddCancelBtn" type="button" class="btn">Cancel</button>
+        <button id="quickAddSaveBtn" type="button" class="btn primary" disabled>Add product</button>
+      </div>
+    </div>
+  </div>
+
   <div id="newDbModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="newDbTitle">
     <div class="modal-card card">
       <h2 id="newDbTitle">New database</h2>

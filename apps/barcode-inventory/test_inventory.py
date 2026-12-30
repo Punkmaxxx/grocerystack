@@ -4816,6 +4816,43 @@ class TestScannerWorkflowPermissions(unittest.TestCase):
         self.assertFalse(self.app.process_scan("012000161001"))
         self.assertTrue(self.app._workflow_perm("canAuditCatalog"))
 
+    def test_quick_add_requires_database_selection_and_lands_on_chosen_aisle(self):
+        import tkinter as tk
+        # Helper adds placeholder qty 0 to chosen DB (switching DB) and queues lookup.
+        ok, res = self.app.quick_add_product_to_label("999000269901", "Frozen")
+        self.assertTrue(ok, res)
+        self.assertEqual(self.app.label, "Frozen")
+        row = self.app.db.get("999000269901")
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["quantity_on_hand"]), 0)
+        self.assertEqual(row["lookup_status"], "not_found")
+        self.assertIn("999000269901", self.app._pending_jobs.get(self.app._current_slug(), {}))
+        self.assertIn("quick", self.app.log_text.get("1.0", "end").lower())
+        # Dialog starts with placeholder and Add disabled until a DB is selected.
+        win = self.app.open_quick_add_for_upc("999000269902")
+        self.assertIsNotNone(win)
+        self.root.update()
+        combo = None
+        add_btn = None
+        def walk(w):
+            nonlocal combo, add_btn
+            for c in w.winfo_children():
+                if c.winfo_class() == "TCombobox":
+                    combo = c
+                if isinstance(c, tk.Button) and c.cget("text") == "Add product":
+                    add_btn = c
+                walk(c)
+        walk(win)
+        self.assertIsNotNone(combo)
+        self.assertIsNotNone(add_btn)
+        self.assertEqual(combo.current(), 0)
+        self.assertEqual(str(add_btn.cget("state")), "disabled")
+        combo.current(1)
+        combo.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(str(add_btn.cget("state")), "normal")
+        win.destroy()
+
     def test_workflow_button_fits_header_and_opens_dialog(self):
         self.assertTrue(hasattr(self.app, "workflow_btn"))
         self.app.workflow_window = None
