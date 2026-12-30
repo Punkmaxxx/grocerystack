@@ -228,6 +228,9 @@ class FakeCloud:
     def merge_catalogs(self, registry, cfg, progress=None):
         return self._run_op("merge", registry, cfg, progress)
 
+    def override_cloud_catalog(self, registry, cfg, progress=None):
+        return self._run_op("override", registry, cfg, progress)
+
     def wipe_local_refresh(self, registry, cfg, progress=None):
         return self._run_op("wipe", registry, cfg, progress)
 
@@ -2446,14 +2449,15 @@ class TestSyncData(QtInventoryCase):
         self.assertEqual(dlg.windowTitle(), "Sync Data")
         self.assertEqual(cloud.config_paths, [w.cloud_config_path])
         self.assertEqual([m[0] for m in SyncDataDialog.MODES],
-                         ["merge", "push", "pull", "wipe"])
-        self.assertEqual(set(dlg.mode_buttons), {"merge", "push", "pull", "wipe"})
+                         ["merge", "override", "push", "pull", "wipe"])
+        self.assertEqual(set(dlg.mode_buttons),
+                         {"merge", "override", "push", "pull", "wipe"})
         for value, title, desc in SyncDataDialog.MODES:
             self.assertEqual(dlg.mode_buttons[value].text(), title)
             self.assertEqual(dlg.mode_descriptions[value].text(), desc)
         self.assertEqual(dlg.current_mode(), "merge")
         self.assertTrue(dlg.mode_buttons["merge"].isChecked())
-        for other in ("push", "pull", "wipe"):
+        for other in ("override", "push", "pull", "wipe"):
             self.assertFalse(dlg.mode_buttons[other].isChecked())
         self.assertTrue(dlg.set_mode("wipe"))
         self.assertEqual(dlg.current_mode(), "wipe")
@@ -2527,6 +2531,28 @@ class TestSyncData(QtInventoryCase):
         self.assertEqual(w.db_combo.currentText(), "Default")
         self.assertEqual(w.search_entry.text(), "")
         self.assertEqual(w.model.rowCount(), 1)
+        dlg.close()
+
+    def test_sync_override_confirm_and_dispatch(self):
+        cloud = FakeCloud()
+        cloud.summaries["override"] = "Override cloud complete: local catalog pushed."
+        cloud.results["override"] = {"products_written": 5, "products_deleted": 2}
+        w = self.make_window(cloud_api=cloud)
+        dlg = w._open_sync_data_ui()
+        self.assertTrue(dlg.set_mode("override"))
+        confirms = []
+        dlg.confirm = lambda title, text: confirms.append((title, text)) or False
+        self.assertFalse(dlg._run())
+        self.assertEqual(confirms[0][0], "Override cloud with local")
+        self.assertIn("cloud products missing locally are deleted", confirms[0][1].lower())
+        self.assertEqual(cloud.ops, [])
+        dlg.confirm = lambda title, text: True
+        self.assertTrue(dlg._run())
+        self.assertTrue(self.wait_until(lambda: dlg.completed))
+        self.assertTrue(dlg.finished_ok)
+        self.assertEqual(cloud.ops[-1]["op"], "override")
+        self.assertEqual(dlg.last_summary, cloud.summaries["override"])
+        self.assertIn("Sync Data — Override cloud complete", w.log_text())
         dlg.close()
 
     def test_sync_pull_push_dispatch_and_failure_reporting(self):

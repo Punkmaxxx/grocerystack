@@ -331,6 +331,210 @@ export async function handleSyncInventoryAdd(request, env, auth = null) {
 
 
 // ---------------------------------------------------------------------------
+// Override sync: replace the cloud catalog with the desktop local catalog.
+// Unlike the additive add route this writes every local product row (including
+// edits/quantity changes), revives destination rows for local moves, and
+// soft-deletes cloud products/databases absent from the local catalog. The
+// desktop backs up the cloud export before calling this.
+// ---------------------------------------------------------------------------
+
+export async function handleSyncInventoryOverride(request, env, auth = null) {
+  const body = await readJson(request);
+  if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
+  const databases = Array.isArray(body.databases) ? body.databases : [];
+  const categories = Array.isArray(body.categories) ? body.categories : [];
+  const products = Array.isArray(body.products) ? body.products : [];
+  const deleteKeys = Array.isArray(body.delete_keys) ? body.delete_keys : [];
+  const deleteDatabases = Array.isArray(body.delete_databases) ? body.delete_databases : [];
+  const now = nowIso();
+  const actor = actorLabel(auth) || "desktop-override";
+  const out = {
+    ok: true, databases: 0, categories: 0, products: 0,
+    products_deleted: 0, databases_deleted: 0,
+  };
+
+  // Databases: upsert local rows as active with the local label/order.
+  const keepDbSlugs = new Set();
+  for (const d of databases) {
+    const label = String(d?.label || d?.slug || "").replace(/\s+/g, " ").trim();
+    if (!label) continue;
+    const slug = String(d.slug || slugify(label)).trim();
+    if (!slug) continue;
+    keepDbSlugs.add(slug);
+    const sortOrder = Number.isFinite(Number(d.sort_order)) ? Number(d.sort_order) : 0;
+    const rev = await nextRev(env);
+    await env.DB.prepare(
+      `INSERT INTO inventory_databases
+         (slug, label, sort_order, created_at, updated_at, rev, deleted)
+       VALUES (?, ?, ?, ?, ?, ?, 0)
+       ON CONFLICT(slug) DO UPDATE SET
+         label = excluded.label, sort_order = excluded.sort_order,
+         updated_at = excluded.updated_at, rev = excluded.rev, deleted = 0`
+    ).bind(slug, label, sortOrder, d.created_at || now, d.updated_at || now, rev).run();
+    out.databases += 1;
+  }
+
+  // Categories: ensure every local category exists active (revive tombstones).
+  const catNames = [];
+  const seenCats = new Set();
+  for (const raw of categories) {
+    const name = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!name || seenCats.has(name.toLowerCase())) continue;
+    seenCats.add(name.toLowerCase());
+    catNames.push(name);
+  }
+  if (catNames.length) {
+    for (let i = 0; i < catNames.length; i += 80) {
+      const chunk = catNames.slice(i, i + 80);
+      const rev = await nextRev(env);
+      const stmts = chunk.map((name) => env.DB.prepare(
+        `INSERT INTO inventory_categories (name, created_at, rev, deleted)
+         VALUES (?, ?, ?, 0)
+         ON CONFLICT(name) DO UPDATE SET deleted = 0, rev = excluded.rev`
+      ).bind(name, now, rev));
+      await runBatch(env, stmts, 80);
+      out.categories += chunk.length;
+    }
+  }
+
+  // Products: full local snapshot upsert (overwrites fields and quantities).
+  const clean = [];
+  for (const p of products) {
+    const dbSlug = String(p?.db_slug || "").trim();
+    const upc = String(p?.upc || "").trim();
+    if (!dbSlug || !/^\d+$/.test(upc)) continue;
+    clean.push({ ...p, db_slug: dbSlug, upc });
+  }
+  const placeholders = PRODUCT_COLS.map(() => "?").join(", ");
+  const updateCols = PRODUCT_COLS.slice(2).map((c) => `${c} = excluded.${c}`).join(", ");
+  const sql = `INSERT INTO inventory_products (${PRODUCT_COLS.join(", ")})
+    VALUES (${placeholders})
+    ON CONFLICT(db_slug, upc) DO UPDATE SET ${updateCols}`;
+  const text = (v) => (v === null || v === undefined ? "" : String(v));
+  const numOrNull = (v) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const rows = clean.map((p) => {
+    const qtyRaw = Math.trunc(Number(p.quantity_on_hand) || 0);
+    const qty = Math.max(-100000000, Math.min(100000000, qtyRaw));
+    let shelf;
+    let back;
+    if (qty < 0) {
+      shelf = qty;
+      back = 0;
+    } else {
+      const shelfRaw = p.shelf_stock;
+      shelf = shelfRaw === null || shelfRaw === undefined ? qty
+        : Math.max(0, Math.trunc(Number(shelfRaw) || 0));
+      const backRaw = p.back_stock;
+      back = backRaw === null || backRaw === undefined ? 0
+        : Math.max(0, Math.trunc(Number(backRaw) || 0));
+    }
+    const srp = p.srp !== undefined && p.srp !== null && p.srp !== ""
+      ? p.srp : (p.highest_price !== undefined && p.highest_price !== null
+        ? p.highest_price : p.lowest_price);
+    const vendor = p.vendor !== undefined && p.vendor !== null && p.vendor !== ""
+      ? p.vendor : p.manufacturer;
+    return [
+      p.db_slug, p.upc,
+      text(p.title), text(p.brand), text(vendor), text(p.description),
+      text(p.category), text(p.gpc_category), text(p.size),
+      text(p.image_url), numOrNull(srp), numOrNull(p.cost), shelf, back,
+      Number(p.discontinued || 0) ? 1 : 0,
+      Number(p.manually_populated || 0) ? 1 : 0,
+      text(p.allergens), text(p.ingredients), text(p.nutriments),
+      text(p.lookup_status || "not_found"), text(p.lookup_sources),
+      qty,
+      text(p.last_scanned_at), text(p.created_at) || now,
+      text(p.updated_at) || now, 0, 0,
+    ];
+  });
+  const written = new Set();
+  const foundKeys = [];
+  for (let i = 0; i < rows.length; i += 80) {
+    const chunk = rows.slice(i, i + 80);
+    const rev = await nextRev(env);
+    const stmts = chunk.map((r) => {
+      const vals = [...r];
+      vals[vals.length - 2] = rev; // rev column
+      return env.DB.prepare(sql).bind(...vals);
+    });
+    await env.DB.batch(stmts);
+    for (const item of clean.slice(i, i + 80)) {
+      const key = `${item.db_slug}:${item.upc}`;
+      written.add(key);
+      if (String(item.lookup_status || "") === "found") foundKeys.push(item);
+    }
+    out.products += chunk.length;
+  }
+
+  // Clear pending cloud lookups for local products already marked found.
+  if (foundKeys.length) {
+    const stmts = foundKeys.map((p) => env.DB.prepare(
+      "DELETE FROM inventory_lookup_queue WHERE db_slug = ? AND upc = ?"
+    ).bind(p.db_slug, p.upc));
+    await runBatch(env, stmts, 80);
+  }
+
+  // Soft-delete cloud products absent locally (pruned items / moved sources).
+  const delRows = [];
+  const seenDel = new Set();
+  for (const raw of deleteKeys) {
+    let slug = "";
+    let upc = "";
+    if (typeof raw === "string") {
+      const cut = raw.indexOf(":");
+      if (cut > 0) { slug = raw.slice(0, cut); upc = raw.slice(cut + 1); }
+    } else if (raw && typeof raw === "object") {
+      slug = String(raw.db_slug || raw.slug || "");
+      upc = String(raw.upc || "");
+    }
+    slug = slug.trim(); upc = upc.trim();
+    if (!slug || !/^\d+$/.test(upc)) continue;
+    const key = `${slug}:${upc}`;
+    if (written.has(key) || seenDel.has(key)) continue;
+    seenDel.add(key);
+    delRows.push([slug, upc]);
+  }
+  for (let i = 0; i < delRows.length; i += 80) {
+    const chunk = delRows.slice(i, i + 80);
+    const rev = await nextRev(env);
+    const stmts = chunk.map(([slug, upc]) => env.DB.prepare(
+      `UPDATE inventory_products
+          SET deleted = 1, rev = ?, updated_at = ?, updated_by = ?
+        WHERE db_slug = ? AND upc = ? AND deleted = 0`
+    ).bind(rev, now, actor, slug, upc));
+    out.products_deleted += await batchChangeCount(env, stmts, 80);
+  }
+
+  // Soft-delete cloud databases absent locally (plus their products).
+  for (const raw of deleteDatabases) {
+    const slug = String(raw || "").trim();
+    if (!slug || keepDbSlugs.has(slug)) continue;
+    const rev = await nextRev(env);
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE inventory_databases SET deleted = 1, rev = ?, updated_at = ? WHERE slug = ? AND deleted = 0"
+      ).bind(rev, now, slug),
+      env.DB.prepare(
+        "UPDATE inventory_products SET deleted = 1, rev = ?, updated_at = ?, updated_by = ? WHERE db_slug = ? AND deleted = 0"
+      ).bind(rev, now, actor, slug),
+    ]);
+    if (Number(results?.[0]?.meta?.changes || 0) > 0) out.databases_deleted += 1;
+    out.products_deleted += Number(results?.[1]?.meta?.changes || 0);
+  }
+
+  await logActivity(env, auth, "sync-override", {
+    detail: `override sync by ${actorLabel(auth)}: ${out.products} product(s) written, ` +
+      `${out.products_deleted} removed, ${out.databases} database(s), ${out.categories} category(ies)`,
+  });
+  return json({ ...out, rev: await getSyncRev(env) });
+}
+
+
+// ---------------------------------------------------------------------------
 // Desktop lookup-result propagation: fill empty cloud fields, mark lookup
 // found, and clear the matching cloud lookup-queue job so the web worker does
 // not keep retrying items the desktop already resolved.

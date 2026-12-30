@@ -355,12 +355,32 @@ def _merge_categories(registry: DatabaseRegistry, names) -> int:
     return added
 
 
+def _protected_local_keys(registry: DatabaseRegistry) -> set[str]:
+    """Cloud keys that still have a pending local delete/move in the outbox.
+
+    Additive pull/merge must not resurrect those rows while the authoritative
+    local mutation has not been flushed yet.
+    """
+    protected: set[str] = set()
+    try:
+        ops = load_outbox(registry)
+    except Exception:
+        return protected
+    for op in ops:
+        slug = str(op.get("db_slug") or "").strip()
+        upc = str(op.get("upc") or "").strip()
+        if slug and upc and op.get("kind") in ("delete", "move"):
+            protected.add(f"{slug}:{upc}")
+    return protected
+
+
 def pull_cloud_additions(registry: DatabaseRegistry, cfg: CloudConfig,
                          export_data: dict | None = None, progress=None) -> dict:
     export = export_data if export_data is not None else export_cloud_inventory(cfg)
     databases = [d for d in (export.get("databases") or []) if d.get("slug")]
     products = [p for p in (export.get("products") or [])
                 if p.get("db_slug") and p.get("upc")]
+    protected = _protected_local_keys(registry)
     if progress:
         progress("Merging cloud categories…")
     cats_added = _merge_categories(registry, export.get("categories") or [])
@@ -382,6 +402,10 @@ def pull_cloud_additions(registry: DatabaseRegistry, cfg: CloudConfig,
         db = InventoryDB(str(path))
         try:
             for row in by_db.get(slug, []):
+                key = f"{slug}:{str(row.get('upc') or '').strip()}"
+                if key in protected:
+                    prod_skipped += 1
+                    continue
                 result = db.import_product(row, overwrite=False)
                 if row.get("lookup_status") == "found":
                     try:
@@ -608,6 +632,170 @@ def reset_sync_state_after_wipe(registry: DatabaseRegistry, export: dict) -> Non
     save_outbox(registry, [])
 
 
+def _backup_cloud_export(registry: DatabaseRegistry, export: dict) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = registry.base_dir / "backups" / f"sync-override-cloud-{stamp}.json"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    backup.write_text(json.dumps(export, indent=1, ensure_ascii=False),
+                      encoding="utf-8")
+    return backup
+
+
+def override_cloud_catalog(registry: DatabaseRegistry, cfg: CloudConfig,
+                           batch_size: int = 80, progress=None) -> dict:
+    """Make the cloud catalog match the local catalog (override sync).
+
+    Writes every local database/category/product to cloud (including edits and
+    quantity changes), soft-deletes cloud products/databases that no longer
+    exist locally (pruned items and moved sources), and clears the local
+    outbox. The desktop saves a JSON backup of the pre-override cloud export
+    under databases/backups/ before writing.
+    """
+    local = collect_local_catalog(registry)
+    databases = local["databases"]
+    categories = local["categories"]
+    products = local["products"]
+    if progress:
+        progress("Reading cloud catalog for backup…")
+    export = export_cloud_inventory(cfg)
+    backup = _backup_cloud_export(registry, export)
+    if progress:
+        progress(f"Cloud backup saved to {backup.name}; overriding cloud catalog…")
+
+    cloud_active = {
+        f"{str(p.get('db_slug') or '').strip()}:{str(p.get('upc') or '').strip()}"
+        for p in (export.get("products") or [])
+        if p.get("db_slug") and p.get("upc") and not int(p.get("deleted") or 0)
+    }
+    local_keys = {
+        f"{str(rec.get('db_slug') or '').strip()}:{str(rec.get('upc') or '').strip()}"
+        for rec in products
+        if rec.get("db_slug") and rec.get("upc")
+    }
+    delete_keys = sorted(cloud_active - local_keys)
+    cloud_db_slugs = {
+        str(d.get("slug") or "").strip()
+        for d in (export.get("databases") or []) if d.get("slug")
+    }
+    local_db_slugs = {
+        str(d.get("slug") or "").strip()
+        for d in databases if d.get("slug")
+    }
+    delete_dbs = sorted(cloud_db_slugs - local_db_slugs)
+
+    product_batches = [products[i:i + batch_size]
+                       for i in range(0, len(products), batch_size)] or [[]]
+    del_batch_size = max(batch_size * 5, 200)
+    delete_batches = [delete_keys[i:i + del_batch_size]
+                      for i in range(0, len(delete_keys), del_batch_size)] or [[]]
+    requests: list[dict] = [{
+        "databases": databases,
+        "categories": categories,
+        "products": product_batches[0],
+        "delete_keys": delete_batches[0],
+        "delete_databases": delete_dbs,
+    }]
+    for idx in range(1, len(product_batches)):
+        requests.append({
+            "products": product_batches[idx],
+            "delete_keys": delete_batches[idx] if idx < len(delete_batches) else [],
+        })
+    for idx in range(len(product_batches), len(delete_batches)):
+        requests.append({"products": [], "delete_keys": delete_batches[idx]})
+
+    totals = {"mode": "override", "databases_written": 0, "categories_written": 0,
+              "products_written": 0, "products_deleted": 0,
+              "databases_deleted": 0, "cloud_backup": str(backup),
+              "linked": 0, "rev": 0}
+    sent = 0
+    for payload in requests:
+        res = _request_json(cfg, "/api/sync/inventory/override", "POST", payload)
+        totals["databases_written"] += int(res.get("databases") or 0)
+        totals["categories_written"] += int(res.get("categories") or 0)
+        totals["products_written"] += int(res.get("products") or 0)
+        totals["products_deleted"] += int(res.get("products_deleted") or 0)
+        totals["databases_deleted"] += int(res.get("databases_deleted") or 0)
+        totals["rev"] = max(totals["rev"], int(res.get("rev") or 0))
+        sent += len(payload.get("products") or [])
+        if progress:
+            progress(f"Overriding cloud catalog {sent}/{len(products)}…")
+
+    # Refresh the cloud export so local rows carry the new cloud revisions
+    # (subsequent background pulls can then refresh them normally).
+    after = None
+    try:
+        if progress:
+            progress("Recording cloud revisions locally…")
+        after = export_cloud_inventory(cfg)
+    except CloudSyncError:
+        after = None
+    if isinstance(after, dict):
+        by_slug: dict[str, list[dict]] = {}
+        for p in after.get("products") or []:
+            if int(p.get("deleted") or 0):
+                continue
+            slug = str(p.get("db_slug") or "").strip()
+            if slug and p.get("upc"):
+                by_slug.setdefault(slug, []).append(p)
+        linked = 0
+        for slug, rows in by_slug.items():
+            path = local_db_path(registry, slug)
+            if not path.is_file():
+                continue
+            db = InventoryDB(str(path))
+            try:
+                for p in rows:
+                    upc = str(p.get("upc") or "").strip()
+                    if not upc:
+                        continue
+                    if db.update_cloud_meta(
+                            upc, int(p.get("rev") or 0),
+                            created_by=(str(p.get("created_by"))
+                                        if p.get("created_by") else None),
+                            updated_by=(str(p.get("updated_by"))
+                                        if p.get("updated_by") else None)):
+                        linked += 1
+            finally:
+                db.close()
+        totals["linked"] = linked
+        totals["rev"] = max(totals["rev"], int(after.get("rev") or 0))
+        active_keys = sorted({
+            f"{str(p.get('db_slug') or '').strip()}:{str(p.get('upc') or '').strip()}"
+            for p in (after.get("products") or [])
+            if p.get("db_slug") and p.get("upc") and not int(p.get("deleted") or 0)
+        })
+        active_slugs = sorted({
+            str(d.get("slug") or "").strip()
+            for d in (after.get("databases") or []) if d.get("slug")
+        })
+        active_cats = sorted({
+            str(name).strip() for name in (after.get("categories") or [])
+            if str(name).strip()
+        })
+    else:
+        active_keys = sorted(local_keys)
+        active_slugs = sorted((cloud_db_slugs | local_db_slugs) - set(delete_dbs))
+        active_cats = sorted({
+            str(name).strip() for name in (export.get("categories") or [])
+            if str(name).strip()
+        } | {str(name).strip() for name in categories if str(name).strip()})
+
+    old = load_sync_state(registry)
+    deleted_dbs = sorted((set(old.get("cloud_deleted_dbs") or []) | set(delete_dbs))
+                         - set(active_slugs))
+    state = {
+        "rev": totals["rev"],
+        "cloud_keys": active_keys,
+        "cloud_dbs": active_slugs,
+        "cloud_deleted_dbs": deleted_dbs,
+        "cloud_categories": active_cats,
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    save_sync_state(registry, state)
+    save_outbox(registry, [])
+    return totals
+
+
 def summarize_result(mode: str, result: dict) -> str:
     if mode == "push":
         return (f"Push complete: {result.get('products_added', 0)} new product(s) added to cloud, "
@@ -631,6 +819,15 @@ def summarize_result(mode: str, result: dict) -> str:
                 f"local +{pull.get('databases_added', 0)}; "
                 f"categories added: cloud +{push.get('categories_added', 0)}, "
                 f"local +{pull.get('categories_added', 0)}.")
+    if mode == "override":
+        backup_name = Path(str(result.get("cloud_backup") or "")).name
+        return (f"Override cloud complete: local catalog pushed to cloud — "
+                f"{result.get('products_written', 0)} product(s) written, "
+                f"{result.get('products_deleted', 0)} cloud-only product(s) removed, "
+                f"{result.get('databases_written', 0)} database(s) written, "
+                f"{result.get('databases_deleted', 0)} extra cloud database(s) removed, "
+                f"{result.get('categories_written', 0)} category(ies) ensured; "
+                f"pending queue cleared. Cloud backup: databases/backups/{backup_name}.")
     if mode == "wipe":
         backup_name = Path(str(result.get("backup_dir") or "")).name
         return (f"Wipe local & refresh complete: {result.get('databases_replaced', 0)} database(s) and "

@@ -9,7 +9,13 @@ UI (`--legacy-tk` / `GROCERY_UI=tk`), and a **terminal CLI**
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![GUI](https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt%206-blue) ![DB](https://img.shields.io/badge/Storage-SQLite-lightgrey)
 
-## Granular per-user permissions + inventory-add deep link (2026-12-30 — latest)
+## Override cloud sync + local moves/deletes (2026-12-30 — latest)
+
+- **Sync Data → Override cloud with local (push deletes & moves):** new sync mode (`cloud_sync.override_cloud_catalog` + `POST /api/sync/inventory/override`) makes the cloud D1 catalog match this computer: every local database/category/product row is written to cloud (including edits and quantities, reviving destination rows), cloud-only products and extra cloud databases are soft-deleted (moved sources / pruned items), and local outbox + sync state are rebuilt from the resulting cloud export (local rows receive the new cloud `rev`). Before writing, the desktop saves a JSON backup of the pre-override cloud export to `databases/backups/sync-override-cloud-<timestamp>.json`. Available in Qt (`SyncDataDialog`) and legacy Tk with a confirmation dialog, and reflected in `summarize_result`.
+- **Moves & deletes no longer resurrect:** `CloudAgent.enqueue_move` omits `base_rev` for locally-owned rows (rev 0) so the server cannot reject the move on a stale guard, attaches the local destination product snapshot (server `handleMoveProduct` applies it after the move, preserving local edits), and a revision conflict on move retries once with `force: true` (destination-active conflicts still warn and point at Sync Data override). Additive pull/merge (`pull_cloud_additions`) skips cloud rows that still have a pending local `delete`/`move` outbox op, preventing immediate resurrection while the mutation flushes.
+- **Tests:** Tk inventory **184/184** (`xvfb-run`), Qt inventory **199/199**, suiteqt **55/55**, web **168/168** (new `tests/sync-override.test.mjs`). Worker deployed **`REDACTED-DEPLOYMENT-ID`** (shell unchanged `spoilage-tracker-shell-v81`); live endpoint verified (unauth 401, authenticated empty override 200).
+
+## Granular per-user permissions + inventory-add deep link (2026-12-30)
 
 - **Permissions catalog + per-user toggles:** desktop `workflow_client.py` mirrors the Worker's 27-permission catalog with Admin / Manager / Staff / Read-only presets. Qt (`suiteqt/workflow_ui.py` copies) and Tk (`workflow_ui.py`) UserEditor show grouped checkboxes, reset toggles to role defaults on role change (+ Reset button), and submit `permissions` overrides. Desktop `_workflow_perm` falls back to the same presets for cached/offline identities. Enforced: `canCreateProducts` (manual add + new scanned UPCs), `canRemoveStock` (−1/bulk decrease/edit/inline quantity decrease), `canResetStock` (zeroing + Audit inventory override), `canEditProductMetadata` (details, category inline/bulk, discontinued, manually-populated, moves), `canImportData` (Populate from CoPOS); existing checks (delete products = `canDeleteInventory`, relookup, categories, databases, sync, audits, users) remain. Individual toggles override role presets in both directions (e.g. staff granted metadata edit, admin denied manage-users unless another manager-user remains).
 - **Deep link `--add-upc UPC`:** Qt opens `ManualAddDialog` prefilled; Tk prefills the scan box. Used by Spoilage Tracker's unknown-product dialog **Open Barcode Inventory** button.
@@ -310,9 +316,12 @@ vendored `suiteqt/` framework with the other Grocery Suite desktop apps.
 - **Sync Data (top toolbar button)** — opens a dialog to sync this computer's
   local catalog copy with the shared cloud catalog (`https://store.example.invalid`):
   add local new items to cloud only, bring cloud new items into local only,
-  merge both ways (recommended additive merge), or wipe local (after automatic
-  backup) and refresh from the cloud copy. Additive sync never overwrites
-  existing rows/quantities, so multiple employees can use the system at once.
+  merge both ways (recommended additive merge), override the cloud with the
+  local catalog (push local deletes/moves/database changes after bulk
+  reorganizing; cloud backup saved locally first), or wipe local (after
+  automatic backup) and refresh from the cloud copy. Additive sync never
+  overwrites existing rows/quantities, so multiple employees can use the
+  system at once.
   Audit buttons now live on their own row below the database selector.
 - **Live Mode (toolbar toggle)** — default OFF keeps the local SQLite database
   as the working copy (manual Sync Data, plus a safe additive cloud merge on
@@ -664,7 +673,8 @@ cloud catalog served by `https://store.example.invalid`:
 
 | Mode | Effect |
 |---|---|
-| **Merge both ways (recommended)** | Add local new items/databases/categories to cloud (missing rows only), then bring cloud new items into local. Existing items and quantities on either side are never overwritten. |
+| **Merge both ways (recommended)** | Add local new items/databases/categories to cloud (missing rows only), then bring cloud new items into local. Existing items and quantities on either side are never overwritten. Cloud rows with a pending local delete/move outbox op are skipped. |
+| **Override cloud with local (push deletes & moves)** | Make the cloud catalog match this computer: local products write/overwrite cloud (preserving moves into destination databases), cloud-only products and extra cloud databases are soft-deleted, and cloud lookup queue entries for locally-found items are cleared. Backs up the cloud export to `databases/backups/sync-override-cloud-<timestamp>.json`, clears the outbox and records new cloud revisions locally. Use after bulk reorganizing/pruning locally. |
 | **Add local new items to cloud only** | Upload rows/databases present locally but missing from cloud. Existing cloud rows (including quantities and soft-deleted tombstones) are skipped. |
 | **Bring cloud new items into local only** | Download active cloud rows/databases missing locally. Existing local rows are preserved. |
 | **Wipe local & refresh from cloud** | Back up `databases/*.db`, `order.json`, `categories.json` to `databases/backups/sync-refresh-<timestamp>/`, then completely replace the local catalog with the active cloud copy. Cloud is untouched. |
@@ -677,11 +687,14 @@ cloud catalog served by `https://store.example.invalid`:
   `BARCODE_SYNC_DEVICE` (device/machine label, `X-Device`; defaults to the
   computer hostname). Both labels appear in the cloud activity log.
 - **What is sent:** local database metadata + product rows in batches of 80
-  via `POST /api/sync/inventory/add` (additive server-side only), and cloud
-  data via `GET /api/sync/inventory/export`. Additive writes use
+  via `POST /api/sync/inventory/add` (additive server-side only), override mode
+  via `POST /api/sync/inventory/override` (full upsert + `delete_keys` /
+  `delete_databases` soft-deletes), and cloud data via
+  `GET /api/sync/inventory/export`. Additive writes use
   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, so they are safe while other
   employees are scanning/editing; a local copy with stale quantities cannot
-  overwrite cloud values.
+  overwrite cloud values. Override mode is explicit and admin-gated; it saves
+  the pre-override cloud export as a local JSON backup first.
 - **Multi-user rule:** the inventory app, spoilage app, and shared D1
   database are intended for multiple employees at once. Web apps refresh
   cloud state every 30 seconds; cloud scan writes use an atomic SQLite
@@ -757,12 +770,18 @@ participating in the shared multi-user cloud without manual clicks:
   quantity so the queued scan operations still apply exactly once (and queue
   the cloud lookup).
 - **Outbox:** every local mutation made in the GUI's current database —
-  scans, product field edits, absolute quantity sets, and deletes — appends
-  an op with a unique `op_id` to `databases/cloud-outbox.json` and is
-  replayed in order through the cloud's existing mutation endpoints
-  (`POST /api/inventory/scan` atomic increment without a base revision,
-  `PATCH/DELETE /api/inventory/products/:upc?db=`, `op_id` dedupe server
-  side). Product field edits record only the changed fields plus their
+  scans, product field edits, absolute quantity sets, moves between aisle
+  databases, deletes and restores — appends an op with a unique `op_id` to
+  `databases/cloud-outbox.json` and is replayed in order through the cloud's
+  existing mutation endpoints (`POST /api/inventory/scan` atomic increment
+  without a base revision, `PATCH/DELETE /api/inventory/products/:upc?db=`,
+  `POST /api/inventory/products/:upc/move?db=`, `op_id` dedupe server side).
+  Moves omit `base_rev` for locally-owned (rev 0) rows, carry the local
+  destination snapshot so local edits survive, and retry once with `force` on
+  a stale-revision conflict; additive pull/merge skips keys with pending
+  delete/move ops so moved/deleted rows are not resurrected. Use **Sync Data →
+  Override cloud with local** after bulk reorganization to push all local
+  deletes/moves/database changes to the cloud. Product field edits record only the changed fields plus their
   original `base_fields` baselines; if another device changed the same field,
   the outbox keeps the cloud value for the conflicting field (adopts it
   locally), replays any non-conflicting fields, and logs an Activity warning;
@@ -818,7 +837,7 @@ to the SQLite databases and are git-ignored with the rest of `databases/`.
 | File | Purpose |
 |---|---|
 | `scanner_app.py` | Desktop GUI launcher: PySide6 (Qt) UI with modern-minimal Graphite + Teal theme; legacy Tk `DetailPopover` escape hatch shares the light palette; scanner-burst detection, product table, database switching, Audit modes, Sync Data dialog, Live Mode, background cloud-sync status, export |
-| `cloud_sync.py` | Desktop ↔ shared D1 catalog sync (additive push/pull, merge, backed-up wipe refresh, sync state + outbox persistence) |
+| `cloud_sync.py` | Desktop ↔ shared D1 catalog sync: additive push/pull/merge, authoritative override push (deletes/moves/databases + cloud export backup), backed-up wipe refresh, sync state + outbox persistence helpers (`reset_sync_state_after_wipe`) |
 | `cloud_agent.py` | Background local-mode auto-pull + outbox adapter (`CloudAgent`, `SyncedInventoryDB`) |
 | `barcode_scanner.py` | Terminal CLI: interactive scanning, one-shot mode, export/stats |
 | `inventory_db.py` | SQLite layer + UPCitemdb/Open Food Facts lookup + GTIN validation |

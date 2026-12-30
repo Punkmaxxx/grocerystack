@@ -1997,6 +1997,8 @@ class FakeCloud:
                 return self._export()
             if method == "POST" and route == "/api/sync/inventory/add":
                 return self._add(payload or {})
+            if method == "POST" and route == "/api/sync/inventory/override":
+                return self._override(payload or {})
             if method == "POST" and route == "/api/sync/inventory/lookup":
                 return self._sync_lookup(payload or {})
             if method == "POST" and route == "/api/inventory/scan":
@@ -2168,6 +2170,125 @@ class FakeCloud:
             self.products[key] = row
             out["products_added"] += 1
         return out
+
+    def _override(self, payload: dict) -> dict:
+        now = self._now()
+        out = {"ok": True, "databases": 0, "categories": 0, "products": 0,
+               "products_deleted": 0, "databases_deleted": 0}
+        keep_db: set[str] = set()
+        for d in payload.get("databases") or []:
+            slug = str(d.get("slug") or "").strip()
+            label = str(d.get("label") or slug).strip()
+            if not slug or not label:
+                continue
+            keep_db.add(slug)
+            row = self.databases.get(slug)
+            if row is None:
+                row = {"slug": slug, "label": label, "created_at": now,
+                       "deleted": 0}
+                self.databases[slug] = row
+            row["label"] = label
+            row["sort_order"] = int(d.get("sort_order") or 0)
+            row["deleted"] = 0
+            row["rev"] = self._next_rev()
+            row["updated_at"] = now
+            out["databases"] += 1
+        for raw in payload.get("categories") or []:
+            name = str(raw or "").replace("\t", " ").strip()
+            if not name:
+                continue
+            row = self.categories.get(name)
+            if row is not None:
+                row["deleted"] = 0
+                row["rev"] = self._next_rev()
+            else:
+                self.categories[name] = {"name": name, "deleted": 0,
+                                         "rev": self._next_rev()}
+            out["categories"] += 1
+        written: set[str] = set()
+        for p in payload.get("products") or []:
+            slug = str(p.get("db_slug") or "").strip()
+            upc = str(p.get("upc") or "").strip()
+            if not slug or not upc.isdigit():
+                continue
+            key = f"{slug}:{upc}"
+            row = self.products.get(key)
+            if row is None:
+                row = self._blank_row(slug, upc)
+                row["created_by"] = ""
+                self.products[key] = row
+            for field in cloud_agent.ALL_FIELDS:
+                if field in ("upc", *cloud_agent.PRICE_FIELDS,
+                             *cloud_agent.INTEGER_FIELDS, *cloud_agent.FLAG_FIELDS,
+                             "lookup_status"):
+                    continue
+                val = p.get(field)
+                if val is not None:
+                    row[field] = str(val)
+            for field in cloud_agent.FLAG_FIELDS:
+                if p.get(field) is not None:
+                    row[field] = inventory_db.coerce_flag_safe(p.get(field), field)
+            for field in cloud_agent.PRICE_FIELDS:
+                val = p.get(field)
+                if val is None or val == "":
+                    row[field] = None
+                else:
+                    try:
+                        row[field] = float(val)
+                    except (TypeError, ValueError):
+                        row[field] = None
+            qty = int(p.get("quantity_on_hand") or 0)
+            row["quantity_on_hand"] = qty
+            if qty < 0:
+                row["shelf_stock"] = qty
+                row["back_stock"] = 0
+            else:
+                row["shelf_stock"] = (max(0, int(p.get("shelf_stock") or 0))
+                                      if p.get("shelf_stock") is not None else qty)
+                row["back_stock"] = (max(0, int(p.get("back_stock") or 0))
+                                     if p.get("back_stock") is not None else 0)
+            row["lookup_status"] = ("found" if p.get("lookup_status") == "found"
+                                    else "not_found")
+            row["created_at"] = str(p.get("created_at") or now)
+            row["updated_at"] = str(p.get("updated_at") or now)
+            row["last_scanned_at"] = str(p.get("last_scanned_at") or "")
+            row["rev"] = self._next_rev()
+            row["deleted"] = 0
+            written.add(key)
+            out["products"] += 1
+        for raw in payload.get("delete_keys") or []:
+            if isinstance(raw, str) and ":" in raw:
+                slug, upc = raw.split(":", 1)
+            elif isinstance(raw, dict):
+                slug = str(raw.get("db_slug") or raw.get("slug") or "")
+                upc = str(raw.get("upc") or "")
+            else:
+                continue
+            key = f"{slug.strip()}:{upc.strip()}"
+            if key in written:
+                continue
+            row = self.products.get(key)
+            if row is not None and not int(row.get("deleted") or 0):
+                row["deleted"] = 1
+                row["rev"] = self._next_rev()
+                row["updated_at"] = now
+                out["products_deleted"] += 1
+        for raw in payload.get("delete_databases") or []:
+            slug = str(raw or "").strip()
+            if not slug or slug in keep_db:
+                continue
+            db = self.databases.get(slug)
+            if db is not None and not int(db.get("deleted") or 0):
+                db["deleted"] = 1
+                db["rev"] = self._next_rev()
+                out["databases_deleted"] += 1
+            for key, row in self.products.items():
+                if key.startswith(slug + ":") and not int(row.get("deleted") or 0):
+                    row["deleted"] = 1
+                    row["rev"] = self._next_rev()
+                    row["updated_at"] = now
+                    out["products_deleted"] += 1
+        return {**out, "rev": self.rev}
 
     def _scan(self, payload: dict) -> dict:
         oid = str(payload.get("op_id") or "")
@@ -2476,11 +2597,27 @@ class FakeCloud:
             raise cloud_sync.CloudSyncError("Destination database not found.", 404)
         if payload.get("base_rev") not in (None, "") and not payload.get("force"):
             if int(source.get("rev") or 0) != int(payload.get("base_rev") or 0):
-                raise cloud_sync.CloudSyncError("Product changed elsewhere.", 409)
+                raise cloud_sync.CloudConflictError({
+                    "error": "conflict",
+                    "message": "Product changed elsewhere.",
+                    "product": dict(source),
+                    "conflict": {
+                        "db_slug": from_slug, "upc": upc,
+                        "current_rev": int(source.get("rev") or 0),
+                    },
+                })
         dest = self.products.get(f"{to_slug}:{upc}")
         if dest and not int(dest.get("deleted") or 0):
-            raise cloud_sync.CloudSyncError(
-                f"UPC {upc} already exists in destination.", 409)
+            raise cloud_sync.CloudConflictError({
+                "error": "conflict",
+                "message": f"UPC {upc} already exists in destination.",
+                "product": dict(dest),
+                "conflict": {
+                    "db_slug": to_slug, "upc": upc,
+                    "current_rev": int(dest.get("rev") or 0),
+                    "existing_in_destination": True,
+                },
+            })
         now = self._now()
         if dest is not None:
             for field in cloud_agent.ALL_FIELDS:
@@ -2505,6 +2642,22 @@ class FakeCloud:
                 dest["discontinued"] = inventory_db.coerce_flag_safe(
                     payload.get("discontinued"), "discontinued")
             self.products[f"{to_slug}:{upc}"] = dest
+        snap = payload.get("product")
+        if isinstance(snap, dict):
+            for field in cloud_agent.ALL_FIELDS:
+                if field == "upc" or field not in snap:
+                    continue
+                val = snap.get(field)
+                if field in cloud_agent.FLAG_FIELDS:
+                    dest[field] = inventory_db.coerce_flag_safe(val, field)
+                elif field in cloud_agent.INTEGER_FIELDS:
+                    dest[field] = int(val or 0)
+                elif field in cloud_agent.PRICE_FIELDS:
+                    dest[field] = None if val in (None, "") else float(val)
+                elif field == "lookup_status":
+                    dest[field] = "found" if val == "found" else "not_found"
+                else:
+                    dest[field] = "" if val is None else str(val)
         source["deleted"] = 1
         source["rev"] = self._next_rev()
         source["updated_at"] = now
@@ -3422,6 +3575,168 @@ class TestCloudAgent(CloudAgentTestCase):
             self.assertEqual(dest.get(upc)["title"], "Movable")
         finally:
             dest.close()
+
+    def test_move_zero_base_rev_and_snapshot_reach_cloud(self):
+        slug, to_slug = "move-from", "move-to"
+        self.cloud.add_database(slug, "Move From", 0)
+        self.cloud.add_database(to_slug, "Move To", 1)
+        upc = "012000161155"
+        row = self.seed_local("Move From", upc, qty=4, title="Cloud Old")
+        self.cloud.seed_from_local(slug, row)
+        # Local row is not cloud tracked (rev 0) and carries a local edit.
+        src = self.local_db("Move From")
+        dest = self.local_db("Move To")
+        try:
+            src.update_fields(upc, {"title": "Local Edited"}, history=False)
+            before = src.get(upc)
+            self.assertEqual(int(before.get("rev") or 0), 0)
+            inventory_db.move_product_to_database(src, dest, upc)
+        finally:
+            src.close()
+            dest.close()
+        agent = self.agent()
+        agent.enqueue_move(slug, to_slug, upc, base_rev=0)
+        sent = agent.pending_ops()[0]["body"]
+        self.assertNotIn("base_rev", sent)
+        self.assertEqual(sent["product"]["title"], "Local Edited")
+        out = agent.flush_outbox()
+        self.assertEqual(out["flushed"], 1, out)
+        self.assertEqual(agent.pending_ops(), [])
+        src_row = self.cloud.products[f"{slug}:{upc}"]
+        dst_row = self.cloud.products[f"{to_slug}:{upc}"]
+        self.assertEqual(int(src_row["deleted"]), 1)
+        self.assertEqual(int(dst_row["deleted"]), 0)
+        self.assertEqual(dst_row["title"], "Local Edited")
+        self.assertEqual(dst_row["quantity_on_hand"], 4)
+
+    def test_move_conflict_retries_with_force(self):
+        slug, to_slug = "move-retry-from", "move-retry-to"
+        self.cloud.add_database(slug, "Move Retry From", 0)
+        self.cloud.add_database(to_slug, "Move Retry To", 1)
+        upc = "012000161156"
+        row = self.seed_local("Move Retry From", upc, qty=2, title="Retry Item")
+        cloud_row = self.cloud.seed_from_local(slug, row)
+        src = self.local_db("Move Retry From")
+        dest = self.local_db("Move Retry To")
+        try:
+            inventory_db.move_product_to_database(src, dest, upc)
+        finally:
+            src.close()
+            dest.close()
+        agent = self.agent()
+        stale_rev = max(1, int(cloud_row.get("rev") or 1) - 1)
+        agent.enqueue_move(slug, to_slug, upc, base_rev=stale_rev)
+        out = agent.flush_outbox()
+        self.assertEqual(out["flushed"], 1, out)
+        self.assertEqual(agent.pending_ops(), [])
+        self.assertTrue(any("retrying with local snapshot" in w
+                            for w in out["warnings"]))
+        self.assertEqual(int(self.cloud.products[f"{slug}:{upc}"]["deleted"]), 1)
+        self.assertEqual(int(self.cloud.products[f"{to_slug}:{upc}"]["deleted"]), 0)
+
+    def test_override_cloud_catalog_replaces_cloud_with_local(self):
+        self.seed_local("Default", "111111111111", qty=6,
+                        title="Local Kept", category="Dairy")
+        self.seed_local("Chips", "222222222222", qty=3,
+                        title="Moved Locally")
+        self.cloud.add_database("default", "Default", 0)
+        self.cloud.add_database("chips", "Chips", 1)
+        self.cloud.add_database("old-aisle", "Old Aisle", 2)
+        cloud_keep = self.cloud._blank_row("default", "111111111111")
+        cloud_keep.update({"title": "Cloud Stale", "quantity_on_hand": 1,
+                           "rev": self.cloud._next_rev()})
+        self.cloud.products["default:111111111111"] = cloud_keep
+        moved_src = self.cloud._blank_row("default", "222222222222")
+        moved_src.update({"title": "Moved Locally", "quantity_on_hand": 3,
+                          "rev": self.cloud._next_rev()})
+        self.cloud.products["default:222222222222"] = moved_src
+        old_row = self.cloud._blank_row("old-aisle", "333333333333")
+        old_row.update({"title": "Old Item", "quantity_on_hand": 1,
+                        "rev": self.cloud._next_rev()})
+        self.cloud.products["old-aisle:333333333333"] = old_row
+        cloud_sync.save_outbox(self.registry, [{
+            "op_id": "desk_pending", "kind": "delete", "method": "DELETE",
+            "path": "/api/inventory/products/111111111111?db=default",
+            "body": {}, "db_slug": "default", "upc": "111111111111",
+            "created_at": cloud_sync._now_iso() if hasattr(cloud_sync, "_now_iso") else "",
+        }])
+        cfg = cloud_sync.CloudConfig(url="https://fake.test", token="tok")
+        responses = []
+
+        def fake_request(c, path, method="GET", payload=None, timeout=180):
+            self.assertEqual(c.token, "tok")
+            responses.append((method, path, payload))
+            return self.cloud(method, path, payload, timeout=timeout)
+
+        with mock.patch.object(cloud_sync, "_request_json", fake_request):
+            result = cloud_sync.override_cloud_catalog(self.registry, cfg)
+        self.assertEqual(result["products_written"], 2)
+        self.assertEqual(result["products_deleted"], 2)
+        self.assertEqual(result["databases_deleted"], 1)
+        self.assertTrue(Path(result["cloud_backup"]).is_file())
+        backup = json.loads(Path(result["cloud_backup"]).read_text())
+        self.assertTrue(any(p["upc"] == "222222222222"
+                            for p in backup["products"]))
+        # Cloud mirrors local: edited title + quantity, moved source removed.
+        kept = self.cloud.products["default:111111111111"]
+        self.assertEqual(kept["title"], "Local Kept")
+        self.assertEqual(kept["quantity_on_hand"], 6)
+        self.assertEqual(int(self.cloud.products["default:222222222222"]["deleted"]), 1)
+        moved = self.cloud.products["chips:222222222222"]
+        self.assertEqual(int(moved["deleted"]), 0)
+        self.assertEqual(moved["quantity_on_hand"], 3)
+        self.assertEqual(int(self.cloud.products["old-aisle:333333333333"]["deleted"]), 1)
+        self.assertEqual(int(self.cloud.databases["old-aisle"]["deleted"]), 1)
+        # Outbox is cleared and the local rows now carry cloud revisions.
+        self.assertEqual(cloud_sync.load_outbox(self.registry), [])
+        state = cloud_sync.load_sync_state(self.registry)
+        self.assertIn("default:111111111111", state["cloud_keys"])
+        self.assertIn("chips:222222222222", state["cloud_keys"])
+        self.assertNotIn("default:222222222222", state["cloud_keys"])
+        chips = self.local_db("Chips")
+        try:
+            self.assertGreater(int(chips.get("222222222222").get("rev") or 0), 0)
+        finally:
+            chips.close()
+        self.assertEqual(
+            cloud_sync.summarize_result("override", result).split(":")[0],
+            "Override cloud complete")
+
+    def test_merge_pull_skips_pending_delete_and_move_source(self):
+        self.seed_local("Default", "111111111111", qty=1, title="Keep")
+        export = {
+            "databases": [{"slug": "default", "label": "Default"}],
+            "categories": [],
+            "products": [
+                {"upc": "111111111111", "db_slug": "default", "title": "Keep",
+                 "quantity_on_hand": 1, "lookup_status": "found"},
+                {"upc": "222222222222", "db_slug": "default",
+                 "title": "Deleted Locally", "quantity_on_hand": 2,
+                 "lookup_status": "found"},
+                {"upc": "333333333333", "db_slug": "default",
+                 "title": "Moved Locally", "quantity_on_hand": 2,
+                 "lookup_status": "found"},
+            ],
+        }
+        cloud_sync.save_outbox(self.registry, [
+            {"op_id": "a", "kind": "delete", "method": "DELETE",
+             "path": "/x", "body": {}, "db_slug": "default",
+             "upc": "222222222222", "created_at": ""},
+            {"op_id": "b", "kind": "move", "method": "POST",
+             "path": "/x", "body": {}, "db_slug": "default",
+             "upc": "333333333333", "created_at": ""},
+        ])
+        cfg = cloud_sync.CloudConfig(url="https://fake.test", token="tok")
+        out = cloud_sync.pull_cloud_additions(self.registry, cfg,
+                                              export_data=export)
+        self.assertEqual(out["products_added"], 0)
+        self.assertEqual(out["products_skipped"], 3)
+        db = self.local_db("Default")
+        try:
+            self.assertIsNone(db.get("222222222222"))
+            self.assertIsNone(db.get("333333333333"))
+        finally:
+            db.close()
 
     def test_local_move_helpers_refuse_active_duplicate(self):
         t1, t2 = tempfile.mkstemp(suffix=".db"), tempfile.mkstemp(suffix=".db")

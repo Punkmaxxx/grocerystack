@@ -44,6 +44,10 @@ class SyncDataDialog(BaseDialog):
         ("merge", "Merge both ways (recommended)",
          "Add local new items to the cloud AND bring cloud new items into local. "
          "Existing items are never overwritten and cloud quantities are untouched."),
+        ("override", "Override cloud with local (push deletes & moves)",
+         "Make the cloud catalog match this computer: local products overwrite/add to "
+         "cloud, cloud-only products and extra cloud databases are removed, and moved "
+         "items leave their old database. Cloud backup is saved locally first."),
         ("push", "Add local new items to cloud only",
          "Upload items/databases present in your local copy but missing from the cloud. "
          "Existing cloud items and quantities are not changed."),
@@ -189,6 +193,16 @@ class SyncDataDialog(BaseDialog):
                     "Back up all local databases, then completely replace the local "
                     "catalog with the cloud copy?\n\nCloud data is not affected."):
                 return False
+        if mode == "override":
+            if not self.confirm(
+                    "Override cloud with local",
+                    "Make the cloud catalog match this computer?\n\n"
+                    "• Local products overwrite/add to the cloud (including edits and quantities)\n"
+                    "• Cloud products missing locally are deleted (moved sources, pruned items)\n"
+                    "• Cloud databases missing locally are removed\n"
+                    "• A backup of the current cloud catalog is saved locally first\n\n"
+                    "Use this after reorganizing/moving items or pruning locally."):
+                return False
         api = self.app.cloud_api
         path = getattr(self.app, "cloud_config_path", None)
         try:
@@ -234,6 +248,9 @@ class SyncDataDialog(BaseDialog):
                     self.app.registry, cfg, progress=progress)
             elif mode == "merge":
                 result = api.merge_catalogs(
+                    self.app.registry, cfg, progress=progress)
+            elif mode == "override":
+                result = api.override_cloud_catalog(
                     self.app.registry, cfg, progress=progress)
             else:
                 result = api.wipe_local_refresh(

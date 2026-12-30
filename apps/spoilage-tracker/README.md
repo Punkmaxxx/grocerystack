@@ -327,7 +327,7 @@ unchanged; `spoilage_qt/` only replaces the UI layer and shares the vendored
 - **Inventory product fields** — SRP, Cost, Vendor, Shelf stock, Back stock and a **Discontinued / no longer available** flag (kept in the database for reference; web inventory shows it in product details and as a row badge), with an edit-window recount warning when shelf + back does not equal quantity on hand.
 - **Multi-select bulk actions & category management** — desktop and web inventory apply `+1`/`−1` quantity, category changes, discontinued toggles, delete, re-lookup and **Move to:** another aisle database (with optional discontinued status) across selected rows; both have a **Manage categories…** dialog to rename a category across every database or delete it when unused (desktop updates all local DBs and syncs a single category op; web uses admin `PATCH`/`DELETE /api/inventory/categories`).
 - **Audit lost tags + Audit product catalog split, two-section Anomalies popup**, plus Audit inventory stock counts.
-- **Web/desktop parity** — two-way D1 sync, additive multi-user Sync Data, 30s auto-refresh, offline PWA caches/outboxes, and Live Mode.
+- **Web/desktop parity** — two-way D1 sync, additive multi-user Sync Data plus admin override sync (local deletes/moves/databases to cloud), 30s auto-refresh, offline PWA caches/outboxes, and Live Mode.
 - **Mobile web apps** — camera barcode scanner (video forced inline with overlay controls stacked above it for iPhone/iPad Safari and Android WebViews), compact inventory cards, and a read-only scrollable Table mode with heading sorting.
 - **Audit-hardened cloud/desktop I/O** — password-bound session cookies, per-field optimistic concurrency (CAS) retries, formula-neutralized CSV exports, bounded quantities/logins, and role-checked queue drain.
 
@@ -520,8 +520,9 @@ One Cloudflare Worker + D1 backend now serves both apps:
   toggle** (per-item units-on-hand popup,
   prefilled absolute stock, Enter or 5-second auto-save, scan next UPC to save
   and advance), **Sync Data modal** (add local new items to cloud, bring cloud
-  new items into local, merge both ways additive-only, or wipe local backup
-  and refresh from cloud), multi-select checkboxes + Shift/Ctrl-click range +
+  new items into local, merge both ways additive-only, override cloud with
+  local deletes/moves/database changes after bulk reorganizing, or wipe local
+  backup and refresh from cloud), multi-select checkboxes + Shift/Ctrl-click range +
   select-all and admin **↻ Re-lookup selected** (bulk sequential re-lookup) /
   bulk Delete selected, database management (new/rename/copy/clear/delete),
   export. On phones the product list uses **compact cards** (essentials in
@@ -636,8 +637,9 @@ endpoint with `CRON_SECRET`. The `spoilage-tracker` desktop app
 remains a local-first SQLite copy; the sibling `barcode-inventory` desktop app
 now has a background local-mode adapter (`cloud_agent.py`) that pulls the
 cloud change feed (`/api/sync/changes`) into its local SQLite databases and
-replays local scans/edits/quantity changes/deletes through a persistent
-op-id outbox (plus additive push and Live Mode). The
+replays local scans/edits/quantity changes/moves/deletes through a persistent
+op-id outbox (plus additive push, manual **Sync Data → Override cloud with
+local** to push bulk local deletions/moves after reorganizing, and Live Mode). The
 daily email workflow now calls the Worker's D1 report endpoint first
 (`/api/run-daily-email`) and retains the snapshot SMTP path as a fallback.
 

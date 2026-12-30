@@ -626,11 +626,35 @@ class CloudAgent:
                                  kind="qty", base_fields=base)
 
     def enqueue_move(self, db_slug: str, to_slug: str, upc: str,
-                     base_rev: int = 0) -> dict:
-        """Queue a cloud move of one product to another aisle database."""
+                     base_rev: int = 0, force: bool = False) -> dict:
+        """Queue a cloud move of one product to another aisle database.
+
+        ``base_rev`` is only sent when the local row is cloud-tracked (rev > 0);
+        locally-owned rows (rev 0) omit it so a stale/absent guard can never
+        abort the move and resurrect the source row. The local destination
+        snapshot is attached so local edits survive the cloud move.
+        """
         with self.lock:
-            body = {"from_db": db_slug, "to_db": to_slug,
-                    "base_rev": int(base_rev or 0)}
+            body: dict = {"from_db": db_slug, "to_db": to_slug}
+            if int(base_rev or 0) > 0:
+                body["base_rev"] = int(base_rev)
+            if force:
+                body["force"] = True
+            try:
+                dest_path = cloud_sync.local_db_path(self.registry, to_slug)
+                if dest_path.is_file():
+                    dest = InventoryDB(str(dest_path))
+                    try:
+                        rec = dest.get(upc)
+                    finally:
+                        dest.close()
+                    if rec:
+                        body["product"] = {
+                            key: value for key, value in dict(rec).items()
+                            if key in ALL_FIELDS
+                        }
+            except (sqlite3.Error, OSError):
+                pass
             path = (f"/api/inventory/products/"
                     f"{urllib.parse.quote(upc, safe='')}/move"
                     f"?db={urllib.parse.quote(db_slug, safe='')}")
@@ -1434,74 +1458,95 @@ class CloudAgent:
             drop = False
             resp = None
             retry_safe = None
+            retry_move = None
             try:
                 resp = self._request(op.get("method") or "POST",
                                      op.get("path") or "", op.get("body"))
             except cloud_sync.CloudConflictError as exc:
-                drop = True
-                summary["dropped"] += 1
                 data = exc.data or {}
-                conflicts = data.get("conflicts") if isinstance(data, dict) else None
-                if (isinstance(conflicts, list) and conflicts
-                        and op.get("kind") in ("edit", "qty")):
-                    # Per-field default resolution: keep the cloud values for
-                    # the conflicting fields, still apply the fields that did
-                    # not conflict (no base_fields => last write wins for them).
-                    conflict_fields = {
-                        str(c.get("field")) for c in conflicts
-                        if isinstance(c, dict) and c.get("field")
-                    }
-                    body_fields = editable_payload({
-                        key: value for key, value in (op.get("body") or {}).items()
-                        if key in EDITABLE_FIELDS
-                    })
-                    safe = {
-                        key: value for key, value in body_fields.items()
-                        if key not in conflict_fields
-                    }
-                    labels = ", ".join(
-                        str(c.get("label") or str(c.get("field")).replace("_", " "))
-                        for c in conflicts if isinstance(c, dict)
-                    ) or ", ".join(sorted(conflict_fields))
-                    first = conflicts[0] if isinstance(conflicts[0], dict) else {}
-                    who = first.get("updated_by") or \
-                        ((data.get("conflict") or {}).get("updated_by")) or \
-                        "another device"
-                    cloud_prod = data.get("product") or {}
-                    adopt = {
-                        key: cloud_prod.get(key)
-                        for key in conflict_fields
-                        if key in EDITABLE_FIELDS and key in cloud_prod
-                    }
-                    if adopt:
-                        try:
-                            path = cloud_sync.local_db_path(
-                                self.registry, str(op.get("db_slug") or ""))
-                            if path.is_file():
-                                db = InventoryDB(str(path))
-                                try:
-                                    db.update_fields(str(op.get("upc") or ""), adopt,
-                                                     history=False)
-                                finally:
-                                    db.close()
-                        except (sqlite3.Error, OSError, ValueError):
-                            pass
-                    if safe:
-                        retry_safe = (str(op.get("db_slug") or ""),
-                                      str(op.get("upc") or ""), safe)
+                body_guess = op.get("body") if isinstance(op.get("body"), dict) else {}
+                if op.get("kind") == "move" and not body_guess.get("force"):
+                    conflict = data.get("conflict") if isinstance(
+                        data.get("conflict"), dict) else {}
+                    existing_dest = bool(conflict.get("existing_in_destination")) or \
+                        "already exists" in str(data.get("message") or "").lower()
+                    if not existing_dest:
+                        retry_move = (str(op.get("db_slug") or ""),
+                                      str(body_guess.get("to_db") or ""),
+                                      str(op.get("upc") or ""))
                         summary["warnings"].append(
-                            f"Cloud conflict for {op.get('upc')}: kept existing "
-                            f"{labels} (changed by {who}); saving other fields")
+                            f"Cloud move for {op.get('upc')} changed on another "
+                            f"device — retrying with local snapshot")
                     else:
+                        drop = True
+                        summary["dropped"] += 1
                         summary["warnings"].append(
-                            f"Cloud conflict for {op.get('upc')}: kept existing "
-                            f"{labels} (changed by {who}); {op.get('kind')} skipped")
+                            f"Cloud conflict for move {op.get('upc')}: {exc} — "
+                            f"run Sync Data override to force local moves")
                 else:
-                    target = (op.get("upc")
-                              or (op.get("body") or {}).get("name") or "")
-                    summary["warnings"].append(
-                        f"Cloud conflict for {op.get('kind')} {target} — "
-                        f"skipped: {exc}")
+                    drop = True
+                    summary["dropped"] += 1
+                    conflicts = data.get("conflicts") if isinstance(data, dict) else None
+                    if (isinstance(conflicts, list) and conflicts
+                            and op.get("kind") in ("edit", "qty")):
+                        # Per-field default resolution: keep the cloud values for
+                        # the conflicting fields, still apply the fields that did
+                        # not conflict (no base_fields => last write wins for them).
+                        conflict_fields = {
+                            str(c.get("field")) for c in conflicts
+                            if isinstance(c, dict) and c.get("field")
+                        }
+                        body_fields = editable_payload({
+                            key: value for key, value in (op.get("body") or {}).items()
+                            if key in EDITABLE_FIELDS
+                        })
+                        safe = {
+                            key: value for key, value in body_fields.items()
+                            if key not in conflict_fields
+                        }
+                        labels = ", ".join(
+                            str(c.get("label") or str(c.get("field")).replace("_", " "))
+                            for c in conflicts if isinstance(c, dict)
+                        ) or ", ".join(sorted(conflict_fields))
+                        first = conflicts[0] if isinstance(conflicts[0], dict) else {}
+                        who = first.get("updated_by") or \
+                            ((data.get("conflict") or {}).get("updated_by")) or \
+                            "another device"
+                        cloud_prod = data.get("product") or {}
+                        adopt = {
+                            key: cloud_prod.get(key)
+                            for key in conflict_fields
+                            if key in EDITABLE_FIELDS and key in cloud_prod
+                        }
+                        if adopt:
+                            try:
+                                path = cloud_sync.local_db_path(
+                                    self.registry, str(op.get("db_slug") or ""))
+                                if path.is_file():
+                                    db = InventoryDB(str(path))
+                                    try:
+                                        db.update_fields(str(op.get("upc") or ""), adopt,
+                                                         history=False)
+                                    finally:
+                                        db.close()
+                            except (sqlite3.Error, OSError, ValueError):
+                                pass
+                        if safe:
+                            retry_safe = (str(op.get("db_slug") or ""),
+                                          str(op.get("upc") or ""), safe)
+                            summary["warnings"].append(
+                                f"Cloud conflict for {op.get('upc')}: kept existing "
+                                f"{labels} (changed by {who}); saving other fields")
+                        else:
+                            summary["warnings"].append(
+                                f"Cloud conflict for {op.get('upc')}: kept existing "
+                                f"{labels} (changed by {who}); {op.get('kind')} skipped")
+                    else:
+                        target = (op.get("upc")
+                                  or (op.get("body") or {}).get("name") or "")
+                        summary["warnings"].append(
+                            f"Cloud conflict for {op.get('kind')} {target} — "
+                            f"skipped: {exc}")
             except cloud_sync.CloudSyncError as exc:
                 status = int(getattr(exc, "status", 0) or 0)
                 if status in (401, 403):
@@ -1554,6 +1599,11 @@ class CloudAgent:
             with self.lock:
                 self._inflight_id = ""
             self._remove_op(rid)
+            if retry_move:
+                retry_db, retry_to, retry_upc = retry_move
+                if retry_db and retry_to and retry_upc:
+                    self.enqueue_move(retry_db, retry_to, retry_upc, force=True)
+                continue
             if retry_safe:
                 retry_db, retry_upc, retry_fields = retry_safe
                 self.enqueue_edit(retry_db, retry_upc, retry_fields)

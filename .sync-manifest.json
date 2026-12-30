@@ -358,6 +358,7 @@
     "web/tests/report.test.mjs",
     "web/tests/session.test.mjs",
     "web/tests/stock-parity.test.mjs",
+    "web/tests/sync-override.test.mjs",
     "web/tests/ui-parity.test.mjs",
     "web/tests/workflow.test.mjs",
     "web/wrangler.toml",

@@ -400,6 +400,10 @@ async function handleApi(request, env, url, ctx) {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryAdd(request, env, auth);
   }
+  if (path === "/api/sync/inventory/override" && method === "POST") {
+    if (!auth.permissions.canSyncWrite) return forbid();
+    return sync.handleSyncInventoryOverride(request, env, auth);
+  }
   if (path === "/api/sync/inventory/lookup" && method === "POST") {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryLookup(request, env, auth);

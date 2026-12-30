@@ -1598,6 +1598,10 @@ class SyncDataDialog(tk.Toplevel):
         ("merge", "Merge both ways (recommended)",
          "Add local new items to the cloud AND bring cloud new items into local. "
          "Existing items are never overwritten and cloud quantities are untouched."),
+        ("override", "Override cloud with local (push deletes & moves)",
+         "Make the cloud catalog match this computer: local products overwrite/add to "
+         "cloud, cloud-only products and extra cloud databases are removed, and moved "
+         "items leave their old database. Cloud backup is saved locally first."),
         ("push", "Add local new items to cloud only",
          "Upload items/databases present in your local copy but missing from the cloud. "
          "Existing cloud items and quantities are not changed."),
@@ -1762,6 +1766,17 @@ class SyncDataDialog(tk.Toplevel):
                     "catalog with the cloud copy?\n\nCloud data is not affected.",
                     parent=self):
                 return
+        if mode == "override":
+            if not messagebox.askyesno(
+                    "Override cloud with local",
+                    "Make the cloud catalog match this computer?\n\n"
+                    "• Local products overwrite/add to the cloud (including edits and quantities)\n"
+                    "• Cloud products missing locally are deleted (moved sources, pruned items)\n"
+                    "• Cloud databases missing locally are removed\n"
+                    "• A backup of the current cloud catalog is saved locally first\n\n"
+                    "Use this after reorganizing/moving items or pruning locally.",
+                    parent=self):
+                return
         try:
             cloud_sync.save_cloud_config(url, token)
         except OSError as exc:
@@ -1791,6 +1806,8 @@ class SyncDataDialog(tk.Toplevel):
                 result = cloud_sync.pull_cloud_additions(self.app.registry, cfg, progress=progress)
             elif mode == "merge":
                 result = cloud_sync.merge_catalogs(self.app.registry, cfg, progress=progress)
+            elif mode == "override":
+                result = cloud_sync.override_cloud_catalog(self.app.registry, cfg, progress=progress)
             else:
                 result = cloud_sync.wipe_local_refresh(self.app.registry, cfg, progress=progress)
             error = None

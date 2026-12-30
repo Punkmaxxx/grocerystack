@@ -1537,18 +1537,41 @@ export async function handleMoveProduct(request, env, upc, url, auth = null) {
     }
     return json(payload, moved.status || 409);
   }
+  // The desktop may attach its local destination snapshot so local edits made
+  // during reorganization survive the move (the server's source row may be a
+  // stale cloud copy for rows that were never cloud-tracked).
+  let destRow = moved.dest;
+  const moveSnapshot = body.product && typeof body.product === "object" ? body.product : null;
+  if (moveSnapshot) {
+    const parsed = normalizeRestoreProduct(moveSnapshot, toSlug, normalizedUpc, destRow);
+    const rev = await nextRev(env);
+    const sets = [];
+    const params = [];
+    for (const col of RESTORE_COLS) {
+      if (col === "created_by" || col === "created_at" || col === "field_updates") continue;
+      if (col in parsed) { sets.push(`${col} = ?`); params.push(parsed[col]); }
+    }
+    sets.push("updated_at = ?", "updated_by = ?", "rev = ?", "deleted = 0");
+    params.push(now, actor, rev);
+    await env.DB.prepare(
+      `UPDATE inventory_products SET ${sets.join(", ")} WHERE db_slug = ? AND upc = ?`
+    ).bind(...params, toSlug, normalizedUpc).run();
+    destRow = await env.DB.prepare(
+      "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ?"
+    ).bind(toSlug, normalizedUpc).first();
+  }
   const fromLabel = moved.fromDb.label || fromSlug;
   const toLabel = moved.toDb.label || toSlug;
   const summary = `Moved product ${moved.source.title || normalizedUpc} (UPC ${normalizedUpc}) from "${fromLabel}" to "${toLabel}"`
-    + (Number(moved.source.discontinued || 0) !== Number(moved.dest.discontinued || 0) ? " · discontinued changed" : "");
+    + (Number(moved.source.discontinued || 0) !== Number(destRow.discontinued || 0) ? " · discontinued changed" : "");
   await recordEdit(env, {
     app: "inventory", scope: fromSlug, auth, action: "move-db",
     target: normalizedUpc, summary,
-    before: moved.source, after: moved.dest,
+    before: moved.source, after: destRow,
     changes: {
       db_slug: { before: fromSlug, after: toSlug },
-      ...(Number(moved.source.discontinued || 0) !== Number(moved.dest.discontinued || 0)
-        ? { discontinued: { before: Number(moved.source.discontinued || 0), after: Number(moved.dest.discontinued || 0) } }
+      ...(Number(moved.source.discontinued || 0) !== Number(destRow.discontinued || 0)
+        ? { discontinued: { before: Number(moved.source.discontinued || 0), after: Number(destRow.discontinued || 0) } }
         : {}),
     },
   });
@@ -1557,7 +1580,7 @@ export async function handleMoveProduct(request, env, upc, url, auth = null) {
     detail: `moved product ${normalizedUpc} from ${fromLabel} to ${toLabel}`,
   });
   const resp = {
-    ok: true, product: mapProduct(moved.dest),
+    ok: true, product: mapProduct(destRow),
     from_db: fromSlug, to_db: toSlug,
     from_label: fromLabel, to_label: toLabel,
   };
