@@ -828,6 +828,14 @@ class AppSourceTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_app_source_database_labels_are_sorted_alphabetically(self):
+        import json
+        from copos_sources import AppCatalogSource
+        with open(os.path.join(self.dbs, "order.json"), "w", encoding="utf-8") as fh:
+            json.dump(["Dairy", "Chips"], fh)
+        app = AppCatalogSource(self.dbs)
+        self.assertEqual([d["label"] for d in app.databases], ["Chips", "Dairy"])
+
     def test_app_source_loads_dedupes_and_maps_fields(self):
         from copos_sources import AppCatalogSource, SourceUnavailable
         app = AppCatalogSource(self.dbs)

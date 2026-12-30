@@ -21,7 +21,7 @@ export async function loadBridgeCatalog(env) {
          FROM inventory_databases d
          LEFT JOIN inventory_products p ON p.db_slug = d.slug AND p.deleted = 0
         WHERE d.deleted = 0
-        GROUP BY d.slug ORDER BY d.sort_order, d.label COLLATE NOCASE`
+        GROUP BY d.slug ORDER BY d.label COLLATE NOCASE, d.slug`
     ).all(),
     env.DB.prepare(
       `SELECT p.*, d.label AS source_db, d.sort_order AS db_sort_order

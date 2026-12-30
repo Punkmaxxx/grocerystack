@@ -19,7 +19,7 @@ from inventory_db import move_product_to_database
 def _labels_for(app) -> dict[str, str]:
     labels: dict[str, str] = {}
     try:
-        for lbl in app.registry.list_labels():
+        for lbl in sorted(app.registry.list_labels(), key=str.casefold):
             labels[app_db_slug(lbl)] = lbl
     except Exception:
         pass
@@ -268,7 +268,7 @@ class DataQualityDialog(tk.Toplevel):
         if dest_slug == slug:
             messagebox.showerror("Move to aisle", "Choose a different destination database.")
             return None
-        labels = list(self.app.registry.list_labels())
+        labels = list(sorted(self.app.registry.list_labels(), key=str.casefold))
         dest_match = next((l for l in labels if app_db_slug(l) == dest_slug), None)
         if not dest_match or not self.app.registry.exists(dest_match):
             messagebox.showerror("Move to aisle", f"Destination database '{dest_label}' was not found.")
@@ -314,7 +314,7 @@ class DataQualityDialog(tk.Toplevel):
         if not entry:
             return
         row = entry["row"]
-        labels = [l for l in self.app.registry.list_labels()
+        labels = [l for l in sorted(self.app.registry.list_labels(), key=str.casefold)
                   if app_db_slug(l) != row["db_slug"] and self.app.registry.exists(l)]
         if not labels:
             messagebox.showinfo("Move to aisle", "No other aisle database is available.")
@@ -328,7 +328,7 @@ class DataQualityDialog(tk.Toplevel):
         row = entry["row"]
         slug = row["db_slug"]
         upc = row["upc"]
-        labels = list(self.app.registry.list_labels())
+        labels = list(sorted(self.app.registry.list_labels(), key=str.casefold))
         src_is_current = (slug == app_db_slug(self.app.label))
         src_db = self.app.db if src_is_current else self.app.registry.open(
             next((l for l in labels if app_db_slug(l) == slug), row["db_label"]))

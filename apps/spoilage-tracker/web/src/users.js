@@ -78,7 +78,7 @@ export async function loadSessionAisles(env, auth) {
   try {
     const res = await env.DB.prepare(
       `SELECT slug, label FROM inventory_databases
-        WHERE deleted = 0 ORDER BY sort_order, label COLLATE NOCASE`
+        WHERE deleted = 0 ORDER BY label COLLATE NOCASE, slug`
     ).all();
     for (const row of (res.results || [])) {
       const slug = String(row.slug || "");

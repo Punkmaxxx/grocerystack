@@ -52,7 +52,7 @@ only replaces the UI layer (blue-screen CoPOS QSS) while sharing the vendored
   are absent).
 - **Tests**: `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s
   copos_sim_qt/tests` (**39/39**) and `… -s suiteqt/tests` (**54/54**). Needs
-  PySide6. `test_copos_sim.py` (**43/43**, `xvfb-run -a python3 -m unittest
+  PySide6. `test_copos_sim.py` (**44/44**, `xvfb-run -a python3 -m unittest
   test_copos_sim -q`) keeps guarding the data layer and legacy Tk UI.
 - **Packaging**: Linux `.deb` adds the PySide6 runtime
   (`python3-pyside6.*` packages or vendored `PySide6-Essentials` + xcb/EGL
@@ -87,7 +87,12 @@ bars):
 
 **Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 
-**Current tests (2026-12-21):** simulator `test_copos_sim.py` **42/42**; companion bridge `test_copos_bridge.py` **50/50** + integration **1**; sibling web suite `spoilage-tracker/web` **89/89** (Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v46`).
+**Current tests (2026-12-21):** simulator `test_copos_sim.py` **44/44**; companion bridge `test_copos_bridge.py` **50/50** + integration **1**; sibling web suite `spoilage-tracker/web` **89/89** (Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v46`).
+
+## Alphabetical reference database list (2026-12-29 — latest)
+
+- `copos_sources.AppCatalogSource._ordered_db_paths` ignores legacy `order.json` and orders reference database labels alphabetically (case-insensitive), so desktop and web simulator source/database dropdowns are A–Z. The shared `/api/copos/app-source` query sorts `label COLLATE NOCASE`.
+- Tests: `test_copos_sim.py` **44/44** (6 skipped; new `test_app_source_database_labels_are_sorted_alphabetically`).
 
 ## Features
 
@@ -313,7 +318,7 @@ database mode (--source copos); App database mode is read-only.` A missing
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_sim -v                    # 43 tests (all pass under xvfb-run; GUI subtests skip headless)
+python3 -m unittest test_copos_sim -v                    # 44 tests (all pass under xvfb-run; GUI subtests skip headless)
 xvfb-run -a -s "-screen 0 1280x800x24" python3 -W error::ResourceWarning -m unittest test_copos_sim -v
 ```
 
@@ -344,7 +349,7 @@ original register/screens flow.
 | `copos_sources.py` | `AppCatalogSource` (read-only CoPOS-style view over barcode-inventory SQLite databases), `SourceUnavailable`, `default_app_db_dir`, app exports/reports |
 | `copos_sim_cli.py` | Headless CLI with `--source copos|app`, `--app-db`, `sources`, `report`, `count`, `--limit` |
 | `sim_app.py` | Blue-screen COPOS-style Tkinter clone GUI: SOURCE bar, prompt menus, authentic palette, register/items/categories/locations/inventory/pricing/reports/system/other screens, clickable ascending/descending column-heading sorting on all tables (▲/▼, numeric-aware, blanks last) |
-| `test_copos_sim.py` | 43 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), heading sorting, Esc/numpad-Enter, current barcode-schema fields |
+| `test_copos_sim.py` | 44 offline tests incl. app-source, dual-source GUI, CRUD/reports, large import, XLSX import (synthetic workbook writer), heading sorting, Esc/numpad-Enter, current barcode-schema fields |
 | `copos-sim.db` | Runtime CoPOS DB (git-ignored) |
 
 ## Known simplifications / limits

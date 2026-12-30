@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-29T22:11:35+00:00",
+  "generated_at": "2026-12-30T00:27:20+00:00",
   "generated_by": "scripts/sync_from_upstream.py",
   "note": "Commit/dirty state of each upstream repo when the snapshots in apps/ were produced.",
   "snapshot_source": "head",
   "upstreams": {
     "barcode-inventory": {
-      "commit": "78268df32c2218fddb91d73b62ac9092bac398d5",
+      "commit": "c83ed0ffb7bc5f9564b6504d734ef21329cb766e",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -39,7 +39,7 @@
       "dest": "apps/barcode-inventory"
     },
     "spoilage-tracker": {
-      "commit": "649684165d76df8404083062aa8e62064f0b4f1c",
+      "commit": "f3bc1db755a872fe1d0e632bcd4cdf6852faff69",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -64,7 +64,7 @@
           },
           {
             "index": 3,
-            "count": 11
+            "count": 12
           },
           {
             "index": 4,
@@ -72,7 +72,7 @@
           },
           {
             "index": 5,
-            "count": 11
+            "count": 12
           },
           {
             "index": 6,
@@ -99,13 +99,13 @@
             "count": 1
           }
         ],
-        "total": 93
+        "total": 95
       },
       "source": "../spoilage-tracker",
       "dest": "apps/spoilage-tracker"
     },
     "copos-sim": {
-      "commit": "0abe3beaea93fba4841f8901959eeaf08b27866e",
+      "commit": "bcae4fe7f6321444326eddb9a4c0159000f51cf9",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -139,7 +139,7 @@
       "dest": "apps/copos-sim"
     },
     "copos-bridge": {
-      "commit": "f05e04c21032ff64302668bd279d342ca27b65b1",
+      "commit": "98aacf7e74ee19cf68260d4c26ec246ae116242c",
       "branch": "main",
       "dirty": false,
       "dirty_files": 0,
@@ -156,7 +156,7 @@
           },
           {
             "index": 1,
-            "count": 6
+            "count": 7
           },
           {
             "index": 2,
@@ -164,10 +164,10 @@
           },
           {
             "index": 3,
-            "count": 6
+            "count": 7
           }
         ],
-        "total": 15
+        "total": 17
       },
       "source": "../copos-bridge",
       "dest": "apps/copos-bridge"

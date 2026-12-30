@@ -172,7 +172,7 @@ export async function handleSyncInventoryExport(env) {
     env.DB.prepare(
       `SELECT slug, label, sort_order, created_at, updated_at, rev
          FROM inventory_databases WHERE deleted = 0
-        ORDER BY sort_order, label COLLATE NOCASE`
+        ORDER BY label COLLATE NOCASE, slug`
     ).all(),
     env.DB.prepare(
       "SELECT name FROM inventory_categories WHERE deleted = 0 ORDER BY name COLLATE NOCASE"

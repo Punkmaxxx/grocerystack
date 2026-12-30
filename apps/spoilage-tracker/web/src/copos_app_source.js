@@ -8,7 +8,7 @@ import {
 export async function loadAppCatalogItems(env) {
   const [dbs, res] = await Promise.all([
     env.DB.prepare(
-      `SELECT slug, label, sort_order FROM inventory_databases WHERE deleted = 0 ORDER BY sort_order, label COLLATE NOCASE`
+      `SELECT slug, label, sort_order FROM inventory_databases WHERE deleted = 0 ORDER BY label COLLATE NOCASE, slug`
     ).all(),
     env.DB.prepare(
       `SELECT p.*, d.label AS source_db, d.sort_order AS db_sort_order

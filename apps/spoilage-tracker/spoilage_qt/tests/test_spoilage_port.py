@@ -1066,7 +1066,7 @@ class WorkflowDesktopTests(CloudWindowCase):
         make_stock_ref_db(self.ref / "produce.db", [
             ("4011", "Bananas", "Dole", "Produce", "1 lb"),
         ])
-        (self.ref / "order.json").write_text(json.dumps(["Dairy", "Produce"]),
+        (self.ref / "order.json").write_text(json.dumps(["Produce", "Dairy"]),
                                              encoding="utf-8")
         self.session_path.write_text(json.dumps({
             "base_url": "https://workflow.example.invalid",

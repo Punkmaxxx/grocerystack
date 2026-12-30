@@ -484,7 +484,7 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
     const users = [];
     for (const row of (res.results || [])) users.push(publicWorkflowUser(await userWithAisles(env, row)));
     const dbs = await env.DB.prepare(
-      "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY sort_order, label COLLATE NOCASE"
+      "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY label COLLATE NOCASE, slug"
     ).all();
     return json({
       users,

@@ -398,7 +398,7 @@ class CoposPopulateDialog(tk.Toplevel):
         self.geometry("960x510")
         self.minsize(860, 460)
         self.can_edit_meta = bool(app._workflow_perm("canEditProductMetadata", True))
-        self.labels = list(app._workflow_allowed_labels(app.registry.list_labels()))
+        self.labels = list(app._workflow_allowed_labels(sorted(app.registry.list_labels(), key=str.casefold)))
         if app.label and app.label not in self.labels and app._workflow_access_label(app.label) != "none":
             self.labels.append(app.label)
         if not self.labels:

@@ -367,29 +367,15 @@ def load_local_catalog(barcode_dir: str) -> dict:
     if not os.path.isdir(barcode_dir):
         raise FileNotFoundError(f"database path not found: {barcode_dir}")
     db_files = sorted(glob.glob(os.path.join(barcode_dir, "*.db")))
-    # order.json (barcode-inventory saved display order) if present
-    saved_order: list[str] = []
-    order_path = os.path.join(barcode_dir, "order.json")
-    if os.path.isfile(order_path):
-        try:
-            with open(order_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, list):
-                saved_order = [nz.clean_text(x) for x in data if isinstance(x, str)]
-        except (OSError, ValueError):
-            saved_order = []
-    by_slug = {}
-    for path in db_files:
-        stem = os.path.splitext(os.path.basename(path))[0]
-        by_slug[_slug(display_label(stem))] = path
-    ordered_paths: list[str] = []
-    for label in saved_order:
-        p = by_slug.pop(_slug(label), None)
-        if p and p not in ordered_paths:
-            ordered_paths.append(p)
-    for path in db_files:
-        if path not in ordered_paths:
-            ordered_paths.append(path)
+    # Database dropdowns/scopes are alphabetical (case-insensitive); legacy
+    # order.json saved ordering is ignored.
+    ordered_paths = sorted(
+        db_files,
+        key=lambda path: (
+            display_label(os.path.splitext(os.path.basename(path))[0]).casefold(),
+            os.path.basename(path).casefold(),
+        ),
+    )
 
     rows: list[dict] = []
     databases: list[dict] = []

@@ -295,7 +295,7 @@ async function loadAllRows(env) {
      ORDER BY p.last_scanned_at DESC, d.sort_order ASC, d.label COLLATE NOCASE ASC, p.upc ASC`
   ).all();
   const dbs = await env.DB.prepare(
-    "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY sort_order, label COLLATE NOCASE"
+    "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY label COLLATE NOCASE, slug"
   ).all();
   const labels = {};
   for (const d of dbs.results || []) labels[d.slug] = d.label;
@@ -328,7 +328,7 @@ export async function handleEnrichPreview(request, env, auth = null) {
   if (auth) rows = rows.filter((r) => canAccessAisle(auth, r.db_slug, "read"));
   const labels = {};
   const dbsRes = await env.DB.prepare(
-    "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY sort_order, label COLLATE NOCASE"
+    "SELECT slug, label FROM inventory_databases WHERE deleted = 0 ORDER BY label COLLATE NOCASE, slug"
   ).all();
   let allDbs = (dbsRes.results || []).map((d) => ({ slug: d.slug, label: d.label || d.slug }));
   if (auth) allDbs = allDbs.filter((d) => canAccessAisle(auth, d.slug, "read"));

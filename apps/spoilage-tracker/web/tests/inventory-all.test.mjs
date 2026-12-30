@@ -68,6 +68,7 @@ test("inventory state exposes combined read-only All databases view", async () =
   assert.equal(data.rev, 7);
   assert.equal(data.databases.length, 2);
   assert.ok(calls.some((c) => c.sql.includes("JOIN inventory_databases d ON d.slug = p.db_slug")));
+  assert.ok(calls.some((c) => c.sql.includes("FROM inventory_databases d") && c.sql.includes("ORDER BY d.label COLLATE NOCASE")));
 });
 
 test("inventory state counts manually populated rows as identified", async () => {

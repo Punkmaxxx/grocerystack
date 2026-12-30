@@ -496,6 +496,17 @@ class TestRegistryAndDatabases(QtInventoryCase):
         self.assertFalse(w._switch_db("Default"))  # already current
         self.assertTrue((self.dbdir / "aisle-a.db").is_file())
 
+    def test_database_dropdown_is_sorted_alphabetically(self):
+        w = self.make_window()
+        for label in ("Zebra", "Alpha", "Middle"):
+            ok, _ = w.create_database(label)
+            self.assertTrue(ok)
+        # Even with a legacy custom saved order, dropdown menus sort A-Z.
+        w.registry.set_order(["Middle", "Zebra", "Alpha", "Default"])
+        w.refresh_db_choices()
+        items = [w.db_combo.itemText(i) for i in range(w.db_combo.count())]
+        self.assertEqual(items, ["All databases", "Alpha", "Default", "Middle", "Zebra"])
+
     def test_edit_databases_dialog_reorder_and_info(self):
         w = self.make_window()
         w.create_database("Alpha")
@@ -2252,7 +2263,7 @@ class TestWorkflowIntegration(QtInventoryCase):
         self.assertEqual(w.db_combo.currentText(), "Default")
         self.assertEqual(list(w.db_combo.itemText(i)
                               for i in range(w.db_combo.count())),
-                              ["All databases", "Default", "Dairy"])
+                              ["All databases", "Dairy", "Default"])
         self.assertTrue(w.new_db_btn.isEnabled())
 
         sam = wf_identity("staff", "sam", "Sam Staff", restricted=True,
@@ -2287,7 +2298,7 @@ class TestWorkflowIntegration(QtInventoryCase):
         self.assertTrue(w.live_btn.isEnabled())
         self.assertEqual(list(w.db_combo.itemText(i)
                               for i in range(w.db_combo.count())),
-                              ["All databases", "Default", "Dairy"])
+                              ["All databases", "Dairy", "Default"])
 
     def test_open_workflow_ui_passes_contract_and_reuses_window(self):
         ada = wf_identity("admin", "ada", "Ada Admin")

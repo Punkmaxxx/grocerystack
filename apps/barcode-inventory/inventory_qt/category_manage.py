@@ -66,7 +66,7 @@ def local_category_usage_counts(app) -> tuple[dict[str, int], list[str]]:
     totals: dict[str, int] = {}
     details: list[str] = []
     current_slug = _current_slug(app)
-    for label_name in app.registry.list_labels():
+    for label_name in sorted(app.registry.list_labels(), key=str.casefold):
         try:
             if idb.slugify(label_name) == current_slug:
                 db = app.db
@@ -97,7 +97,7 @@ def _category_names_and_totals(app):
     seen = {n.lower() for n in names}
     current_slug = _current_slug(app)
     live = bool(getattr(app, "live_mode", False))
-    for label_name in app.registry.list_labels():
+    for label_name in sorted(app.registry.list_labels(), key=str.casefold):
         try:
             if idb.slugify(label_name) == current_slug and not live:
                 db = app.db
@@ -210,7 +210,7 @@ def rename_category(app, old: str, new: str) -> tuple[bool, str]:
     updated = 0
     per_db: list[str] = []
     current_slug = _current_slug(app)
-    for label_name in app.registry.list_labels():
+    for label_name in sorted(app.registry.list_labels(), key=str.casefold):
         try:
             if idb.slugify(label_name) == current_slug and not getattr(app, "live_mode", False):
                 db = app.db

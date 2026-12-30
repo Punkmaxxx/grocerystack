@@ -2126,7 +2126,7 @@ class ScannerApp:
         except Exception:
             self.workflow_identity = None
         if self.workflow_identity:
-            allowed_wf = self._workflow_allowed_labels(self.registry.list_labels())
+            allowed_wf = self._workflow_allowed_labels(sorted(self.registry.list_labels(), key=str.casefold))
             if allowed_wf and self.label not in allowed_wf:
                 self.label = allowed_wf[0]
         self._init_cloud_agent(db_path, sync_background)
@@ -3075,7 +3075,7 @@ class ScannerApp:
             self._log("Select at least one product row first.")
             return
         current_slug = self._current_slug()
-        labels = [lbl for lbl in self.registry.list_labels()
+        labels = [lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
                   if slugify(lbl) != current_slug]
         if not labels:
             self._log("No other aisle database exists yet — create one with Edit databases first.")
@@ -3138,7 +3138,7 @@ class ScannerApp:
             return {"moved": 0, "failed": 0, "errors": ["No products selected"]}
         current_slug = self._current_slug()
         target_slug = slugify(target_label)
-        labels = self.registry.list_labels()
+        labels = sorted(self.registry.list_labels(), key=str.casefold)
         target_match = next((lbl for lbl in labels if slugify(lbl) == target_slug), None)
         if not target_match or target_slug == current_slug:
             msg = f"Choose another existing aisle database (not '{self.label}')."
@@ -3228,7 +3228,7 @@ class ScannerApp:
         totals: dict[str, int] = {}
         details: list[str] = []
         current_slug = self._current_slug()
-        for label in self.registry.list_labels():
+        for label in sorted(self.registry.list_labels(), key=str.casefold):
             try:
                 if slugify(label) == current_slug:
                     db = self.db
@@ -3276,7 +3276,7 @@ class ScannerApp:
         updated = 0
         per_db: list[str] = []
         current_slug = self._current_slug()
-        for label in self.registry.list_labels():
+        for label in sorted(self.registry.list_labels(), key=str.casefold):
             try:
                 if slugify(label) == current_slug and not self.live_mode:
                     db = self.db
@@ -3457,7 +3457,7 @@ class ScannerApp:
             # Include category names present on product rows but missing from
             # the registry so they can be renamed/cleaned up too.
             current_slug = self._current_slug()
-            for label in self.registry.list_labels():
+            for label in sorted(self.registry.list_labels(), key=str.casefold):
                 try:
                     if slugify(label) == current_slug and not self.live_mode:
                         db = self.db
@@ -3744,7 +3744,7 @@ class ScannerApp:
     def _resume_pending_lookups(self) -> None:
         """Reload unfinished per-database lookup queues from the DB files."""
         resumed = 0
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         cur_slug = self._current_slug()
         if cur_slug not in {slugify(lbl) for lbl in labels}:
             labels.append(self.label)
@@ -3788,7 +3788,7 @@ class ScannerApp:
     def _collect_all_database_rows(self) -> list[dict]:
         """Load every active database's products into one combined read-only list."""
         rows: list[dict] = []
-        labels = self._workflow_allowed_labels(self.registry.list_labels())
+        labels = self._workflow_allowed_labels(sorted(self.registry.list_labels(), key=str.casefold))
         if self.label not in labels and self._workflow_access_label(self.label) != "none":
             labels.append(self.label)
         cur_slug = self._current_slug()
@@ -3876,7 +3876,7 @@ class ScannerApp:
         if getattr(self, "_workflow_switching", False):
             return
         ident = getattr(self, "workflow_identity", None)
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         allowed = self._workflow_allowed_labels(labels)
         if switch and allowed and self.label not in allowed and not getattr(self, "_all_databases_mode", False):
             self._workflow_switching = True
@@ -4047,7 +4047,7 @@ class ScannerApp:
         self._log("Showing all databases (view only) — select a specific database to scan or edit.")
 
     def _refresh_db_choices(self) -> None:
-        all_labels = list(self.registry.list_labels())
+        all_labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         labels = self._workflow_allowed_labels(all_labels)
         if not labels and self._workflow_access_label(self.label) != "none":
             labels = [self.label]
@@ -4351,7 +4351,7 @@ class ScannerApp:
         except Exception:
             pass
         desired = preferred or self.label
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         label = None
         if desired in labels:
             label = desired
@@ -4844,7 +4844,7 @@ class ScannerApp:
                 self._schedule_live_refresh(15000)
                 return
             self._refresh_db_choices()
-            labels = list(self.registry.list_labels())
+            labels = list(sorted(self.registry.list_labels(), key=str.casefold))
             if self.label not in labels:
                 old_slug = slugify(self.label)
                 pick = next((l for l in labels if slugify(l) == old_slug), None) or                     ("Default" if "Default" in labels else (labels[0] if labels else "Default"))
@@ -4984,7 +4984,7 @@ class ScannerApp:
                 pass
             self.registry = live_reg
             self.category_reg = CategoryRegistry(base_dir=live_reg.base_dir)
-            labels = list(live_reg.list_labels())
+            labels = list(sorted(live_reg.list_labels(), key=str.casefold))
             pick = next((l for l in labels if slugify(l) == old_slug), None) or \
                 ("Default" if "Default" in labels else (labels[0] if labels else "Default"))
             self.label = pick
@@ -5030,7 +5030,7 @@ class ScannerApp:
                 pass
             self.registry = self._local_registry
             self.category_reg = CategoryRegistry(base_dir=self.registry.base_dir)
-            labels = list(self.registry.list_labels())
+            labels = list(sorted(self.registry.list_labels(), key=str.casefold))
             pick = next((l for l in labels if slugify(l) == old_slug), None) or \
                 ("Default" if "Default" in labels else (labels[0] if labels else "Default"))
             self.label = pick
@@ -5582,7 +5582,7 @@ class ScannerApp:
             reg = self.registry if same_registry else DatabaseRegistry(base_dir=base_dir)
             if not reg.exists(label):
                 # fall back to any label with matching slug
-                match = next((l for l in reg.list_labels() if slugify(l) == db_slug), None)
+                match = next((l for l in sorted(reg.list_labels(), key=str.casefold) if slugify(l) == db_slug), None)
                 if not match:
                     return None, ""
                 label = match
@@ -5951,7 +5951,7 @@ class ScannerApp:
     def data_quality_rows(self) -> list[dict]:
         """Combined active rows from every local aisle database (read-only)."""
         rows = self._collect_all_database_rows()
-        labels = {slugify(lbl): lbl for lbl in self.registry.list_labels()}
+        labels = {slugify(lbl): lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)}
         cur_slug = self._current_slug()
         labels.setdefault(cur_slug, self.label)
         out: list[dict] = []
@@ -5985,7 +5985,7 @@ class ScannerApp:
                     if slug == current_slug:
                         db, is_current = self.db, True
                     else:
-                        label = next((lbl for lbl in self.registry.list_labels()
+                        label = next((lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
                                       if slugify(lbl) == slug), display_label(slug))
                         if not self.registry.exists(label):
                             errors.append(f"{slug}: database not found")
@@ -6053,7 +6053,7 @@ class ScannerApp:
             # Data quality is opened from a specific DB; return to that view.
             self._all_databases_mode = False
             self._set_all_databases_controls(False)
-        target_label = next((lbl for lbl in self.registry.list_labels()
+        target_label = next((lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
                              if slugify(lbl) == db_slug), display_label(db_slug))
         if slugify(self.label) != db_slug and self.registry.exists(target_label):
             self._switch_db(target_label)

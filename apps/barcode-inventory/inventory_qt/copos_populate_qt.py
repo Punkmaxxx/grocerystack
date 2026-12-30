@@ -439,7 +439,7 @@ class CoposPopulateDialog(QDialog):
         self.can_edit_meta = bool(perm_fn("canEditProductMetadata", True)) if callable(perm_fn) else True
         allowed_fn = getattr(app, "_workflow_allowed_labels", None)
         access_fn = getattr(app, "_workflow_access_label", None)
-        raw_labels = list(app.registry.list_labels())
+        raw_labels = list(sorted(app.registry.list_labels(), key=str.casefold))
         self.labels = list(allowed_fn(raw_labels)) if callable(allowed_fn) else raw_labels
         app_label = getattr(app, "label", "")
         if app_label and app_label not in self.labels:

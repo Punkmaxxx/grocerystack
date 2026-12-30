@@ -55,7 +55,7 @@ def app_db_slug(label: str) -> str:
 def _labels_for(app) -> dict[str, str]:
     labels: dict[str, str] = {}
     try:
-        for lbl in app.registry.list_labels():
+        for lbl in sorted(app.registry.list_labels(), key=str.casefold):
             labels[app_db_slug(lbl)] = lbl
     except Exception:
         pass
@@ -211,7 +211,7 @@ def apply_proposals_fallback(app, proposals, allowed_categories=None) -> dict:
     errors: list[str] = []
     handles: dict[str, tuple] = {}
     registry = getattr(app, "registry", None)
-    labels = list(registry.list_labels()) if registry is not None else []
+    labels = list(sorted(registry.list_labels(), key=str.casefold)) if registry is not None else []
     current_slug = app_db_slug(getattr(app, "label", "") or "")
     current_dirty = False
     try:
@@ -685,7 +685,7 @@ class DataQualityDialog(QDialog):
             self._notify("Move to aisle", "Choose a different destination database.",
                          kind="error", status=self.dup_status)
             return None
-        labels = list(self.app.registry.list_labels())
+        labels = list(sorted(self.app.registry.list_labels(), key=str.casefold))
         dest_match = next((lbl for lbl in labels if app_db_slug(lbl) == dest_slug), None)
         if not dest_match or not self.app.registry.exists(dest_match):
             self._notify("Move to aisle",
@@ -745,7 +745,7 @@ class DataQualityDialog(QDialog):
         if not entry:
             return None
         row = entry["row"]
-        labels = [lbl for lbl in self.app.registry.list_labels()
+        labels = [lbl for lbl in sorted(self.app.registry.list_labels(), key=str.casefold)
                   if app_db_slug(lbl) != row["db_slug"] and self.app.registry.exists(lbl)]
         if not labels:
             self._notify("Move to aisle", "No other aisle database is available.",
@@ -763,7 +763,7 @@ class DataQualityDialog(QDialog):
         row = entry["row"]
         slug = row["db_slug"]
         upc = row["upc"]
-        labels = list(self.app.registry.list_labels())
+        labels = list(sorted(self.app.registry.list_labels(), key=str.casefold))
         src_is_current = (slug == app_db_slug(self.app.label))
         if src_is_current:
             src_db = self.app.db

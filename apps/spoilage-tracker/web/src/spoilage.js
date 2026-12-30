@@ -422,7 +422,7 @@ export async function handleMeta(env) {
     `SELECT source, COUNT(*) AS count, MIN(sort_order) AS ord
      FROM reference_products
      GROUP BY source
-     ORDER BY ord, source`).all();
+     ORDER BY source COLLATE NOCASE`).all();
   const labels = (res.results || []).map((r) => ({
     label: r.source || "", count: Number(r.count || 0),
   }));

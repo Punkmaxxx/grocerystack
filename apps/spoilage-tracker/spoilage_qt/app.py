@@ -658,7 +658,7 @@ class SpoilageMainWindow(QMainWindow):
 
     # ── reference databases / filtering / table ──────────────────────
     def _refresh_source_choices(self) -> None:
-        labels = list(self.catalog.labels)
+        labels = sorted(self.catalog.labels, key=str.casefold)
         ident = getattr(self, "workflow_identity", None)
         if ident:
             allowed = [lbl for lbl in labels
@@ -853,7 +853,7 @@ class SpoilageMainWindow(QMainWindow):
     # ── preferences dialog + application ─────────────────────────────
     def _open_settings(self):
         try:
-            aisles = list(self.catalog.labels)
+            aisles = sorted(self.catalog.labels, key=str.casefold)
         except Exception:
             aisles = []
         dlg = SettingsDialog(

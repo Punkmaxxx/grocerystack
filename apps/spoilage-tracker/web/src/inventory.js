@@ -86,7 +86,7 @@ async function dbList(env) {
      LEFT JOIN inventory_products p ON p.db_slug = d.slug AND p.deleted = 0
      WHERE d.deleted = 0
      GROUP BY d.slug
-     ORDER BY d.sort_order, d.label COLLATE NOCASE`).all();
+     ORDER BY d.label COLLATE NOCASE, d.slug`).all();
   return (res.results || []).map((r) => ({
     slug: r.slug, label: r.label, sort_order: Number(r.sort_order || 0),
     count: Number(r.count || 0), units: Number(r.units || 0),

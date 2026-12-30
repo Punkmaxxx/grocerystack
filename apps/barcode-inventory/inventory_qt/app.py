@@ -194,7 +194,7 @@ def online_lookup_provider(code: str):
 def ensure_demo_databases(databases_dir: Path) -> bool:
     """Seed a safe synthetic demo when the databases folder has no labels."""
     registry = idb.DatabaseRegistry(base_dir=databases_dir)
-    if registry.list_labels():
+    if sorted(registry.list_labels(), key=str.casefold):
         return False
     registry.base_dir.mkdir(parents=True, exist_ok=True)
     demo = registry.open("Default")
@@ -291,7 +291,7 @@ class InventoryMainWindow(QMainWindow):
             if label:
                 self.label = idb.display_label(idb.slugify(label))
             else:
-                labels = self.registry.list_labels()
+                labels = sorted(self.registry.list_labels(), key=str.casefold)
                 saved_db = None
                 if self._prefs is not None:
                     saved_db = self._prefs.value("ui/inventory/database")
@@ -304,7 +304,7 @@ class InventoryMainWindow(QMainWindow):
                     self.label = "Default" if "Default" in labels else (
                         labels[0] if labels else "Default")
             if self.workflow_identity:
-                allowed_wf = self._workflow_allowed_labels(self.registry.list_labels())
+                allowed_wf = self._workflow_allowed_labels(sorted(self.registry.list_labels(), key=str.casefold))
                 if allowed_wf and self.label not in allowed_wf:
                     self.label = allowed_wf[0]
             self.db = self._open_label_db(self.label)
@@ -978,7 +978,7 @@ class InventoryMainWindow(QMainWindow):
             empty.setEnabled(False)
             return
         try:
-            existing = set(self.registry.list_labels())
+            existing = set(sorted(self.registry.list_labels(), key=str.casefold))
         except Exception:  # noqa: BLE001
             existing = set()
         for label in recent:
@@ -1020,7 +1020,7 @@ class InventoryMainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             lines.append(f"Database totals unavailable: {exc}")
         try:
-            labels = self.registry.list_labels()
+            labels = sorted(self.registry.list_labels(), key=str.casefold)
             lines.append(f"Labeled databases ({len(labels)}): {', '.join(labels)}")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"Registry unavailable: {exc}")
@@ -1072,7 +1072,7 @@ class InventoryMainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _open_settings(self):
         try:
-            aisles = list(self.registry.list_labels())
+            aisles = list(sorted(self.registry.list_labels(), key=str.casefold))
         except Exception:
             aisles = []
         dlg = SettingsDialog(
@@ -1129,7 +1129,7 @@ class InventoryMainWindow(QMainWindow):
         return idb.slugify(self.label)
 
     def _refresh_db_choices(self) -> None:
-        all_labels = list(self.registry.list_labels())
+        all_labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         labels = self._workflow_allowed_labels(all_labels)
         if not labels and self._workflow_access_label(self.label) != "none":
             labels = [self.label]
@@ -1487,7 +1487,7 @@ class InventoryMainWindow(QMainWindow):
         if getattr(self, "_workflow_switching", False):
             return
         ident = getattr(self, "workflow_identity", None)
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         allowed = self._workflow_allowed_labels(labels)
         if (switch and ident and allowed and self.label not in allowed
                 and not self._is_all_databases()):
@@ -1788,7 +1788,7 @@ class InventoryMainWindow(QMainWindow):
         except Exception:
             pass
         desired = preferred or self.label
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         label = None
         if desired in labels:
             label = desired
@@ -1844,7 +1844,7 @@ class InventoryMainWindow(QMainWindow):
     def _collect_all_database_rows(self) -> list[dict]:
         """Load every workflow-allowed database's products into one list."""
         rows: list[dict] = []
-        labels = self._workflow_allowed_labels(self.registry.list_labels())
+        labels = self._workflow_allowed_labels(sorted(self.registry.list_labels(), key=str.casefold))
         if (self.label not in labels
                 and self._workflow_access_label(self.label) != "none"):
             labels = [self.label, *labels]
@@ -2027,7 +2027,7 @@ class InventoryMainWindow(QMainWindow):
     def _resume_pending_lookups(self) -> None:
         """Reload unfinished per-database lookup queues from the DB files."""
         resumed = 0
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         cur_slug = self._current_slug()
         if cur_slug not in {idb.slugify(lbl) for lbl in labels}:
             labels.append(self.label)
@@ -2108,7 +2108,7 @@ class InventoryMainWindow(QMainWindow):
             reg = (self.registry if same_registry
                    else idb.DatabaseRegistry(base_dir=base_dir))
             if not reg.exists(label):
-                match = next((lbl for lbl in reg.list_labels()
+                match = next((lbl for lbl in sorted(reg.list_labels(), key=str.casefold)
                               if idb.slugify(lbl) == db_slug), None)
                 if not match:
                     return None, ""
@@ -2305,7 +2305,7 @@ class InventoryMainWindow(QMainWindow):
             self._schedule_live_refresh(15000)
             return None
         self._refresh_db_choices()
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         if self.label not in labels:
             old_slug = idb.slugify(self.label)
             pick = next((l for l in labels if idb.slugify(l) == old_slug), None) or (
@@ -2752,7 +2752,7 @@ class InventoryMainWindow(QMainWindow):
                 pass
             self.registry = live_reg
             self.category_reg = idb.CategoryRegistry(base_dir=live_reg.base_dir)
-            labels = list(live_reg.list_labels())
+            labels = list(sorted(live_reg.list_labels(), key=str.casefold))
             pick = next((l for l in labels if idb.slugify(l) == old_slug), None) or (
                 "Default" if "Default" in labels
                 else (labels[0] if labels else "Default"))
@@ -2794,7 +2794,7 @@ class InventoryMainWindow(QMainWindow):
             pass
         self.registry = self._local_registry
         self.category_reg = idb.CategoryRegistry(base_dir=self.registry.base_dir)
-        labels = list(self.registry.list_labels())
+        labels = list(sorted(self.registry.list_labels(), key=str.casefold))
         pick = next((l for l in labels if idb.slugify(l) == old_slug), None) or (
             "Default" if "Default" in labels
             else (labels[0] if labels else "Default"))
@@ -3993,7 +3993,7 @@ class InventoryMainWindow(QMainWindow):
             self._log("Select at least one product row first.")
             return None
         current_slug = self._current_slug()
-        labels = [lbl for lbl in self.registry.list_labels()
+        labels = [lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
                   if idb.slugify(lbl) != current_slug]
         if not labels:
             self._log("No other aisle database exists yet — create one with "
@@ -4016,7 +4016,7 @@ class InventoryMainWindow(QMainWindow):
             return {"moved": 0, "failed": 0, "errors": ["No products selected"]}
         current_slug = self._current_slug()
         target_slug = idb.slugify(target_label)
-        labels = self.registry.list_labels()
+        labels = sorted(self.registry.list_labels(), key=str.casefold)
         target_match = next((lbl for lbl in labels
                              if idb.slugify(lbl) == target_slug), None)
         if not target_match or target_slug == current_slug:
@@ -4579,9 +4579,9 @@ class InventoryMainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def collect_all_database_rows(self) -> list[dict]:
         rows: list[dict] = []
-        labels = {idb.slugify(lbl): lbl for lbl in self.registry.list_labels()}
+        labels = {idb.slugify(lbl): lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)}
         labels.setdefault(self._current_slug(), self.label)
-        for label in self.registry.list_labels():
+        for label in sorted(self.registry.list_labels(), key=str.casefold):
             slug = idb.slugify(label)
             if slug == self._current_slug():
                 db = self.db
@@ -4604,13 +4604,13 @@ class InventoryMainWindow(QMainWindow):
 
     def data_quality_report(self) -> dict:
         rows = self.collect_all_database_rows()
-        labels = {idb.slugify(lbl): lbl for lbl in self.registry.list_labels()}
+        labels = {idb.slugify(lbl): lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)}
         labels.setdefault(self._current_slug(), self.label)
         return dq.analyze_products(rows, labels)
 
     def data_quality_cross_aisle_proposals(self) -> list[dict]:
         rows = self.collect_all_database_rows()
-        labels = {idb.slugify(lbl): lbl for lbl in self.registry.list_labels()}
+        labels = {idb.slugify(lbl): lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)}
         labels.setdefault(self._current_slug(), self.label)
         return dq.build_cross_aisle_preview(
             rows, labels=labels,
@@ -4639,7 +4639,7 @@ class InventoryMainWindow(QMainWindow):
                         db, is_current = self.db, True
                     else:
                         label_txt = next(
-                            (lbl for lbl in self.registry.list_labels()
+                            (lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
                              if idb.slugify(lbl) == slug),
                             idb.display_label(slug))
                         if not self.registry.exists(label_txt):
@@ -4703,7 +4703,7 @@ class InventoryMainWindow(QMainWindow):
             self._update_window_title()
             self._update_queue_status()
         target_label = next(
-            (lbl for lbl in self.registry.list_labels()
+            (lbl for lbl in sorted(self.registry.list_labels(), key=str.casefold)
              if idb.slugify(lbl) == db_slug),
             idb.display_label(db_slug))
         if idb.slugify(self.label) != db_slug and self.registry.exists(target_label):

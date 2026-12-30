@@ -182,24 +182,11 @@ class AppCatalogSource:
             if name.lower().endswith(".db") and os.path.isfile(os.path.join(self.databases_dir, name)):
                 db_files.append(name)
         labels = {_slugify(_display_label(os.path.splitext(n)[0])): n for n in db_files}
-        ordered_slugs: list[str] = []
-        order_path = os.path.join(self.databases_dir, "order.json")
-        if os.path.isfile(order_path):
-            try:
-                with open(order_path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                if isinstance(data, list):
-                    for label in data:
-                        if isinstance(label, str):
-                            slug = _slugify(label)
-                            if slug in labels and slug not in ordered_slugs:
-                                ordered_slugs.append(slug)
-            except (OSError, ValueError):
-                pass
-        for name in db_files:
-            slug = _slugify(_display_label(os.path.splitext(name)[0]))
-            if slug not in ordered_slugs:
-                ordered_slugs.append(slug)
+        # Alphabetical database labels for dropdowns/sources; order.json ignored.
+        ordered_slugs = sorted(
+            labels,
+            key=lambda slug: (_display_label(labels[slug][:-3]).casefold(), slug),
+        )
         return [(slug, labels[slug]) for slug in ordered_slugs if slug in labels]
 
     def _load(self) -> None:

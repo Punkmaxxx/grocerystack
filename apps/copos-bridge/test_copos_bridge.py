@@ -523,6 +523,14 @@ class ExportTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_catalog_databases_sorted_alphabetically_regardless_of_saved_order(self):
+        with open(os.path.join(self.bdir, "order.json"), "w", encoding="utf-8") as fh:
+            json.dump(["Dairy", "Chips"], fh)
+        cat = tr.load_local_catalog(self.bdir)
+        self.assertEqual([d["label"] for d in cat["databases"]], ["Chips", "Dairy"])
+        self.assertEqual([os.path.basename(p) for p in cat["database_files"]],
+                         ["chips.db", "dairy.db"])
+
     def test_catalog_and_export_rows(self):
         self.assertEqual(len(self.catalog["databases"]), 2)
         self.assertEqual(self.catalog["databases"][0]["label"], "Chips")

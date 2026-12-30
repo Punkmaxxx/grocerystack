@@ -56,7 +56,11 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
-## Default auto-add check covers every aisle + PLU aliases (2026-12-29 — latest)
+## Alphabetical database dropdowns (2026-12-29 — latest)
+
+- **Spoilage & shared catalogs:** desktop Tk (`spoilage_app.py::_refresh_source_choices`) and Qt (`spoilage_qt/app.py` source filter + move-to-aisle chooser) sort `catalog.labels` case-insensitively for dropdowns while `ReferenceCatalog` keeps its load order for lookup/CLI parity. Web `/spoilage/` `/api/spoilage/meta`/`/api/meta` labels now `ORDER BY source COLLATE NOCASE`; shared `/inventory/`/CoPOS DB lists sort `label COLLATE NOCASE` (inventory, data-quality, bridge catalog, app-source/sim, users/workflow/sync).
+- **Tests/deploy:** spoilage Tk **72/72**, spoilage Qt **59/59** (workflow test now feeds reversed `order.json` and expects alphabetical `Dairy, Produce`), web **163/163** (slim **115/115**), copos-bridge **72/72**, copos-sim **44/44**. Worker **`REDACTED-DEPLOYMENT-ID`**, shell unchanged **`spoilage-tracker-shell-v79`** (no public asset change), `/api/health` 200. No D1 migration.
+## Default auto-add check covers every aisle + PLU aliases (2026-12-29)
 
 - **No Default duplicates for existing aisle products:** `movement_defaults.catalog_existing_keys` now adds scale-style PLU cross-check aliases (`plu_crosscheck_plu_keys`) for existing zero-padded unmatched (`not_found` / empty-title) aisle products, and `build_new_items` checks candidate movement codes against both their canonical key and PLU aliases (symmetric in web `buildDefaultNewItems`). A movement UPC already present in any aisle database — including via PLU reference or when that database is outside the selected update scope — is never imported as a new Default product; only genuinely unmatched numeric codes are staged in `default` for manual sorting.
 - **Tests/deploy:** copos-bridge **71/71** (9 skipped; new `test_daily_movement_default_new_skips_plu_match_in_out_of_scope_database`), web **163/163** (new `daily movement does not add a PLU match already in an out-of-scope aisle to Default`; slim **115/115**). Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v79`**, `/api/health` 200. No D1 migration; no production rows written.
