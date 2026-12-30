@@ -1134,8 +1134,8 @@ function effectivePermissions() {
       el.qtyMinusBtn.disabled = count === 0 || !canQty || p.canRemoveStock === false || state.bulkBusy;
       el.qtyMinusBtn.title = p.canRemoveStock === false ? "Your permission level cannot remove stock"
         : (!canQty ? "Your permission level cannot amend inventory quantities"
-        : (count > 1 ? `Subtract 1 from quantity on hand for all ${count} selected products`
-          : "Subtract 1 from quantity on hand for the selected product");
+          : (count > 1 ? `Subtract 1 from quantity on hand for all ${count} selected products`
+            : "Subtract 1 from quantity on hand for the selected product"));
     }
     if (el.bulkQtyBtn) {
       el.bulkQtyBtn.disabled = count === 0 || !canQty || state.bulkBusy;
