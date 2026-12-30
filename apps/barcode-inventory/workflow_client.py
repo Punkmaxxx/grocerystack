@@ -25,6 +25,139 @@ TASK_STATUSES = ("open", "in_progress", "blocked", "done")
 TASK_PRIORITIES = ("low", "normal", "high", "urgent")
 ACCESS_LEVELS = ("none", "read", "write", "manage")
 
+# Canonical per-user permission catalog.  Role defaults mirror the web
+# Worker's ``PERMISSION_CATALOG``; individual overrides can flip any toggle.
+PERMISSION_CATALOG = (
+    {"key": "canRead", "label": "View app data & catalogs", "group": "Basic",
+     "description": "Open inventory and spoilage data, search and inspect products.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": True}},
+    {"key": "canExport", "label": "Export CSV / JSON", "group": "Basic",
+     "description": "Download products, spoilage entries and reports.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": True}},
+    {"key": "canCreateProducts", "label": "Create new products", "group": "Inventory",
+     "description": "Add products manually, auto-create new scanned products, CoPOS populate/import and audit-product additions.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canWriteInventory", "label": "Add / count inventory stock", "group": "Inventory",
+     "description": "Scan known products, add stock, adjust counts and edit quantities upward.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canAmendInventory", "label": "Amend stock quantities", "group": "Inventory",
+     "description": "Use stock amendment / Live Mode inventory-editing tools.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canRemoveStock", "label": "Remove stock", "group": "Inventory",
+     "description": "Decrease stock quantities (minus qty, bulk decrease, throw away spoilage units).",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canResetStock", "label": "Reset / override stock", "group": "Inventory",
+     "description": "Zero stock or override counted totals (audit inventory/stock counts, inventory check total reset).",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canEditProductMetadata", "label": "Edit product details", "group": "Inventory",
+     "description": "Change title, brand, vendor, category, size, SRP/cost and flags; move products between aisles.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canDeleteInventory", "label": "Delete products", "group": "Inventory",
+     "description": "Delete product records from inventory databases (restorable via undo/history).",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canRelookup", "label": "Re-lookup products online", "group": "Inventory",
+     "description": "Refresh product metadata from online lookup sources.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canImportData", "label": "Import / populate data (CoPOS)", "group": "Inventory",
+     "description": "Populate or import products, stock and movement data from CoPOS/bridge tools.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canManageDatabases", "label": "Manage aisle databases", "group": "Destructive admin",
+     "description": "Create, rename, reorder, copy, clear or delete aisle databases.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canAddCategory", "label": "Manage categories", "group": "Destructive admin",
+     "description": "Add, rename or delete categories and apply category changes.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canSyncWrite", "label": "Sync / cloud data writes", "group": "Destructive admin",
+     "description": "Run Sync Data, overwrite catalogs from local/cloud, export sync snapshots.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canAuditCatalog", "label": "Run catalog audits", "group": "Audits",
+     "description": "Audit lost tags / product catalog shelf scans (available to read-only accounts).",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": True}},
+    {"key": "canAuditInventory", "label": "Run inventory audit override", "group": "Audits",
+     "description": "Run Barcode Inventory stock audits that override counted totals.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canAuditStock", "label": "Run spoilage stock audit", "group": "Audits",
+     "description": "Audit Spoilage Tracker dated stock lots and correct spoilage stock counts.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canWriteSpoilage", "label": "Add / edit spoilage entries", "group": "Spoilage",
+     "description": "Check in deliveries, inventory checks, back-stocker moves, edit spoilages and notes.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": False}},
+    {"key": "canDeleteSpoilage", "label": "Delete / throw away spoilage entries", "group": "Spoilage",
+     "description": "Delete entries, restore/purge trash can and discard whole lots.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canManageRecipients", "label": "Manage report recipients", "group": "Reports & workflow",
+     "description": "Edit spoilage report recipients, daily time and frequency settings.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canSendReportEmail", "label": "Send daily report email", "group": "Reports & workflow",
+     "description": "Send or mark the daily spoilage report email manually.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canManageTasks", "label": "Manage workflow tasks", "group": "Reports & workflow",
+     "description": "Create, edit, assign and delete workflow tasks.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canUseWorkflow", "label": "Use workflow inbox / tasks / notes", "group": "Reports & workflow",
+     "description": "Access shared inbox, tasks, notes and @mentions.",
+     "roles": {"admin": True, "manager": True, "staff": True, "readonly": True}},
+    {"key": "canManagePriceBatches", "label": "Manage price batches", "group": "Reports & workflow",
+     "description": "Stage, approve, apply or roll back batch price changes.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canManageCategoryChanges", "label": "Manage category changes", "group": "Reports & workflow",
+     "description": "Stage, approve or apply batch category change records.",
+     "roles": {"admin": True, "manager": True, "staff": False, "readonly": False}},
+    {"key": "canManageUsers", "label": "Manage users & permissions", "group": "Administration",
+     "description": "Create/edit users, assign roles, toggle individual permissions and per-aisle access.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+    {"key": "canManageAisles", "label": "Manage per-aisle access", "group": "Administration",
+     "description": "Change which users can see or edit each aisle database.",
+     "roles": {"admin": True, "manager": False, "staff": False, "readonly": False}},
+)
+PERMISSION_KEYS = tuple(item["key"] for item in PERMISSION_CATALOG)
+PERMISSION_ROLES = ("admin", "manager", "staff", "readonly")
+ROLE_DEFAULTS = {
+    role: {item["key"]: bool(item["roles"].get(role, False)) for item in PERMISSION_CATALOG}
+    for role in PERMISSION_ROLES
+}
+
+
+def default_permissions(role: str) -> dict:
+    """Return the role preset permission map (admin/manager/staff/readonly)."""
+    r = role if role in ROLE_DEFAULTS else "readonly"
+    return {"role": r, **ROLE_DEFAULTS[r]}
+
+
+def parse_permission_overrides(raw) -> dict:
+    """Accept a JSON string / dict of per-user overrides, keeping known bool keys."""
+    data = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: bool(val) for key, val in data.items()
+            if key in PERMISSION_KEYS and isinstance(val, bool)}
+
+
+def permissions_for(role: str, overrides=None) -> dict:
+    """Effective permission map: role preset with per-user boolean overrides."""
+    base = default_permissions(role)
+    for key, val in parse_permission_overrides(overrides).items():
+        base[key] = bool(val)
+    return base
+
+
+def permission_catalog_groups() -> list[tuple[str, list[dict]]]:
+    """Catalog entries grouped in display order for the User Editor."""
+    groups: list[tuple[str, list[dict]]] = []
+    for item in PERMISSION_CATALOG:
+        if not groups or groups[-1][0] != item["group"]:
+            groups.append((item["group"], []))
+        groups[-1][1].append(item)
+    return groups
+
 
 class WorkflowError(RuntimeError):
     def __init__(self, message: str, status: int = 0, data: dict | None = None, offline: bool = False):

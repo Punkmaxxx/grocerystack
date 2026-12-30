@@ -3850,14 +3850,9 @@ class ScannerApp:
         if key in perms:
             return bool(perms.get(key))
         role = str((ident.get("user") or {}).get("role") or "readonly")
-        if key in ("canManageDatabases", "canAddCategory", "canSyncWrite", "canManageUsers"):
-            return role == "admin"
-        if key in ("canEditProductMetadata", "canDeleteInventory", "canRelookup"):
-            return role in ("admin", "manager")
-        if key in ("canWriteInventory", "canAmendInventory", "canAuditInventory", "canWriteSpoilage"):
-            return role in ("admin", "manager", "staff")
-        if key in ("canAuditCatalog", "canRead", "canExport"):
-            return True
+        defaults = workflow_client.default_permissions(role)
+        if key in defaults:
+            return bool(defaults[key])
         return default
 
     def _workflow_write_ok(self, action: str = "", label=None) -> bool:
@@ -3915,12 +3910,15 @@ class ScannerApp:
                   self._workflow_perm("canAuditCatalog", True) and not all_view)
         set_state(getattr(self, "audit_product_btn", None),
                   self._workflow_perm("canAuditCatalog", True) and not all_view)
-        set_state(getattr(self, "inventory_audit_btn", None), write_ok and self._workflow_perm("canAuditInventory", True) and not all_view)
+        set_state(getattr(self, "inventory_audit_btn", None),
+                  write_ok and self._workflow_perm("canAuditInventory", True)
+                  and self._workflow_perm("canResetStock", True) and not all_view)
         set_state(getattr(self, "anomalies_btn", None), not all_view)
         set_state(getattr(self, "undo_btn", None), write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
         set_state(getattr(self, "data_quality_btn", None), not all_view)
         set_state(getattr(self, "copos_populate_btn", None),
-                  write_ok and self._workflow_perm("canWriteInventory", True) and not all_view)
+                  write_ok and self._workflow_perm("canWriteInventory", True)
+                  and self._workflow_perm("canImportData", True) and not all_view)
         set_state(getattr(self, "bulk_cat_btn", None),
                   write_ok and self._workflow_perm("canEditProductMetadata", True) and not all_view)
         action_perms = [
@@ -4194,6 +4192,12 @@ class ScannerApp:
         if self._guard_all_databases("run audits"):
             return
         """Toggle Audit inventory mode: popup units-on-hand per scanned item."""
+        if not self._workflow_write_ok("run audit inventory"):
+            return
+        if not self._workflow_perm("canAuditInventory", True) or not self._workflow_perm("canResetStock", True):
+            self._log("Workflow: run audit inventory blocked — your account does not "
+                      "have permission to audit/reset inventory stock.")
+            return
         new_state = not self.inventory_audit_mode
         self._clear_audit_modes(keep_inventory=new_state)
         if new_state:
@@ -5419,6 +5423,10 @@ class ScannerApp:
             return
         if not self._workflow_write_ok("scan products"):
             return
+        if not self._workflow_perm("canWriteInventory", True):
+            self._log("Workflow: scan products blocked — your account does not "
+                      "have permission to add or count inventory stock.")
+            return
         """Record one scanned/entered code (GUI thread)."""
         code = normalize_code(code)
         if not code:
@@ -5471,6 +5479,10 @@ class ScannerApp:
         # Unknown/new: write the UPC + quantity into THIS database immediately
         # (so nothing can ever disappear from the system), then queue the
         # online lookup for this database.
+        if existing is None and not self._workflow_perm("canCreateProducts", True):
+            self._log(f"Workflow: {code} not in {self.label} — scan blocked; "
+                      "your account does not have permission to create new products.")
+            return
         rec = self.db.record_scan(code, {"lookup_status": "not_found"}, [], 1)
         self._mirror_spoilage_after_stock_change(code)
         if audit_new:
@@ -5667,6 +5679,10 @@ class ScannerApp:
         if self._guard_all_databases("amend quantities"):
             return
         if not self._workflow_write_ok("amend quantities") or not self._workflow_perm("canWriteInventory"):
+            return
+        if delta < 0 and not self._workflow_perm("canRemoveStock", True):
+            self._log("Workflow: amend quantities blocked — your account does not "
+                      "have permission to remove stock.")
             return
         codes = self._selected_codes()
         if not codes:
@@ -5898,6 +5914,25 @@ class ScannerApp:
         before = self.db.get(upc)
         if before is None:
             return False, "This product is no longer in the database."
+        stock_keys = {"quantity_on_hand", "shelf_stock", "back_stock"}
+        meta_fields = [key for key in fields if key not in stock_keys]
+        if meta_fields and not self._workflow_perm("canEditProductMetadata", True):
+            return False, "Your account does not have permission to edit product details (metadata)."
+        if any(key in stock_keys for key in fields):
+            if not (self._workflow_perm("canWriteInventory", True)
+                    or self._workflow_perm("canAmendInventory", True)
+                    or self._workflow_perm("canResetStock", True)):
+                return False, "Your account does not have permission to edit inventory stock."
+            for key in stock_keys:
+                if key not in fields:
+                    continue
+                old_val = int(before.get(key) or 0)
+                new_val = int(fields.get(key) or 0)
+                if new_val < old_val and not self._workflow_perm("canRemoveStock", True):
+                    return False, "Your account does not have permission to remove stock."
+                if key == "quantity_on_hand" and new_val == 0 and old_val != 0 \
+                        and not self._workflow_perm("canResetStock", True):
+                    return False, "Your account does not have permission to reset stock."
         category = fields.get("category", "")
         if category and category not in self.category_reg.list_categories():
             return False, "Choose a category from the preset list."
@@ -5927,6 +5962,10 @@ class ScannerApp:
         if self._guard_all_databases("use Populate from CoPOS"):
             return None
         if not self._workflow_write_ok("populate from CoPOS"):
+            return None
+        if not self._workflow_perm("canImportData", True):
+            self._log("Workflow: populate from CoPOS blocked — your account does "
+                      "not have permission to import/populate data.")
             return None
         import copos_populate_ui
         return copos_populate_ui.open_copos_populate_dialog(self)
@@ -6103,6 +6142,8 @@ def main_tk(argv=None) -> int:
                              "label: --label \"Canned Goods\" (creates "
                              "databases/canned-goods.db if needed). "
                              "Default: the 'default' database.")
+    parser.add_argument("--add-upc", default=None, metavar="UPC",
+                        help="deep-link: prefill this UPC/EAN in the scan box")
     args = parser.parse_args(argv)
     if args.db and args.label:
         parser.error("--db and --label cannot be used together")
@@ -6122,6 +6163,17 @@ def main_tk(argv=None) -> int:
         app = ScannerApp(
             root, spoilage_db_path=str(spoilage_bridge.default_spoilage_store_path()))
     root.title(f"Barcode Inventory — {app.label}")
+    if args.add_upc:
+        code = normalize_code(str(args.add_upc))
+        if code:
+            def _prefill_add(code=code):
+                try:
+                    app.scan_entry.delete(0, "end")
+                    app.scan_entry.insert(0, code)
+                    app.scan_entry.focus_set()
+                except Exception:
+                    pass
+            root.after(150, _prefill_add)
 
     def on_close():
         try:

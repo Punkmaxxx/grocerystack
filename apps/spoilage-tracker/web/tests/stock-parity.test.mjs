@@ -54,7 +54,7 @@ function makeD1() {
       active INTEGER DEFAULT 1, legacy INTEGER DEFAULT 0, must_change_password INTEGER DEFAULT 0,
       password_hash TEXT DEFAULT '', password_salt TEXT DEFAULT '', password_iterations INTEGER DEFAULT 100000,
       email TEXT DEFAULT '', aisles_restricted INTEGER DEFAULT 0, notify_email INTEGER DEFAULT 1,
-      created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', last_login_at TEXT DEFAULT ''
+      created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', last_login_at TEXT DEFAULT '', permissions TEXT DEFAULT ''
     );
     CREATE TABLE workflow_tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT DEFAULT '',

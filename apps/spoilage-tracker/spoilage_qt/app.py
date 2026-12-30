@@ -56,6 +56,8 @@ from PySide6.QtWidgets import (
 
 from tracker_bridge import TRACKER_DIR, ip, sd, sm, ss, wc
 
+import inventory_link
+
 from dialogs import (
     DiagnosticsDialog,
     EntryDetailsDialog,
@@ -551,15 +553,9 @@ class SpoilageMainWindow(QMainWindow):
         if key in perms:
             return bool(perms.get(key))
         role = str((ident.get("user") or {}).get("role") or "readonly")
-        if key in ("canManageDatabases", "canAddCategory", "canSyncWrite", "canManageUsers",
-                   "canManageRecipients", "canSendReportEmail", "canAuditStock"):
-            return role == "admin"
-        if key in ("canDeleteSpoilage",):
-            return role in ("admin", "manager")
-        if key in ("canWriteSpoilage", "canAmendInventory", "canWriteInventory"):
-            return role in ("admin", "manager", "staff")
-        if key in ("canRead", "canExport", "canAuditCatalog"):
-            return True
+        defaults = wc.default_permissions(role)
+        if key in defaults:
+            return bool(defaults[key])
         return default
 
     def _workflow_write_ok(self, action: str = "") -> bool:
@@ -1181,8 +1177,8 @@ class SpoilageMainWindow(QMainWindow):
         if not product:
             self._log(f"{code}: not found in reference databases "
                       f"({self.catalog.reference_dir.name}) — no expiration logged")
-            self._toast(f"Not found in reference databases: {code}", "error")
             QApplication.beep()
+            self._show_unknown_product_dialog(code)
             return
         self._log(f"{code}  {product.get('title') or '(no title)'}  "
                   f"[{product.get('source', '')}] — "
@@ -1192,6 +1188,36 @@ class SpoilageMainWindow(QMainWindow):
             self._open_inventory_check_dialog(product)
         else:
             self._open_entry_dialog(product)
+
+    def _show_unknown_product_dialog(self, code: str) -> None:
+        can_create = self._workflow_perm("canCreateProducts", True)
+        self._toast(f"Not found in reference databases: {code}", "error")
+        box = QMessageBox(self)
+        box.setWindowTitle("Product not in the database")
+        box.setText(inventory_link.UNKNOWN_PRODUCT_MESSAGE)
+        info = f"UPC/EAN: {code}"
+        if not can_create:
+            info += "\n\nYour account does not have permission to create new products — ask an admin."
+        box.setInformativeText(info)
+        open_btn = box.addButton("Open Barcode Inventory", QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        if not can_create:
+            open_btn.setEnabled(False)
+        box.setDefaultButton(open_btn if can_create else cancel_btn)
+
+        def on_clicked(clicked):
+            if can_create and clicked is open_btn:
+                self._open_inventory_add_product(code)
+
+        box.buttonClicked.connect(on_clicked)
+        self._unknown_product_box = box
+        box.open()
+
+    def _open_inventory_add_product(self, code: str) -> None:
+        ok, msg = inventory_link.launch_inventory_add(code)
+        self._log(msg)
+        self._toast(msg if ok else f"Could not open Barcode Inventory: {msg}",
+                    "info" if ok else "error")
 
     def _on_mode_change(self, text: str) -> None:
         if text.startswith("Inventory"):
@@ -1272,6 +1298,10 @@ class SpoilageMainWindow(QMainWindow):
 
     def complete_inventory_check(self, product: dict, location: str, lots,
                                  parity_box: dict):
+        if not self._workflow_write_ok("inventory check"):
+            return False, "Your account only has read access."
+        if not self._workflow_perm("canResetStock", True):
+            return False, "Your account does not have permission to reset or override stock counts."
         upc = product["upc"]
         try:
             rows = self.store.replace_count_lots(
@@ -1492,6 +1522,10 @@ class SpoilageMainWindow(QMainWindow):
 
     def _throw_away_selected(self):
         if not self._workflow_write_ok("throw away units"):
+            return
+        if not self._workflow_perm("canRemoveStock", True):
+            self._log("Workflow: throw away units blocked — your account does not "
+                      "have permission to remove stock.")
             return
         groups = self.selected_groups()
         if not groups and self.current_group is not None:
@@ -1739,6 +1773,10 @@ class SpoilageMainWindow(QMainWindow):
             return
         if not self._workflow_perm("canAuditStock", True):
             self._log("Workflow: only admin accounts can use Audit stock.")
+            return
+        if not self._workflow_perm("canResetStock", True):
+            self._log("Workflow: audit stock blocked — your account does not have "
+                      "permission to reset or override stock counts.")
             return
         group = self.current_group
         if group is None:

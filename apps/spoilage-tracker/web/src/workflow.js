@@ -2,7 +2,8 @@
 // @mention notes, and the shared activity/conflict inbox (web + desktop API).
 import {
   json, apiError, readJson, nowIso, aisleAccessFor, canAccessAisle,
-  canManageTasksForAisle, permissionsFor,
+  canManageTasksForAisle, permissionsFor, parsePermissionOverrides,
+  permissionCatalogForClient, PERMISSION_KEYS,
 } from "./util.js";
 import { logActivity, actorLabel, hashPassword, loadAisleAccesses } from "./users.js";
 
@@ -259,7 +260,7 @@ async function resolveUserById(env, id) {
   if (!env || !env.DB || !id) return null;
   return env.DB.prepare(
     `SELECT id, username, display_name, role, active, must_change_password, legacy,
-            email, aisles_restricted, notify_email, created_at, updated_at, last_login_at
+            email, aisles_restricted, notify_email, permissions, created_at, updated_at, last_login_at
        FROM users WHERE id = ?`
   ).bind(Number(id)).first();
 }
@@ -448,6 +449,8 @@ function publicWorkflowUser(row) {
     aisles_restricted: Number(row.aisles_restricted || 0) === 1,
     notify_email: Number(row.notify_email ?? 1) === 1,
     aisles: row.aisles || [],
+    permissions: permissionsFor(row.role, parsePermissionOverrides(row.permissions)),
+    permission_overrides: parsePermissionOverrides(row.permissions),
     created_at: row.created_at || "", updated_at: row.updated_at || "", last_login_at: row.last_login_at || "",
   };
 }
@@ -470,6 +473,23 @@ async function validateAisleAssignments(env, list) {
   return { aisles: out };
 }
 
+function cleanPermissionOverrides(raw, strict = true) {
+  const out = {};
+  if (raw === undefined || raw === null) return { value: out, provided: false };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "permissions must be an object of boolean permission toggles." };
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    if (!PERMISSION_KEYS.includes(key)) continue;
+    if (typeof val !== "boolean") {
+      if (strict) return { error: `Permission '${key}' must be true or false.` };
+      continue;
+    }
+    out[key] = val;
+  }
+  return { value: out, provided: true };
+}
+
 export async function handleWorkflowUsers(request, env, auth, url = null) {
   if (!auth || !auth.permissions.canManageUsers) {
     return apiError("forbidden", "Admin permission is required to manage users and aisle permissions.", 403);
@@ -478,7 +498,7 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
   if (method === "GET") {
     const res = await env.DB.prepare(
       `SELECT id, username, display_name, role, active, must_change_password, legacy,
-              email, aisles_restricted, notify_email, created_at, updated_at, last_login_at
+              email, aisles_restricted, notify_email, permissions, created_at, updated_at, last_login_at
          FROM users ORDER BY id ASC`
     ).all();
     const users = [];
@@ -490,6 +510,7 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
       users,
       databases: (dbs.results || []).map((d) => ({ slug: d.slug, label: d.label || d.slug })),
       roles: ROLES, access_levels: ACCESS_LEVELS,
+      ...permissionCatalogForClient(),
     });
   }
   if (method === "POST") {
@@ -508,15 +529,19 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
     if (password.length < 6 || password.length > 200) return apiError("bad_input", "Password must be 6-200 characters.", 400);
     const aislesCheck = body.aisles !== undefined ? await validateAisleAssignments(env, body.aisles) : { aisles: [] };
     if (aislesCheck.error) return apiError("bad_input", aislesCheck.error, 400);
+    const permCheck = cleanPermissionOverrides(body.permissions);
+    if (permCheck.error) return apiError("bad_input", permCheck.error, 400);
+    const permissionsJson = permCheck.provided ? JSON.stringify(permCheck.value) : "";
     const saltBytes = crypto.getRandomValues(new Uint8Array(16));
     const salt = [...saltBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
     const hash = await hashPassword(password, salt, 100000);
     const now = nowIso();
     const res = await env.DB.prepare(
-      `INSERT INTO users (username, display_name, role, legacy, must_change_password, active, password_hash, password_salt, password_iterations, email, aisles_restricted, notify_email, created_at, updated_at)
-       VALUES (?, ?, ?, 0, ?, 1, ?, ?, 100000, ?, ?, ?, ?, ?)`
+      `INSERT INTO users (username, display_name, role, legacy, must_change_password, active, password_hash, password_salt, password_iterations, email, aisles_restricted, notify_email, permissions, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, 1, ?, ?, 100000, ?, ?, ?, ?, ?, ?)`
     ).bind(username, displayName, role, boolInt(body.must_change_password ?? 1),
-      hash, salt, email, boolInt(body.aisles_restricted), boolInt(body.notify_email ?? 1), now, now).run();
+      hash, salt, email, boolInt(body.aisles_restricted), boolInt(body.notify_email ?? 1),
+      permissionsJson, now, now).run();
     const uid = Number(res.meta?.last_row_id || 0);
     if (uid && aislesCheck.aisles.length) {
       const stmts = aislesCheck.aisles.map((a) => env.DB.prepare(
@@ -559,6 +584,12 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
     if ("notify_email" in body) updates.notify_email = boolInt(body.notify_email);
     if ("aisles_restricted" in body) updates.aisles_restricted = boolInt(body.aisles_restricted);
     if ("must_change_password" in body) updates.must_change_password = boolInt(body.must_change_password);
+    let permCheck = null;
+    if ("permissions" in body) {
+      permCheck = cleanPermissionOverrides(body.permissions);
+      if (permCheck.error) return apiError("bad_input", permCheck.error, 400);
+      updates.permissions = permCheck.provided ? JSON.stringify(permCheck.value) : "";
+    }
     let assignments = null;
     if ("aisles" in body) {
       const checked = await validateAisleAssignments(env, body.aisles);
@@ -574,6 +605,21 @@ export async function handleWorkflowUsers(request, env, auth, url = null) {
       ).bind(uid).first();
       if (Number(row?.n || 0) === 0) {
         return apiError("bad_input", "At least one active admin account is required.", 400);
+      }
+    }
+    const nextPermissionsJson = "permissions" in updates ? updates.permissions
+      : (Object.prototype.hasOwnProperty.call(target, "permissions") ? target.permissions : "");
+    const nextCanManage = Number(nextActive) === 1
+      && permissionsFor(nextRole, parsePermissionOverrides(nextPermissionsJson)).canManageUsers;
+    if (!nextCanManage) {
+      const allUsers = await env.DB.prepare(
+        "SELECT id, role, active, permissions FROM users WHERE active = 1 AND id <> ?"
+      ).bind(uid).all();
+      const others = (allUsers.results || []).filter((u) => permissionsFor(
+        u.role, parsePermissionOverrides(u.permissions)).canManageUsers);
+      if (!others.length) {
+        return apiError("bad_input",
+          "At least one active user must keep the 'Manage users & permissions' permission.", 400);
       }
     }
     const now = nowIso();

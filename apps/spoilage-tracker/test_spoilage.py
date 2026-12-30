@@ -1831,6 +1831,32 @@ class TestDesktopWorkflow(TempDirCase):
             pass
         super().tearDown()
 
+    def test_unknown_product_dialog_has_inventory_and_cancel_buttons(self):
+        import inventory_link
+        win = self.app._show_unknown_product_dialog("999000000001")
+        self.root.update()
+        self.assertEqual(win.title(), "Product not in the database")
+        texts = []
+        def walk(w):
+            for child in w.winfo_children():
+                try:
+                    t = child.cget("text")
+                except Exception:
+                    t = ""
+                if t:
+                    texts.append(str(t))
+                walk(child)
+        walk(win)
+        self.assertTrue(any("This product isn't in the database" in t and "Barcode Inventory App" in t
+                            and "right aisle/database" in t for t in texts), texts)
+        self.assertIn("Open Barcode Inventory", texts)
+        self.assertIn("Cancel", texts)
+        self.assertEqual(inventory_link.UNKNOWN_PRODUCT_MESSAGE,
+                         "This product isn't in the database, please add this item with the "
+                         "Barcode Inventory App. Make sure you're in the right aisle/database "
+                         "when adding new items.")
+        win.destroy()
+
     def test_delivery_dialog_two_fields_and_scan_wiring(self):
         make_stock_ref_db(Path(self.ref_dir) / "dairy.db", [
             ("036000291452", "Whole Milk", "Lactaid", "Milk", "1 gal"),
@@ -2908,6 +2934,28 @@ class TestTrashCan(TempDirCase):
             self.assertEqual(len(store.list_trash()), 0)
         finally:
             store.close()
+
+
+class InventoryLinkTests(unittest.TestCase):
+    def test_launch_inventory_add_builds_prefilled_command(self):
+        import inventory_link
+        with tempfile.TemporaryDirectory(prefix="invlink-") as tmp:
+            app = Path(tmp) / "scanner_app.py"
+            app.write_text("# stub", encoding="utf-8")
+            calls = []
+            def fake_popen(args, **kwargs):
+                calls.append((args, kwargs))
+                return object()
+            ok, msg = inventory_link.launch_inventory_add("012000161555", app_path=app, popen=fake_popen)
+            self.assertTrue(ok, msg)
+            self.assertEqual(calls[0][0][1:], [str(app), "--add-upc", "012000161555"])
+            self.assertTrue(calls[0][1]["start_new_session"])
+            ok, msg = inventory_link.launch_inventory_add("abc", app_path=app, popen=fake_popen)
+            self.assertFalse(ok)
+            ok, msg = inventory_link.launch_inventory_add("012000161555", app_path=Path(tmp) / "missing.py",
+                                                           popen=fake_popen)
+            self.assertFalse(ok)
+            self.assertIn("not found", msg)
 
 
 if __name__ == "__main__":

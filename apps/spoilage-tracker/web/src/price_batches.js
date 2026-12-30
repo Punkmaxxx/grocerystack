@@ -1,7 +1,7 @@
 // Price batches: staged SRP/Cost changes with approve -> scheduled/approved ->
 // auto-apply when due -> rollback using stored previous values.
 import { json, apiError, readJson, nowIso } from "./util.js";
-import { aisleAccessFor } from "./util.js";
+import { aisleAccessFor, hasPermission } from "./util.js";
 
 export const PRICE_BATCH_STATUSES = ["draft", "approved", "scheduled", "applied", "rolled_back"];
 const MAX_LINES = 500;
@@ -15,10 +15,11 @@ const numOrNull = (v) => {
 };
 
 function isAdmin(auth) {
-  return !auth || auth.via === "token" || auth.role === "admin";
+  return !auth || auth.via === "token"
+    || (auth.role === "admin" && hasPermission(auth, "canManagePriceBatches"));
 }
 function isManager(auth) {
-  return isAdmin(auth) || (auth && auth.role === "manager");
+  return isAdmin(auth) || ((auth && auth.role !== "readonly") && hasPermission(auth, "canManagePriceBatches"));
 }
 function actorOf(auth) {
   return clean(auth && (auth.display_name || auth.username) || (auth && auth.via === "token" ? "API token" : "Price Admin"), 80) || "Price Admin";

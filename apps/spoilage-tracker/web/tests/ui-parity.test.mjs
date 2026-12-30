@@ -317,7 +317,7 @@ test("spoilage Trash can and hidden thrown-away filter are shipped on web", () =
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v7[23456789]|groceryslim-shell-v2[012345])"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v8[0-9]|groceryslim-shell-v2[0-9]|groceryslim-shell-v3[0-9])"/);
   assert.match(swJs, /"\/ui\.js"/);
 });
 
@@ -375,4 +375,27 @@ test("spoilage web has the web-only Back-stocker third mode (stripped UI, totals
   assert.match(spoCss, /\.backstock-panel \.bs-fields \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(spoCss, /\.backstock-panel \.bs-fields input \{[^}]*min-height: 58px;/);
   assert.match(spoCss, /\.backstock-panel \.bs-actions #bsSaveBtn \{ width: 100%; min-height: 48px;/);
+});
+
+test("unknown-product dialog, inventory add deep link and user permission toggles are present", () => {
+  const workflowJs = readFileSync(path.join(ROOT, "public/workflow.js"), "utf8");
+  assert.match(spoHtml, /id="unknownProductModal"/);
+  assert.match(spoHtml, /This product isn't in the database, please add this item with the Barcode Inventory App\. Make sure you're in the right aisle\/database when adding new items\./);
+  assert.match(spoHtml, /id="unknownOpenInventoryBtn"[^>]*>Open Barcode Inventory</);
+  assert.match(spoHtml, /id="unknownCancelBtn"[^>]*>Cancel</);
+  assert.match(spoJs, /function showUnknownProductDialog\(/);
+  assert.match(spoJs, /if \(err\.status === 404\) \{\s*showUnknownProductDialog\(upc\);/);
+  assert.match(spoJs, /window\.location\.href = `\/inventory\/\?add=\$\{encodeURIComponent\(upc\)\}`/);
+  assert.match(spoJs, /canCreateProducts/);
+  assert.match(invJs, /function maybeOpenAddDeepLink\(/);
+  assert.match(invJs, /params\.get\("add"\)/);
+  assert.match(invJs, /openManualAddModal\(upc\)/);
+  assert.match(invJs, /inventory_audit: true/);
+  assert.match(invJs, /canCreateProducts/);
+  assert.match(workflowJs, /function userPermissionsHtml\(/);
+  assert.match(workflowJs, /data-perm-key/);
+  assert.match(workflowJs, /data-wf-role-select/);
+  assert.match(workflowJs, /permission_catalog/);
+  assert.match(workflowJs, /permissions\.\[?/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v8[0-9]|groceryslim-shell-v2[0-9]|groceryslim-shell-v3[0-9])"/);
 });

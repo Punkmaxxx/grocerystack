@@ -908,6 +908,42 @@ class TestTaskActionsAndEditors(WorkflowUITestCase):
         self.assertFalse(editor3.save())
         self.assertEqual(editor3.error_label.text(), "Cannot update user")
 
+    def test_user_editor_permission_toggles_and_role_defaults(self):
+        win, fake = self.make_admin_window()
+        editor = win._new_user()
+        self._widgets.append(editor)
+        # Staff preset defaults: stock writes yes, metadata edit no.
+        self.assertTrue(editor.permission_value("canWriteInventory"))
+        self.assertFalse(editor.permission_value("canEditProductMetadata"))
+        self.assertEqual(len(editor.permission_checks), len(wc.PERMISSION_KEYS))
+        editor.set_permission("canEditProductMetadata", True)
+        editor.set_permission("canCreateProducts", False)
+        self.assertTrue(editor.permission_value("canEditProductMetadata"))
+        # Switching the role resets toggles to that role's presets.
+        editor.set_field("role", "manager")
+        self.assertTrue(editor.permission_value("canEditProductMetadata"))
+        self.assertTrue(editor.permission_value("canCreateProducts"))
+        editor.set_permission("canDeleteInventory", False)
+        editor.set_field("username", "permsuser")
+        editor.set_field("password", "pw123")
+        self.assertTrue(editor.save())
+        payload = fake.calls_of("create_user")[-1][1]
+        self.assertEqual(payload["permissions"]["canDeleteInventory"], False)
+        self.assertEqual(payload["permissions"]["canEditProductMetadata"], True)
+        self.assertEqual(len(payload["permissions"]), len(wc.PERMISSION_KEYS))
+        # Edit existing user: explicit override beats role default.
+        wins2, fake2 = self.make_admin_window()
+        editor2 = UserEditor(wins2, fake2, fake2.databases, user={
+            **fake2.users_list[1],
+            "permissions": {**wc.default_permissions("staff"), "canEditProductMetadata": True},
+        })
+        self._widgets.append(editor2)
+        self.assertTrue(editor2.permission_value("canEditProductMetadata"))
+        self.assertFalse(editor2.permission_value("canDeleteInventory"))
+        self.assertTrue(editor2.save())
+        payload2 = fake2.calls_of("update_user")[-1][2]
+        self.assertTrue(payload2["permissions"]["canEditProductMetadata"])
+
     def test_users_tab_and_access_log_filters(self):
         win, fake = self.make_admin_window()
         self.assertEqual(win.users_model.rowCount(), 2)

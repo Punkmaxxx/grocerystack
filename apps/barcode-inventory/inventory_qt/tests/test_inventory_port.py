@@ -984,6 +984,15 @@ class TestDetailsManualAndDelete(QtInventoryCase):
         self.assertEqual(w._delete_selected(), 1)
         self.assertIsNone(w.db.get(UPC_C))
 
+    def test_open_add_product_prefilled_for_deep_link(self):
+        w = self.make_window()
+        dlg = w.open_add_product_prefilled("  012000161555  ")
+        self.assertIsNotNone(dlg)
+        self.assertEqual(dlg.upc_edit.text(), "012000161555")
+        self.assertEqual(w.scan_entry.text(), "012000161555")
+        self.assertIn("right aisle/database", w.log_text().lower())
+        dlg.close()
+
     def test_manual_add_dialog_and_app_duplicate_and_stock_defaults(self):
         w = self.make_window()
         dlg = ManualAddDialog(
@@ -2170,13 +2179,15 @@ class TestWorkflowIntegration(QtInventoryCase):
         w.select_row(UPC_A)
         self.assertEqual(w._adjust_qty(1), 4)
         self.assertEqual(w.db.get(UPC_A)["quantity_on_hand"], 4)
-        self.assertTrue(w.set_category_for_code(UPC_A, "Milk"))
-        self.assertEqual(w.db.get(UPC_A)["category"], "Milk")
-        self.assertEqual(w.set_discontinued([UPC_A], 1), 1)
-        self.assertEqual(w.db.get(UPC_A)["discontinued"], 1)
-        ok, row = w._save_product(UPC_A, {"brand": "Updated Brand"})
-        self.assertTrue(ok)
-        self.assertEqual(row["brand"], "Updated Brand")
+        # Staff preset cannot edit product metadata (individual toggle can grant it).
+        self.assertFalse(w.set_category_for_code(UPC_A, "Milk"))
+        self.assertNotEqual(w.db.get(UPC_A)["category"], "Milk")
+        self.assertEqual(w.set_discontinued([UPC_A], 1), 0)
+        self.assertEqual(int(w.db.get(UPC_A)["discontinued"] or 0), 0)
+        ok, msg = w._save_product(UPC_A, {"brand": "Updated Brand"})
+        self.assertFalse(ok)
+        self.assertIn("permission", str(msg).lower())
+        self.assertNotEqual(w.db.get(UPC_A)["brand"], "Updated Brand")
         ok, added = w.manual_add_product({
             "upc": UPC_B, "title": "Staff Added", "quantity_on_hand": 1,
             "shelf_stock": 1, "back_stock": 0})
@@ -2208,6 +2219,13 @@ class TestWorkflowIntegration(QtInventoryCase):
         self.seed_found(wm, UPC_A, title="Manager Row", qty=2)
         wm.refresh_list()
         wm.select_row(UPC_A)
+        self.assertTrue(wm.set_category_for_code(UPC_A, "Milk"))
+        self.assertEqual(wm.db.get(UPC_A)["category"], "Milk")
+        self.assertEqual(wm.set_discontinued([UPC_A], 1), 1)
+        self.assertEqual(int(wm.db.get(UPC_A)["discontinued"] or 0), 1)
+        ok, row = wm._save_product(UPC_A, {"brand": "Updated Brand"})
+        self.assertTrue(ok)
+        self.assertEqual(row["brand"], "Updated Brand")
         self.assertEqual(wm._refresh_selected(), 1)
         wm._process_lookup_queue_until_idle()
         self.assertEqual(wm.db.get(UPC_A)["title"], "Refreshed Row")

@@ -3,7 +3,7 @@ import { logSiteAccess } from "./access_log.js";
 import {
   json, apiError, readJson, nowIso, issueSession, getCookie,
   SESSION_COOKIE, SESSION_TTL_SECONDS, sessionCookieHeader,
-  timingSafeEqual, getAuth, permissionsFor, aisleAccessFor,
+  timingSafeEqual, getAuth, permissionsFor, parsePermissionOverrides, aisleAccessFor,
 } from "./util.js";
 
 const PBKDF2_ITERATIONS = 100000;
@@ -53,6 +53,7 @@ export function publicUser(row) {
     notify_email: Number(row.notify_email ?? 1) === 1,
     created_at: row.created_at || "",
     last_login_at: row.last_login_at || "",
+    permissions: permissionsFor(row.role, parsePermissionOverrides(row.permissions)),
   };
 }
 
@@ -100,7 +101,7 @@ function authFromUserRow(row, env) {
     notify_email: Number(row.notify_email ?? 1) === 1,
     aisle_accesses: {}, must_change_password: Number(row.must_change_password || 0) === 1,
     via: "session", device: "",
-    permissions: permissionsFor(role),
+    permissions: permissionsFor(role, parsePermissionOverrides(row.permissions)),
   };
 }
 
@@ -115,7 +116,7 @@ async function sessionPayload(env, auth) {
     notify_email: auth.notify_email !== false,
     must_change_password: Boolean(auth.must_change_password),
     via_token: auth.via === "token",
-    permissions: permissionsFor(auth.role),
+    permissions: auth.permissions || permissionsFor(auth.role),
     aisles: aisleInfo.aisles,
   };
 }
@@ -167,7 +168,7 @@ export async function handleLogin(request, env) {
     ok: true,
     must_change_password: Number(user.must_change_password || 0) === 1,
     user: publicUser(updated),
-    permissions: permissionsFor(user.role),
+    permissions: auth.permissions,
     aisles_restricted: Boolean(auth.aisles_restricted),
     aisles: aisleInfo.aisles,
   }, 200, {
@@ -192,7 +193,7 @@ export async function handleSession(request, env) {
       must_change_password: Boolean(auth.must_change_password),
       via_token: auth.via === "token",
     },
-    permissions: permissionsFor(auth.role),
+    permissions: auth.permissions || permissionsFor(auth.role),
     aisles_restricted: payload.aisles_restricted,
     aisles: payload.aisles,
   });
@@ -230,7 +231,7 @@ export async function handleChangePassword(request, env, auth) {
     ok: true,
     must_change_password: false,
     user: publicUser(row),
-    permissions: permissionsFor(row.role),
+    permissions: permissionsFor(row.role, parsePermissionOverrides(row.permissions)),
   }, 200, {
     "Set-Cookie": sessionCookieHeader(request, token, SESSION_TTL_SECONDS),
   });
@@ -239,7 +240,7 @@ export async function handleChangePassword(request, env, auth) {
 export async function handleListUsers(env) {
   const res = await env.DB.prepare(
     `SELECT id, username, display_name, role, must_change_password, active, legacy,
-            email, aisles_restricted, notify_email, created_at, updated_at, last_login_at
+            email, aisles_restricted, notify_email, permissions, created_at, updated_at, last_login_at
        FROM users ORDER BY id ASC`
   ).all();
   return json({ users: (res.results || []).map(publicUser) });

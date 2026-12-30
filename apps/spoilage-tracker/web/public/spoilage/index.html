@@ -515,6 +515,20 @@
     </div>
   </div>
 
+  <!-- Unknown product dialog -->
+  <div id="unknownProductModal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="unknownProductTitle" aria-describedby="unknownProductMessage">
+    <div class="modal-card card unknown-product-card">
+      <h2 id="unknownProductTitle">Product not in the database</h2>
+      <p id="unknownProductMessage">This product isn't in the database, please add this item with the Barcode Inventory App. Make sure you're in the right aisle/database when adding new items.</p>
+      <div id="unknownProductUpc" class="upc mono"></div>
+      <p id="unknownProductNote" class="hint hidden"></p>
+      <div class="modal-buttons">
+        <button id="unknownCancelBtn" type="button" class="btn">Cancel</button>
+        <button id="unknownOpenInventoryBtn" type="button" class="btn primary">Open Barcode Inventory</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Changed-elsewhere conflict modal -->
   <div id="conflictModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="conflictTitle">
     <div class="modal-card card conflict-card">

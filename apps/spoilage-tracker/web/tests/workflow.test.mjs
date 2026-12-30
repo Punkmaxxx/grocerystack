@@ -33,7 +33,7 @@ function schema(d1) {
     CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, display_name TEXT, role TEXT, active INTEGER DEFAULT 1,
       legacy INTEGER DEFAULT 0, must_change_password INTEGER DEFAULT 0, password_hash TEXT DEFAULT '', password_salt TEXT DEFAULT '',
       password_iterations INTEGER DEFAULT 100000, email TEXT DEFAULT '', aisles_restricted INTEGER DEFAULT 0, notify_email INTEGER DEFAULT 1,
-      created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', last_login_at TEXT DEFAULT '');
+      created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '', last_login_at TEXT DEFAULT '', permissions TEXT DEFAULT '');
     CREATE TABLE user_aisles (user_id INTEGER, db_slug TEXT, access TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY (user_id, db_slug));
     CREATE TABLE inventory_databases (slug TEXT PRIMARY KEY, label TEXT, sort_order INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0);
     CREATE TABLE activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, actor TEXT, actor_role TEXT, device TEXT, action TEXT, db_slug TEXT, target TEXT, detail TEXT);

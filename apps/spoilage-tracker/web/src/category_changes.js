@@ -1,12 +1,17 @@
 // Category parity audit + category change approval (merge/rename).
 // Manager/admin proposes with preview; admin approves (applies across all active
 // inventory_products + registry) or rejects.
-import { json, apiError, readJson, nowIso } from "./util.js";
+import { json, apiError, readJson, nowIso, hasPermission } from "./util.js";
 
 const clean = (v, max = 200) => String(v === null || v === undefined ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
 const lower = (s) => clean(s, 200).toLowerCase();
-function isAdmin(auth) { return !auth || auth.via === "token" || auth.role === "admin"; }
-function isManager(auth) { return isAdmin(auth) || (auth && auth.role === "manager"); }
+function isAdmin(auth) {
+  return !auth || auth.via === "token"
+    || (auth.role === "admin" && hasPermission(auth, "canManageCategoryChanges"));
+}
+function isManager(auth) {
+  return isAdmin(auth) || ((auth && auth.role !== "readonly") && hasPermission(auth, "canManageCategoryChanges"));
+}
 function actorName(auth) { return clean(auth && (auth.display_name || auth.username) || (auth && auth.via === "token" ? "API token" : "Catalog Admin"), 80) || "Catalog Admin"; }
 function actorId(auth) { return Number(auth && auth.id || 0) || 0; }
 function parseReq(row) {

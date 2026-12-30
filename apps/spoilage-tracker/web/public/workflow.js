@@ -600,6 +600,28 @@
   async function loadUsers() {
     state.usersData = await api("/api/workflow/users");
   }
+  function userPermissionsHtml(u) {
+    const catalog = (state.usersData && state.usersData.permission_catalog) || [];
+    const defaults = (state.usersData && state.usersData.permission_defaults) || {};
+    const role = (u && u.role) || "staff";
+    const roleDefaults = defaults[role] || {};
+    const effective = (u && u.permissions) || {};
+    let html = `<div class="wf-full" style="margin:10px 0 2px;font-weight:600">Individual permissions <span class="hint">(toggles override the role defaults for this user)</span></div>`;
+    html += `<div class="wf-full wf-perm-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:3px 16px;max-height:280px;overflow:auto;border:1px solid var(--border,#d9d9d9);border-radius:8px;padding:8px 10px;background:rgba(127,127,127,0.04)">`;
+    let currentGroup = "";
+    for (const item of catalog) {
+      if (item.group !== currentGroup) {
+        currentGroup = item.group;
+        html += `<div class="hint" style="grid-column:1/-1;font-weight:600;margin-top:6px">${esc(currentGroup)}</div>`;
+      }
+      const checked = Object.prototype.hasOwnProperty.call(effective, item.key)
+        ? effective[item.key] : roleDefaults[item.key];
+      html += `<label class="wf-check" title="${esc(item.description || "")}" style="margin:0;font-weight:400"><input type="checkbox" name="perm_${esc(item.key)}" data-perm-key="${esc(item.key)}" ${checked ? "checked" : ""}> ${esc(item.label)}</label>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
   function userFormHtml() {
     if (!state.userForm) return "";
     const editing = state.userForm.mode === "edit";
@@ -618,9 +640,9 @@
           <input type="text" name="display_name" maxlength="80" value="${esc(u.display_name || "")}" placeholder="Name shown on tasks/notes">
         </label>
         ${editing ? `<label>Role
-          <select name="role">${Object.entries(ROLE_LABELS).map(([k, v]) => `<option value="${k}" ${((u.role || "staff") === k) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          <select name="role" data-wf-role-select>${Object.entries(ROLE_LABELS).map(([k, v]) => `<option value="${k}" ${((u.role || "staff") === k) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
         </label>` : `<label>Role
-          <select name="role">${["staff", "manager", "admin", "readonly"].map((k) => `<option value="${k}" ${k === "staff" ? "selected" : ""}>${esc(ROLE_LABELS[k])}</option>`).join("")}</select>
+          <select name="role" data-wf-role-select>${["staff", "manager", "admin", "readonly"].map((k) => `<option value="${k}" ${k === "staff" ? "selected" : ""}>${esc(ROLE_LABELS[k])}</option>`).join("")}</select>
         </label>
         <label>Password ${editing ? "(leave blank to keep current)" : ""}
           <input type="password" name="password" minlength="6" maxlength="200" autocomplete="new-password" ${editing ? "" : "required"} placeholder="At least 6 characters">
@@ -633,6 +655,7 @@
           <label class="wf-check"><input type="checkbox" name="must_change_password" ${u.must_change_password ? "checked" : ""}> Require password change at next login</label>` : `<label class="wf-check"><input type="checkbox" name="must_change_password" checked> Require password change at next login</label>`}
         <label class="wf-check wf-full"><input type="checkbox" name="aisles_restricted" ${u.aisles_restricted ? "checked" : ""}> Restrict this user to selected aisles (unchecked = historical role defaults / all aisles)</label>
       </div>
+      ${userPermissionsHtml(u)}
       <div class="hint" style="margin:8px 0 4px">Per-aisle access: <strong>None</strong> hides the aisle, <strong>Read</strong> allows viewing, <strong>Write</strong> allows stock edits, <strong>Manage</strong> allows write + task management. Admins always have all aisles; read-only accounts cap at Read; staff cap at Write.</div>
       <div style="overflow:auto"><table class="wf-assign-table">
         <thead><tr><th>Inventory aisle database</th><th>Access</th></tr></thead>
@@ -839,6 +862,17 @@
       renderLoaded();
       return;
     }
+    if (t.hasAttribute && t.hasAttribute("data-wf-role-select")) {
+      const form = t.closest("form");
+      if (form && form.id === "wfUserForm") {
+        const defaults = ((state.usersData && state.usersData.permission_defaults) || {})[t.value] || {};
+        for (const cb of form.querySelectorAll("input[data-perm-key]")) {
+          const key = cb.getAttribute("data-perm-key");
+          cb.checked = Boolean(defaults[key]);
+        }
+      }
+      return;
+    }
     const statusId = t.getAttribute && t.getAttribute("data-wf-task-status");
     if (statusId) {
       const task = state.tasks.find((x) => x.id === Number(statusId)) || (state.taskView && state.taskView.id === Number(statusId) ? state.taskView : null);
@@ -929,6 +963,10 @@
         const slug = key.slice("aisle_".length);
         if (val && val !== "none") aisles.push({ db_slug: slug, access: val });
       }
+      const permissions = {};
+      for (const [key, val] of Object.entries(v)) {
+        if (key.startsWith("perm_")) permissions[key.slice(5)] = Boolean(val);
+      }
       const body = {
         display_name: (v.display_name || "").trim(),
         role: v.role || "staff",
@@ -937,6 +975,7 @@
         aisles_restricted: Boolean(v.aisles_restricted),
         must_change_password: Boolean(v.must_change_password),
         aisles,
+        permissions,
       };
       if (editingId) body.active = Boolean(v.active);
       try {

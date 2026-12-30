@@ -100,7 +100,15 @@ Suite desktop apps.
   Windows builds use PyInstaller onedir + per-user Inno Setup on a Windows CI
   runner (no cross-compile).
 
-## Alphabetical database scope/source order (2026-12-29 — latest)
+## Unknown-product dialog + granular per-user permissions (2026-12-30 — latest)
+
+- **Unknown-product scan dialog (web + local):** scanning any UPC absent from the reference databases now opens a dialog with **"This product isn't in the database, please add this item with the Barcode Inventory App. Make sure you're in the right aisle/database when adding new items."** and two buttons: **Open Barcode Inventory** and **Cancel**. Web goes to `/inventory/?add=<UPC>` (inventory deep-link opens Add product prefilled); local Qt/Tk use new `inventory_link.py` to launch sibling `barcode-inventory/scanner_app.py --add-upc <UPC>`. The open button is disabled with a note when the account lacks `canCreateProducts`; Cancel closes and returns to scan. Applies to every scan mode; 404 only.
+- **Granular permissions system:** migration `0024_user_permissions.sql` (`users.permissions` JSON overrides) applied to production D1 after backing up users rows to scratch `users-pre-0024.json`. 27-permission catalog with Admin/Manager/Staff/Read-only presets; workflow Users dialog (web form + Qt/Tk UserEditor) has grouped per-user toggles, role-change resets, and a guard keeping at least one active user with `Manage users & permissions`. Server enforces `canCreateProducts`, `canRemoveStock`, `canResetStock`, metadata overrides, price batches/category changes; spoilage desktop guards throw-away with `canRemoveStock`, inventory check/audit with `canResetStock`, write checks via shared presets.
+- **Tests/deploy:** spoilage Tk **74/74**, spoilage Qt **59/59**, web **167/167** (new `permissions.test.mjs` + dialog/deep-link UI parity tests; slim **119/119**), barcode Tk **180/180**, barcode Qt **198/198**, suiteqt **55/55**, copos-bridge **72/72** + Qt **42/42**, copos-sim **44/44** + Qt **39/39**. Worker **`REDACTED-DEPLOYMENT-ID`**, shell **`spoilage-tracker-shell-v80`**, `/api/health` 200, live `/sw.js` v80, live `/spoilage/` includes `unknownProductModal`/`unknownOpenInventoryBtn`/**Open Barcode Inventory**. No production data rows written by these changes (migration only).
+## Shared workflow user permissions sync (2026-12-30)
+
+- Synced canonical `suiteqt/workflow_ui.py` from `pyside6-conversion` so the desktop workflow Users dialog shows the grouped per-user permission toggles/reset behavior. Bridge logic unchanged; tests **72/72** (9 skipped), Qt **42/42**.
+## Alphabetical database scope/source order (2026-12-29)
 
 - `translator.load_local_catalog` now orders `database_files`/`databases` alphabetically by display label (case-insensitive) instead of reading legacy `order.json`, so CoPOS Bridge database scope checkboxes, target pickers and local catalog listings are A–Z. The web bridge catalog query in `copos_bridge.js` uses `ORDER BY d.label COLLATE NOCASE` for the same A–Z dropdown list.
 - Tests: **72/72** (9 skipped; new `test_catalog_databases_sorted_alphabetically_regardless_of_saved_order`).

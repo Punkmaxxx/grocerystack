@@ -1443,15 +1443,9 @@ class InventoryMainWindow(QMainWindow):
         if key in perms:
             return bool(perms.get(key))
         role = str((ident.get("user") or {}).get("role") or "readonly")
-        if key in ("canManageDatabases", "canAddCategory", "canSyncWrite", "canManageUsers"):
-            return role == "admin"
-        if key in ("canEditProductMetadata", "canDeleteInventory", "canRelookup"):
-            return role in ("admin", "manager")
-        if key in ("canWriteInventory", "canAmendInventory", "canAuditInventory",
-                   "canWriteSpoilage"):
-            return role in ("admin", "manager", "staff")
-        if key in ("canAuditCatalog", "canRead", "canExport"):
-            return True
+        defaults = wf_client.default_permissions(role)
+        if key in defaults:
+            return bool(defaults[key])
         return default
 
     def _workflow_write_allowed(self, label=None) -> bool:
@@ -1508,7 +1502,8 @@ class InventoryMainWindow(QMainWindow):
             if hasattr(self, "add_btn"):
                 self.add_btn.setEnabled(write_ok and not all_view)
         if hasattr(self, "manual_add_btn"):
-            self.manual_add_btn.setEnabled(write_ok and not all_view)
+            self.manual_add_btn.setEnabled(
+                write_ok and self._workflow_perm("canCreateProducts", True) and not all_view)
         if hasattr(self, "new_db_btn"):
             self.new_db_btn.setEnabled(
                 self._workflow_perm("canManageDatabases", True)
@@ -1541,6 +1536,7 @@ class InventoryMainWindow(QMainWindow):
         if hasattr(self, "inventory_audit_btn"):
             self.inventory_audit_btn.setEnabled(
                 write_ok and self._workflow_perm("canAuditInventory", True)
+                and self._workflow_perm("canResetStock", True)
                 and not all_view)
         if hasattr(self, "anomalies_btn"):
             self.anomalies_btn.setEnabled(not all_view)
@@ -1553,6 +1549,7 @@ class InventoryMainWindow(QMainWindow):
         if hasattr(self, "copos_populate_btn"):
             self.copos_populate_btn.setEnabled(
                 write_ok and self._workflow_perm("canWriteInventory", True)
+                and self._workflow_perm("canImportData", True)
                 and not live and not all_view)
         if hasattr(self, "move_to_btn"):
             self.move_to_btn.setEnabled(
@@ -3006,9 +3003,28 @@ class InventoryMainWindow(QMainWindow):
         code = row_data.get("upc")
         if not code:
             return
+        if key == "qty":
+            if not self._workflow_perm("canWriteInventory", True):
+                self._log("Workflow: edit products blocked — no inventory write permission.")
+                return
+        elif key in ("srp", "cost"):
+            if not self._workflow_perm("canEditProductMetadata", True):
+                self._log("Workflow: edit products blocked — your account does not "
+                          "have permission to edit product details.")
+                self._toast("Your account cannot edit product details", "error")
+                return
         try:
             if key == "qty":
                 new_qty = int(value)
+                old_qty = int((row_data or {}).get("quantity_on_hand") or 0)
+                if new_qty < old_qty and not self._workflow_perm("canRemoveStock", True):
+                    self._log("Workflow: edit products blocked — no permission to remove stock.")
+                    self._toast("Your account cannot remove stock", "error")
+                    return
+                if new_qty == 0 and old_qty != 0 and not self._workflow_perm("canResetStock", True):
+                    self._log("Workflow: edit products blocked — no permission to reset stock.")
+                    self._toast("Your account cannot reset stock", "error")
+                    return
                 self.db.set_quantity(code, new_qty)
                 self._mirror_spoilage_after_stock_change(code)
                 self._log(f"{code}: quantity set to {new_qty}")
@@ -3326,6 +3342,10 @@ class InventoryMainWindow(QMainWindow):
             return
         if not self._workflow_write_ok("scan products"):
             return
+        if not self._workflow_perm("canWriteInventory", True):
+            self._log("Workflow: scan products blocked — your account does not "
+                      "have permission to add or count inventory stock.")
+            return
         code = idb.normalize_code(code)
         if not code:
             return
@@ -3376,6 +3396,11 @@ class InventoryMainWindow(QMainWindow):
             return
         # Unknown/new: write the UPC + quantity into THIS database immediately
         # (so nothing can disappear from the system), then queue the lookup.
+        if existing is None and not self._workflow_perm("canCreateProducts", True):
+            self._log(f"Workflow: {code} not in {self.label} — scan blocked; "
+                      "your account does not have permission to create new products.")
+            self._toast("Your account cannot create new products", "error")
+            return
         rec = self.db.record_scan(code, {"lookup_status": "not_found"}, [], 1)
         self._mirror_spoilage_after_stock_change(code)
         if audit_new:
@@ -3436,6 +3461,11 @@ class InventoryMainWindow(QMainWindow):
         if self._guard_all_databases("amend quantities"):
             return 0
         if not self._workflow_guard("amend quantities", "canWriteInventory"):
+            return 0
+        if delta < 0 and not self._workflow_perm("canRemoveStock", True):
+            self._log("Workflow: amend quantities blocked — your account does not "
+                      "have permission to remove stock.")
+            self._toast("Your account cannot remove stock", "error")
             return 0
         codes = self.selected_codes()
         if not codes:
@@ -3531,6 +3561,18 @@ class InventoryMainWindow(QMainWindow):
         return self._apply_bulk_quantity(codes, qty)
 
     def _apply_bulk_quantity(self, codes: list[str], qty: int) -> int:
+        rows = [self.db.get(code) for code in codes]
+        old_qtys = [int(r.get("quantity_on_hand") or 0) for r in rows if r]
+        if any(qty < old for old in old_qtys) and not self._workflow_perm("canRemoveStock", True):
+            self._log("Workflow: amend quantities blocked — your account does not "
+                      "have permission to remove stock.")
+            self._toast("Your account cannot remove stock", "error")
+            return 0
+        if qty == 0 and any(old != 0 for old in old_qtys) and not self._workflow_perm("canResetStock", True):
+            self._log("Workflow: amend quantities blocked — your account does not "
+                      "have permission to reset stock.")
+            self._toast("Your account cannot reset stock", "error")
+            return 0
         updated = 0
         skipped = 0
         failures: list[tuple[str, str]] = []
@@ -3710,7 +3752,7 @@ class InventoryMainWindow(QMainWindow):
     def set_category_for_code(self, code: str, category: str) -> bool:
         if self._guard_all_databases("edit categories"):
             return False
-        if not self._workflow_write_ok("edit categories"):
+        if not self._workflow_guard("edit categories", "canEditProductMetadata"):
             return False
         category = (category or "").strip()
         cats = self.category_reg.list_categories()
@@ -3743,7 +3785,7 @@ class InventoryMainWindow(QMainWindow):
         """Validate + save a category for one or more selected rows."""
         if self._guard_all_databases("edit categories"):
             return 0
-        if not self._workflow_write_ok("edit categories"):
+        if not self._workflow_guard("edit categories", "canEditProductMetadata"):
             return 0
         codes = list(codes or [])
         if not codes:
@@ -3795,7 +3837,7 @@ class InventoryMainWindow(QMainWindow):
     def set_discontinued(self, codes: list[str], value) -> int:
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         flag = idb.coerce_flag_safe(value, "discontinued") if not isinstance(value, bool) \
             else (1 if value else 0)
@@ -3818,7 +3860,7 @@ class InventoryMainWindow(QMainWindow):
     def _archive_discontinued_selected(self):
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         codes = self.selected_codes()
         if not codes:
@@ -3834,7 +3876,7 @@ class InventoryMainWindow(QMainWindow):
     def _clear_discontinued_selected(self):
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         codes = self.selected_codes()
         if not codes:
@@ -3851,7 +3893,7 @@ class InventoryMainWindow(QMainWindow):
         """Set the manually-populated flag on one or more products."""
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         flag = 1 if value else 0
         updated = 0
@@ -3870,7 +3912,7 @@ class InventoryMainWindow(QMainWindow):
     def _mark_manually_populated_selected(self):
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         codes = self.selected_codes()
         if not codes:
@@ -3886,7 +3928,7 @@ class InventoryMainWindow(QMainWindow):
     def _clear_manually_populated_selected(self):
         if self._guard_all_databases("edit products"):
             return 0
-        if not self._workflow_write_ok("edit products"):
+        if not self._workflow_guard("edit products", "canEditProductMetadata"):
             return 0
         codes = self.selected_codes()
         if not codes:
@@ -4203,6 +4245,10 @@ class InventoryMainWindow(QMainWindow):
             return
         if not self._workflow_guard("run audit inventory", "canAuditInventory"):
             return
+        if not self._workflow_perm("canResetStock", True):
+            self._log("Workflow: run audit inventory blocked — your account does "
+                      "not have permission to reset / override stock.")
+            return
         new_state = not self.inventory_audit_mode
         self._clear_audit_modes(keep_inventory=new_state)
         if new_state:
@@ -4377,6 +4423,26 @@ class InventoryMainWindow(QMainWindow):
         before = self.db.get(upc)
         if before is None:
             return False, "This product is no longer in the database."
+        stock_keys = {"quantity_on_hand", "shelf_stock", "back_stock"}
+        meta_fields = [key for key in fields if key not in stock_keys]
+        if meta_fields and not self._workflow_perm("canEditProductMetadata", True):
+            return False, ("Your account does not have permission to edit product "
+                           "details (metadata).")
+        if any(key in stock_keys for key in fields):
+            if not (self._workflow_perm("canWriteInventory", True)
+                    or self._workflow_perm("canAmendInventory", True)
+                    or self._workflow_perm("canResetStock", True)):
+                return False, "Your account does not have permission to edit inventory stock."
+            for key in stock_keys:
+                if key not in fields:
+                    continue
+                old_val = int(before.get(key) or 0)
+                new_val = int(fields.get(key) or 0)
+                if new_val < old_val and not self._workflow_perm("canRemoveStock", True):
+                    return False, "Your account does not have permission to remove stock."
+                if key == "quantity_on_hand" and new_val == 0 and old_val != 0 \
+                        and not self._workflow_perm("canResetStock", True):
+                    return False, "Your account does not have permission to reset stock."
         category = fields.get("category", "")
         if category and category not in self.category_reg.list_categories():
             return False, "Choose a category from the preset list."
@@ -4450,6 +4516,8 @@ class InventoryMainWindow(QMainWindow):
                            "database to add products.")
         if not self._workflow_write_ok("add products"):
             return False, "Your workflow role only has read access to this aisle."
+        if not self._workflow_perm("canCreateProducts", True):
+            return False, "Your account does not have permission to create new products."
         upc = idb.normalize_code(str((rec or {}).get("upc") or ""))
         if not upc:
             return False, "Enter a UPC/EAN first."
@@ -4491,18 +4559,35 @@ class InventoryMainWindow(QMainWindow):
         self.refresh_list(prefer_code=upc)
         return True, row
 
-    def _open_manual_add(self):
+    def _open_manual_add(self, initial_upc=None):
         if self._guard_all_databases("add products"):
             return None
         if not self._workflow_write_ok("add products"):
             return None
+        if not self._workflow_perm("canCreateProducts", True):
+            self._log("Workflow: add products blocked — your account does not "
+                      "have permission to create products.")
+            return None
+        raw_code = initial_upc if initial_upc is not None else self.scan_entry.text()
         dlg = ManualAddDialog(
             self, categories=self.category_reg.list_categories(),
-            initial_upc=idb.normalize_code(self.scan_entry.text()),
+            initial_upc=idb.normalize_code(raw_code),
             on_submit=self.manual_add_product)
         self._manual_add_dialog = dlg
         dlg.setModal(True)
         dlg.show()
+        return dlg
+
+    def open_add_product_prefilled(self, upc):
+        """Open the manual add-product dialog prefilled for a scanned UPC."""
+        code = idb.normalize_code(str(upc or ""))
+        if not code:
+            return None
+        self.scan_entry.setText(code)
+        dlg = self._open_manual_add(code)
+        if dlg is not None:
+            self._log(f"Add product for {code} — make sure you're in the right "
+                      "aisle/database before saving.")
         return dlg
 
     # ------------------------------------------------------------------
@@ -4799,6 +4884,10 @@ class InventoryMainWindow(QMainWindow):
             return None
         if not self._workflow_write_ok("populate from CoPOS"):
             return None
+        if not self._workflow_perm("canImportData", True):
+            self._log("Workflow: populate from CoPOS blocked — your account does "
+                      "not have permission to import/populate data.")
+            return None
         return open_copos_populate_dialog(self, copos_db=self.copos_db_path)
 
     def _handle_open_url(self, url):
@@ -4899,6 +4988,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "(default: databases/ next to the scripts)")
     parser.add_argument("--label", default=None,
                         help="labeled database to open (e.g. an aisle)")
+    parser.add_argument("--add-upc", default=None, metavar="UPC",
+                        help="deep-link: open the manual add-product dialog "
+                             "prefilled with this UPC/EAN")
     parser.add_argument("--spoilage-db", default=None,
                         help="optional local Spoilage Tracker SQLite store for "
                              "audit inventory dated-stock comparison")
@@ -4947,6 +5039,8 @@ def main(argv=None) -> int:
         cloud_config_path=args.cloud_config,
     )
     window.show()
+    if args.add_upc:
+        QTimer.singleShot(200, lambda: window.open_add_product_prefilled(args.add_upc))
     return app.exec()
 
 

@@ -2,7 +2,7 @@
 
 import {
   json, apiError, readJson, SESSION_TTL_SECONDS,
-  sessionCookieHeader, timingSafeEqual, bearerToken, getAuth, permissionsFor, canAccessAisle,
+  sessionCookieHeader, timingSafeEqual, bearerToken, getAuth, permissionsFor, hasPermission, canAccessAisle,
 } from "./util.js";
 import * as spoilage from "./spoilage.js";
 import * as stockParity from "./stock_parity.js";
@@ -205,6 +205,9 @@ async function handleApi(request, env, url, ctx) {
   }
   if (path === "/api/expirations/check" && method === "POST") {
     if (!auth.permissions.canWriteSpoilage) return forbid();
+    if (!hasPermission(auth, "canResetStock")) {
+      return forbid("Your account does not have permission to reset or override stock counts.");
+    }
     return spoilage.handleInventoryCheck(request, env, auth);
   }
   if (path === "/api/expirations/backstock-move" && method === "POST") {
@@ -216,8 +219,8 @@ async function handleApi(request, env, url, ctx) {
     return spoilage.handleSetEntryNote(request, env, auth);
   }
   if (path === "/api/expirations/audit-stock" && method === "POST") {
-    if (!auth.permissions.canAuditStock) {
-      return forbid("Admin permission is required to audit stock.");
+    if (!auth.permissions.canAuditStock || !hasPermission(auth, "canResetStock")) {
+      return forbid("Your account needs Audit stock and Reset/override stock permissions to audit stock.");
     }
     return spoilage.handleAuditStock(request, env, auth);
   }
@@ -340,6 +343,9 @@ async function handleApi(request, env, url, ctx) {
   }
   if (path === "/api/inventory/products" && method === "POST") {
     if (!auth.permissions.canWriteInventory) return forbid();
+    if (!hasPermission(auth, "canCreateProducts")) {
+      return forbid("Your account does not have permission to create new products.");
+    }
     return invprod.handleCreateProduct(request, env, auth);
   }
   const moveMatch = /^\/api\/inventory\/products\/([^/]+)\/move$/.exec(path);
@@ -366,7 +372,8 @@ async function handleApi(request, env, url, ctx) {
     try { upc = decodeURIComponent(prodMatch[1]); }
     catch (_) { return apiError("bad_request", "Invalid URL encoding.", 400); }
     if (method === "PATCH") {
-      if (!auth.permissions.canWriteInventory) return forbid();
+      if (!(auth.permissions.canWriteInventory || auth.permissions.canEditProductMetadata
+            || auth.permissions.canAmendInventory)) return forbid();
       return invprod.handleUpdateProduct(request, env, upc, url, auth);
     }
     if (method === "DELETE") {

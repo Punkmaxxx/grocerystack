@@ -27,11 +27,13 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QScrollArea,
     QTableView,
     QTabWidget,
     QTableWidget,
@@ -85,6 +87,8 @@ _LAZY_WC_NAMES = {
     "WorkflowClient", "WorkflowError", "ROLE_LABELS", "TASK_TYPES",
     "TASK_STATUSES", "TASK_PRIORITIES", "ACCESS_LEVELS", "access_for_slug",
     "access_for_label", "display_name_from_identity", "username_from_identity",
+    "PERMISSION_CATALOG", "PERMISSION_KEYS", "permission_catalog_groups",
+    "default_permissions", "permissions_for",
 }
 
 
@@ -365,8 +369,9 @@ class UserEditor(BaseDialog):
         self.editing = editing
         self.created_user = None
         self.setModal(False)
-        self.resize(640, 620)
+        self.resize(720, 780)
         self._populating = False
+        self.permission_checks: dict[str, QCheckBox] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 12)
@@ -416,6 +421,46 @@ class UserEditor(BaseDialog):
         self.must_change_check.setChecked(
             bool(self.user.get("must_change_password")) if self.editing else True)
         outer.addWidget(self.must_change_check)
+        wc = _wc()
+        outer.addWidget(label(
+            "Individual permissions — toggles override the role defaults for this user "
+            "(role presets: Admin all, Staff operational stock/entry tools, Read-only view/export).",
+            "muted", wrap=True))
+        self.permission_scroll = QScrollArea()
+        self.permission_scroll.setWidgetResizable(True)
+        self.permission_scroll.setMinimumHeight(210)
+        self.permission_scroll.setMaximumHeight(260)
+        perm_host = QWidget()
+        perm_grid = QGridLayout(perm_host)
+        perm_grid.setContentsMargins(6, 4, 6, 4)
+        perm_grid.setHorizontalSpacing(14)
+        perm_grid.setVerticalSpacing(3)
+        effective = dict(self.user.get("permissions") or {})
+        role_defaults = wc.default_permissions(str(self.user.get("role") or "staff"))
+        r = 0
+        for group, items in wc.permission_catalog_groups():
+            heading = QLabel(group)
+            heading.setStyleSheet("font-weight: 600; margin-top: 4px;")
+            perm_grid.addWidget(heading, r, 0, 1, 2)
+            r += 1
+            for idx, item in enumerate(items):
+                key = str(item["key"])
+                cb = QCheckBox(str(item["label"]))
+                cb.setToolTip(str(item.get("description") or ""))
+                checked = effective.get(key)
+                if checked is None:
+                    checked = bool(role_defaults.get(key, False))
+                cb.setChecked(bool(checked))
+                cb.setProperty("permission_key", key)
+                self.permission_checks[key] = cb
+                perm_grid.addWidget(cb, r + (idx // 2), idx % 2)
+            r += (len(items) + 1) // 2
+        self.permission_scroll.setWidget(perm_host)
+        outer.addWidget(self.permission_scroll, 1)
+        self.reset_permissions_btn = button(
+            "Reset permissions to role defaults", self._reset_permissions_to_role_defaults)
+        outer.addWidget(self.reset_permissions_btn)
+        self.role_combo.currentTextChanged.connect(self._on_role_changed)
         outer.addWidget(label(
             "Per-aisle access: None hides the aisle, Read allows viewing, Write allows "
             "stock edits, Manage adds task management. Admins always have all aisles; "
@@ -464,6 +509,33 @@ class UserEditor(BaseDialog):
         self.save_btn = button("Save user" if self.editing else "Create user",
                                self.save, "primary")
         outer.addLayout(button_row(self.cancel_btn, self.save_btn, stretch=True))
+
+    def permission_value(self, key: str) -> bool:
+        cb = self.permission_checks.get(str(key))
+        return bool(cb is not None and cb.isChecked())
+
+    def set_permission(self, key: str, checked: bool) -> None:
+        cb = self.permission_checks.get(str(key))
+        if cb is not None:
+            cb.setChecked(bool(checked))
+
+    def _permission_payload(self) -> dict:
+        return {key: bool(cb.isChecked()) for key, cb in self.permission_checks.items()}
+
+    def _reset_permissions_to_role_defaults(self, role: str | None = None) -> None:
+        wc = _wc()
+        defaults = wc.default_permissions(str(role or self.role_combo.currentText() or "staff"))
+        for key, cb in self.permission_checks.items():
+            cb.setChecked(bool(defaults.get(key, False)))
+
+    def _on_role_changed(self, role: str) -> None:
+        if self._populating:
+            return
+        self._populating = True
+        try:
+            self._reset_permissions_to_role_defaults(role)
+        finally:
+            self._populating = False
 
     # -- aisle access helpers -------------------------------------------
     def _selected_slug(self) -> str | None:
@@ -542,6 +614,7 @@ class UserEditor(BaseDialog):
             "aisles_restricted": bool(self.restricted_check.isChecked()),
             "must_change_password": bool(self.must_change_check.isChecked()),
             "aisles": aisles,
+            "permissions": self._permission_payload(),
         }
         if self.editing:
             payload["active"] = bool(self.active_check.isChecked())

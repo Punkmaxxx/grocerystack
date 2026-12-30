@@ -131,13 +131,13 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results (2026-12-29): data/Tk — inventory 180/180, spoilage 72/72, copos-sim
-44/44, copos-bridge 72/72 (9 skipped); PySide6 — inventory_qt 197/197,
-spoilage_qt 59/59, copos_sim_qt 39/39, copos_bridge_qt 42/42, suiteqt 54/54 in
-each app; web 163/163 (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched — daily movement taking sold units from shelf stock first via the current spoilage shelf/back split then backstock, and movement matching preferring the proper aisle database over stale Default duplicates so every aisle database can go negative; plus mode-toggle/single-Cancel check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared light/dark/system
+Snapshot test results (2026-12-30): data/Tk — inventory 180/180, spoilage 74/74, copos-sim
+44/44, copos-bridge 72/72 (9 skipped); PySide6 — inventory_qt 198/198 (slim 176/176),
+spoilage_qt 59/59, copos_sim_qt 39/39, copos_bridge_qt 42/42, suiteqt 54/54 per
+app (barcode-inventory 55/55); web 167/167 (slim web 119/119) (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched — daily movement taking sold units from shelf stock first via the current spoilage shelf/back split then backstock, and movement matching preferring the proper aisle database over stale Default duplicates so every aisle database can go negative; plus mode-toggle/single-Cancel check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared light/dark/system
 theme, desktop-congruent compact headers + dropdown toolbars, quick filters,
-spoilage dashboard cards, multi-select bulk actions; web shell bumped to `spoilage-tracker-shell-v79`; duplicates UI gains multi-select delete with an aisle-first keeper default, and movement Default-new checks PLU aliases across every aisle database) — all
-passing after sanitization. Snapshot refreshed to upstream spoilage-tracker `f3bc1db`, copos-bridge `98aacf7`, barcode-inventory `9cafa30`, and copos-sim `bcae4fe` (alphabetical database dropdowns across desktop/web).
+spoilage dashboard cards, multi-select bulk actions; web shell bumped to `spoiled-rotten-shell-v80`; Worker `2e361a48-3dd1-4cda-99e0-47a8c43e7857`; duplicates UI gains multi-select delete with an aisle-first keeper default, movement Default-new checks PLU aliases across every aisle database, unknown-product scans open the Barcode Inventory add handoff dialog, and per-user permission toggles/overrides (migration 0024) are enforced across web + desktop) — all
+passing after sanitization. Snapshot refreshed to upstream spoilage-tracker `48cec17`, copos-bridge `19814b3`, barcode-inventory `266dd49`, copos-sim `3b6f8e0`, and pyside6-conversion `7e763b2` (unknown-product dialog, granular permissions + migration 0024, alphabetical dropdowns).
 
 ## License
 

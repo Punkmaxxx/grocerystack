@@ -249,36 +249,156 @@ export async function hasSession(request, env) {
   return !!(await verifySessionToken(env, getCookie(request, SESSION_COOKIE)));
 }
 
-export function permissionsFor(role) {
-  const r = ["admin", "manager", "staff", "readonly"].includes(role) ? role : "readonly";
-  const isAdmin = r === "admin";
-  const isManager = r === "manager";
-  const isStaff = r === "staff";
-  const writes = isAdmin || isManager || isStaff;
+export const PERMISSION_CATALOG = Object.freeze([
+  { key: "canRead", label: "View app data & catalogs", group: "Basic",
+    description: "Open inventory and spoilage data, search and inspect products.",
+    roles: { admin: true, manager: true, staff: true, readonly: true } },
+  { key: "canExport", label: "Export CSV / JSON", group: "Basic",
+    description: "Download products, spoilage entries and reports.",
+    roles: { admin: true, manager: true, staff: true, readonly: true } },
+  { key: "canCreateProducts", label: "Create new products", group: "Inventory",
+    description: "Add products manually, auto-create new scanned products, CoPOS populate/import and audit-product additions.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canWriteInventory", label: "Add / count inventory stock", group: "Inventory",
+    description: "Scan known products, add stock, adjust counts and edit quantities upward.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canAmendInventory", label: "Amend stock quantities", group: "Inventory",
+    description: "Use stock amendment / Live Mode inventory-editing tools.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canRemoveStock", label: "Remove stock", group: "Inventory",
+    description: "Decrease stock quantities (minus qty, bulk decrease, throw away spoilage units, custody removals).",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canResetStock", label: "Reset / override stock", group: "Inventory",
+    description: "Zero stock or override counted totals (audit inventory/stock counts, inventory check total reset).",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canEditProductMetadata", label: "Edit product details", group: "Inventory",
+    description: "Change title, brand, vendor, category, size, SRP/cost and flags; move products between aisles.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canDeleteInventory", label: "Delete products", group: "Inventory",
+    description: "Delete product records from inventory databases (restorable via undo/history).",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canRelookup", label: "Re-lookup products online", group: "Inventory",
+    description: "Refresh product metadata from online lookup sources.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canImportData", label: "Import / populate data (CoPOS)", group: "Inventory",
+    description: "Populate or import products, stock and movement data from CoPOS/bridge tools.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canManageDatabases", label: "Manage aisle databases", group: "Destructive admin",
+    description: "Create, rename, reorder, copy, clear or delete aisle databases.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canAddCategory", label: "Manage categories", group: "Destructive admin",
+    description: "Add, rename or delete categories and apply category changes.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canSyncWrite", label: "Sync / cloud data writes", group: "Destructive admin",
+    description: "Run Sync Data, overwrite catalogs from local/cloud, export sync snapshots.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canAuditCatalog", label: "Run catalog audits", group: "Audits",
+    description: "Audit lost tags / product catalog shelf scans (available to read-only accounts).",
+    roles: { admin: true, manager: true, staff: true, readonly: true } },
+  { key: "canAuditInventory", label: "Run inventory audit override", group: "Audits",
+    description: "Run Barcode Inventory stock audits that override counted totals.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canAuditStock", label: "Run spoilage stock audit", group: "Audits",
+    description: "Audit Spoilage Tracker dated stock lots and correct spoilage stock counts.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canWriteSpoilage", label: "Add / edit spoilage entries", group: "Spoilage",
+    description: "Check in deliveries, inventory checks, back-stocker moves, edit spoilages and notes.",
+    roles: { admin: true, manager: true, staff: true, readonly: false } },
+  { key: "canDeleteSpoilage", label: "Delete / throw away spoilage entries", group: "Spoilage",
+    description: "Delete entries, restore/purge trash can and discard whole lots.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canManageRecipients", label: "Manage report recipients", group: "Reports & workflow",
+    description: "Edit spoilage report recipients, daily time and frequency settings.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canSendReportEmail", label: "Send daily report email", group: "Reports & workflow",
+    description: "Send or mark the daily spoilage report email manually.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canManageTasks", label: "Manage workflow tasks", group: "Reports & workflow",
+    description: "Create, edit, assign and delete workflow tasks.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canUseWorkflow", label: "Use workflow inbox / tasks / notes", group: "Reports & workflow",
+    description: "Access shared inbox, tasks, notes and @mentions.",
+    roles: { admin: true, manager: true, staff: true, readonly: true } },
+  { key: "canManagePriceBatches", label: "Manage price batches", group: "Reports & workflow",
+    description: "Stage, approve, apply or roll back batch price changes.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canManageCategoryChanges", label: "Manage category changes", group: "Reports & workflow",
+    description: "Stage, approve or apply batch category change records.",
+    roles: { admin: true, manager: true, staff: false, readonly: false } },
+  { key: "canManageUsers", label: "Manage users & permissions", group: "Administration",
+    description: "Create/edit users, assign roles, toggle individual permissions and per-aisle access.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+  { key: "canManageAisles", label: "Manage per-aisle access", group: "Administration",
+    description: "Change which users can see or edit each aisle database.",
+    roles: { admin: true, manager: false, staff: false, readonly: false } },
+]);
+
+export const PERMISSION_KEYS = Object.freeze(PERMISSION_CATALOG.map((p) => p.key));
+const ROLE_NAMES = ["admin", "manager", "staff", "readonly"];
+
+export function emptyPermissionOverrides() {
+  return {};
+}
+
+export function parsePermissionOverrides(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!text) return {};
+    try { data = JSON.parse(text); } catch (_) { return {}; }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  const out = {};
+  for (const def of PERMISSION_CATALOG) {
+    if (Object.prototype.hasOwnProperty.call(data, def.key) && typeof data[def.key] === "boolean") {
+      out[def.key] = data[def.key];
+    }
+  }
+  return out;
+}
+
+export function permissionDefaultsForRole(role) {
+  const r = ROLE_NAMES.includes(role) ? role : "readonly";
+  const out = { role: r };
+  for (const def of PERMISSION_CATALOG) out[def.key] = Boolean(def.roles[r]);
+  return out;
+}
+
+export function permissionsFor(role, overrides = null) {
+  const base = permissionDefaultsForRole(role);
+  const clean = parsePermissionOverrides(overrides);
+  for (const key of Object.keys(clean)) {
+    if (PERMISSION_KEYS.includes(key)) base[key] = Boolean(clean[key]);
+  }
+  return base;
+}
+
+export function permissionCatalogForClient() {
+  const defaults = {};
+  for (const role of ROLE_NAMES) {
+    const m = permissionDefaultsForRole(role);
+    delete m.role;
+    defaults[role] = m;
+  }
   return {
-    role: r,
-    canRead: true,
-    canExport: true,
-    canManageDatabases: isAdmin,
-    canAddCategory: isAdmin,
-    canEditProductMetadata: isAdmin || isManager,
-    canDeleteInventory: isAdmin || isManager,
-    canRelookup: isAdmin || isManager,
-    canSyncWrite: isAdmin,
-    canManageUsers: isAdmin,
-    canManageAisles: isAdmin,
-    canWriteInventory: writes,
-    canAmendInventory: writes,
-    canAuditCatalog: true,                  // read-only exception: catalog shelf audit
-    canAuditInventory: writes,
-    canWriteSpoilage: writes,
-    canDeleteSpoilage: isAdmin || isManager,
-    canAuditStock: isAdmin,
-    canManageRecipients: isAdmin,
-    canSendReportEmail: isAdmin,
-    canManageTasks: isAdmin || isManager,
-    canUseWorkflow: true,
+    permission_catalog: PERMISSION_CATALOG.map((p) => ({
+      key: p.key, label: p.label, group: p.group, description: p.description,
+      roles: { ...p.roles },
+    })),
+    permission_defaults: defaults,
+    roles: ROLE_NAMES,
   };
+}
+
+/** Check an effective permission, falling back to role defaults when a
+ *  legacy session/cache/test auth object does not contain the new key. */
+export function hasPermission(auth, key) {
+  if (!auth) return true;
+  if (auth.via === "token") return true;
+  const perms = auth.permissions && typeof auth.permissions === "object" ? auth.permissions : {};
+  if (Object.prototype.hasOwnProperty.call(perms, key)) return perms[key] !== false;
+  const role = auth.role || perms.role || "readonly";
+  return permissionDefaultsForRole(role)[key] !== false;
 }
 
 const AISLE_ACCESS_RANK = { none: 0, read: 1, write: 2, manage: 3 };
@@ -333,7 +453,7 @@ export async function getAuth(request, env) {
   if (session && env && env.DB) {
     try {
       const row = await env.DB.prepare(
-        "SELECT id, username, display_name, role, must_change_password, active, legacy, password_hash, password_salt, email, aisles_restricted, notify_email FROM users WHERE id = ?"
+        "SELECT id, username, display_name, role, must_change_password, active, legacy, password_hash, password_salt, email, aisles_restricted, notify_email, permissions FROM users WHERE id = ?"
       ).bind(session.uid).first();
       if (row && Number(row.active || 0) === 1) {
         const expectedVer = await sessionVersion(env, row);
@@ -360,7 +480,7 @@ export async function getAuth(request, env) {
             must_change_password: Number(row.must_change_password || 0) === 1,
             via: "session",
             device,
-            permissions: permissionsFor(role),
+            permissions: permissionsFor(role, parsePermissionOverrides(row.permissions)),
           };
         }
       }

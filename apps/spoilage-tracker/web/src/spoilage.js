@@ -2,7 +2,7 @@
 
 import {
   json, apiError, readJson, nowIso, todayInTZ, normalizeDateInput, parseQuantity,
-  addDaysIso, nextRev, opIdFrom, findCachedOp, rememberOp, slugify,
+  addDaysIso, nextRev, opIdFrom, findCachedOp, rememberOp, slugify, hasPermission,
 } from "./util.js";
 import { logActivity, actorLabel } from "./users.js";
 import {
@@ -603,6 +603,9 @@ export async function handleCreateEntry(request, env, auth = null) {
       ? parseQuantity(body.thrown_away) : 0;
     note = normalizeNote(body.note);
     if (thrownAway > qty) throw new Error(`Thrown away units cannot exceed the entry's units (${qty}).`);
+    if (thrownAway > 0 && !hasPermission(auth, "canRemoveStock")) {
+      return apiError("forbidden", "Your account does not have permission to remove stock by throwing units away.", 403);
+    }
   } catch (err) {
     return apiError("bad_input", err.message, 400);
   }
@@ -956,6 +959,18 @@ export async function handleUpdateEntry(request, env, id, auth = null) {
   if (nextThrown > nextQty) {
     return apiError("bad_input",
       `Thrown away units cannot exceed the entry's units (${nextQty}).`, 400);
+  }
+  if (updates.thrown_away !== undefined && nextThrown > Number(existing.thrown_away || 0)
+      && !hasPermission(auth, "canRemoveStock")) {
+    return apiError("forbidden", "Your account does not have permission to remove stock by throwing units away.", 403);
+  }
+  if (updates.quantity !== undefined && nextQty < Number(existing.quantity || 0)
+      && !hasPermission(auth, "canRemoveStock")) {
+    return apiError("forbidden", "Your account does not have permission to remove stock.", 403);
+  }
+  if (updates.quantity !== undefined && nextQty === 0 && Number(existing.quantity || 0) !== 0
+      && !hasPermission(auth, "canResetStock")) {
+    return apiError("forbidden", "Your account does not have permission to reset stock.", 403);
   }
   const keys = Object.keys(updates);
   if (!keys.length) return apiError("bad_input", "Nothing to update.", 400);

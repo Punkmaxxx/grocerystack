@@ -2,7 +2,7 @@
 
 import {
   json, apiError, readJson, nowIso, nextRev, ensureSyncRev, opIdFrom,
-  findCachedOp, rememberOp, canAccessAisle,
+  findCachedOp, rememberOp, canAccessAisle, hasPermission,
 } from "./util.js";
 import { lookupProduct } from "./lookup.js";
 import { mapProduct, loadCategories } from "./inventory.js";
@@ -243,6 +243,13 @@ export async function handleScan(request, env, auth = null) {
   if (role === "readonly" && (!auditMode || force)) {
     return apiError("forbidden", "Read-only users can only read/export (audit product catalog mode is the sole write exception).", 403);
   }
+  if (auditMode) {
+    if (!hasPermission(auth, "canAuditCatalog")) {
+      return apiError("forbidden", "Your account does not have permission to run catalog audits.", 403);
+    }
+  } else if (!hasPermission(auth, "canWriteInventory")) {
+    return apiError("forbidden", "Your account does not have permission to add or count inventory stock.", 403);
+  }
   const opId = opIdFrom(request, body);
   const cached = await findCachedOp(env, opId);
   if (cached) return json(cached, 200);
@@ -276,6 +283,9 @@ export async function handleScan(request, env, auth = null) {
     "SELECT * FROM inventory_products WHERE db_slug = ? AND upc = ?"
   ).bind(dbSlug, upc).first();
   const beforeActive = existing && Number(existing.deleted || 0) === 0 ? existing : null;
+  if (!beforeActive && !hasPermission(auth, "canCreateProducts")) {
+    return apiError("forbidden", "Your account does not have permission to create new products.", 403);
+  }
 
   // Optimistic concurrency: clients send the rev they last saw (0 for a UPC
   // they don't know yet). If another employee added/edited the row in the
@@ -421,6 +431,9 @@ export async function handleCreateProduct(request, env, auth = null) {
   if (role === "readonly") {
     return apiError("forbidden", "Read-only users cannot add products.", 403);
   }
+  if (!hasPermission(auth, "canCreateProducts") || !hasPermission(auth, "canWriteInventory")) {
+    return apiError("forbidden", "Your account does not have permission to create new products.", 403);
+  }
   const dbSlug = String(body.db || "").trim();
   const upc = String(body.upc || "").trim();
   if (!/^[0-9]{4,24}$/.test(upc)) {
@@ -563,6 +576,9 @@ export async function handleBulkQuantityBatch(request, env, auth = null) {
   if (role === "readonly") {
     return apiError("forbidden", "Read-only users cannot edit.", 403);
   }
+  if (!hasPermission(auth, "canWriteInventory")) {
+    return apiError("forbidden", "Your account does not have permission to edit inventory stock.", 403);
+  }
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (!rawItems.length) return apiError("bad_input", "No products in batch.", 400);
   if (rawItems.length > BULK_QTY_MAX) {
@@ -624,6 +640,19 @@ export async function handleBulkQuantityBatch(request, env, auth = null) {
       const row = rows[j];
       if (!row) {
         results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "not_found", error: "not_found", message: "Product not found." };
+        continue;
+      }
+      let denied = "";
+      for (const key of QTY_FIELDS) {
+        if (!(key in it.updates)) continue;
+        const oldVal = Number(row[key] ?? 0);
+        const newVal = Number(it.updates[key]);
+        if (newVal < oldVal && !hasPermission(auth, "canRemoveStock")) denied = "Your account does not have permission to remove stock.";
+        if (key === "quantity_on_hand" && newVal === 0 && oldVal !== 0
+            && !hasPermission(auth, "canResetStock")) denied = "Your account does not have permission to reset stock.";
+      }
+      if (denied) {
+        results[it.idx] = { db_slug: it.dbSlug, upc: it.upc, status: "rejected", error: "forbidden", message: denied };
         continue;
       }
       const meta = parseFieldMeta(row.field_updates);
@@ -775,7 +804,16 @@ export async function handleUpdateProduct(request, env, upc, url, auth = null) {
     return apiError("forbidden", "Read-only users cannot edit.", 403);
   }
   const suppliedEditable = EDITABLE_FIELDS.filter((key) => key in body);
-  if (role === "staff" && suppliedEditable.some((key) => !STOCK_EDITABLE_FIELDS.has(key))) {
+  const hasStockFields = suppliedEditable.some((key) => QTY_FIELDS.includes(key));
+  const hasMetaFields = suppliedEditable.some((key) => !QTY_FIELDS.includes(key));
+  if (hasMetaFields && !hasPermission(auth, "canEditProductMetadata")) {
+    return apiError("forbidden", "Your account does not have permission to edit product metadata.", 403);
+  }
+  if (hasStockFields && !(hasPermission(auth, "canWriteInventory")
+      || hasPermission(auth, "canAmendInventory") || hasPermission(auth, "canResetStock"))) {
+    return apiError("forbidden", "Your account does not have permission to edit inventory stock.", 403);
+  }
+  if (role === "staff" && hasMetaFields && !hasPermission(auth, "canEditProductMetadata")) {
     return apiError("forbidden", "Staff can amend inventory quantities only (quantity on hand, shelf stock, back stock), not product metadata.", 403);
   }
   const dbSlug = url.searchParams.get("db") || body.db || "";
@@ -855,6 +893,22 @@ export async function handleUpdateProduct(request, env, upc, url, auth = null) {
     }
   }
   if (!Object.keys(updates).length) return apiError("bad_input", "Nothing to update.", 400);
+  const wantsAudit = body.inventory_audit === true || body.audit_inventory === true;
+  if (wantsAudit && (!hasPermission(auth, "canAuditInventory") || !hasPermission(auth, "canResetStock"))) {
+    return apiError("forbidden", "Your account needs Audit inventory and Reset/override stock permissions for an inventory audit.", 403);
+  }
+  for (const key of QTY_FIELDS) {
+    if (!(key in updates)) continue;
+    const oldVal = Number(existing[key] ?? 0);
+    const newVal = Number(updates[key] ?? 0);
+    if (newVal < oldVal && !hasPermission(auth, "canRemoveStock")) {
+      return apiError("forbidden", "Your account does not have permission to remove stock.", 403);
+    }
+    if (key === "quantity_on_hand" && newVal === 0 && oldVal !== 0
+        && !hasPermission(auth, "canResetStock")) {
+      return apiError("forbidden", "Your account does not have permission to reset stock.", 403);
+    }
+  }
 
   const actor = actorLabel(auth);
   let finalRow = null;

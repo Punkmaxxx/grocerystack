@@ -14,7 +14,7 @@ from tkinter import messagebox, ttk
 from workflow_client import (
     ACCESS_LEVELS, ROLE_LABELS, TASK_PRIORITIES, TASK_STATUSES, TASK_TYPES,
     WorkflowClient, WorkflowError, access_for_slug, display_name_from_identity,
-    username_from_identity,
+    username_from_identity, PERMISSION_CATALOG, default_permissions, permission_catalog_groups,
 )
 
 TYPE_LABELS = {
@@ -224,7 +224,7 @@ class UserEditor(tk.Toplevel):
         self.on_done = on_done
         self.editing = bool(user)
         self.title(f"Edit {self.user.get('username')}" if self.editing else "Create user")
-        self.geometry("640x620")
+        self.geometry("720x780")
         self.transient(parent)
         outer = tk.Frame(self, padx=14, pady=12)
         outer.pack(fill="both", expand=True)
@@ -258,6 +258,29 @@ class UserEditor(tk.Toplevel):
         if self.editing:
             ttk.Checkbutton(checks, text="Active account", variable=self.active_var).pack(anchor="w")
         ttk.Checkbutton(checks, text="Require password change at next login", variable=self.must_change_var).pack(anchor="w")
+        tk.Label(outer, text="Individual permissions — toggles override the role defaults for this user (role presets: Admin all, Staff operational stock/entry tools, Read-only view/export).",
+                 wraplength=680, justify="left", fg="#555555").pack(anchor="w", pady=(6, 2))
+        perm_wrap = tk.Frame(outer)
+        perm_wrap.pack(fill="x", pady=(0, 6))
+        self.permission_vars = {}
+        effective = dict(self.user.get("permissions") or {})
+        role_defaults = default_permissions(str(self.user.get("role") or "staff"))
+        pr = 0
+        for group, items in permission_catalog_groups():
+            tk.Label(perm_wrap, text=group, font=("TkDefaultFont", 9, "bold")).grid(
+                row=pr, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            pr += 1
+            for idx, item in enumerate(items):
+                key = str(item["key"])
+                var = tk.BooleanVar(value=bool(effective.get(key, role_defaults.get(key, False))))
+                cb = ttk.Checkbutton(perm_wrap, text=str(item["label"]), variable=var)
+                cb.grid(row=pr + (idx // 2), column=idx % 2, sticky="w", padx=(0, 12))
+                self.permission_vars[key] = var
+            pr += (len(items) + 1) // 2
+        self.role_widget = self.vars["role"]
+        self.role_widget.bind("<<ComboboxSelected>>", self._on_role_changed)
+        ttk.Button(outer, text="Reset permissions to role defaults",
+                   command=self._reset_permissions_to_role_defaults).pack(anchor="w")
         tk.Label(outer, text="Per-aisle access: None hides the aisle, Read allows viewing, Write allows stock edits, Manage adds task management. Admins always have all aisles; read-only caps at Read; staff caps at Write.", wraplength=600, justify="left", fg="#555555").pack(anchor="w", pady=(4, 6))
         self.assign_frame, self.assign_tree = _make_tree(
             outer, ("label", "slug", "access"), ("Aisle database", "Slug", "Access"), (220, 140, 110), height=10
@@ -282,6 +305,26 @@ class UserEditor(tk.Toplevel):
         btns.pack(fill="x")
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="Save user" if self.editing else "Create user", command=self.save).pack(side="right")
+
+    def permission_value(self, key: str) -> bool:
+        var = self.permission_vars.get(str(key))
+        return bool(var is not None and var.get())
+
+    def set_permission(self, key: str, checked: bool) -> None:
+        var = self.permission_vars.get(str(key))
+        if var is not None:
+            var.set(bool(checked))
+
+    def _permission_payload(self) -> dict:
+        return {key: bool(var.get()) for key, var in self.permission_vars.items()}
+
+    def _reset_permissions_to_role_defaults(self, role: str | None = None):
+        defaults = default_permissions(str(role or self.vars["role"].get() or "staff"))
+        for key, var in self.permission_vars.items():
+            var.set(bool(defaults.get(key, False)))
+
+    def _on_role_changed(self, _event=None):
+        self._reset_permissions_to_role_defaults()
 
     def _on_assign_select(self, _event=None):
         sel = self.assign_tree.selection()
@@ -311,6 +354,7 @@ class UserEditor(tk.Toplevel):
             "display_name": val("display_name"), "role": role, "email": val("email"),
             "notify_email": bool(self.notify_var.get()), "aisles_restricted": bool(self.restricted_var.get()),
             "must_change_password": bool(self.must_change_var.get()), "aisles": aisles,
+            "permissions": self._permission_payload(),
         }
         if self.editing:
             payload["active"] = bool(self.active_var.get())

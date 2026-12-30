@@ -63,6 +63,7 @@ from spoilage_mail import (DEFAULT_MAIL_CONFIG, DEFAULT_DAILY_TIME,
                            save_mail_recipients, save_mail_settings,
                            schedule_due, send_report_email)
 import workflow_client
+import inventory_link
 import workflow_ui
 from spoilage_sync import (SyncError, cloud_configured, cloud_sync_now,
                          create_short_date_task_cloud, build_short_date_task_payload,
@@ -1857,15 +1858,9 @@ class SpoilageApp:
         if key in perms:
             return bool(perms.get(key))
         role = str((ident.get("user") or {}).get("role") or "readonly")
-        if key in ("canManageDatabases", "canAddCategory", "canSyncWrite", "canManageUsers",
-                   "canManageRecipients", "canSendReportEmail", "canAuditStock"):
-            return role == "admin"
-        if key in ("canDeleteSpoilage",):
-            return role in ("admin", "manager")
-        if key in ("canWriteSpoilage", "canAmendInventory", "canWriteInventory"):
-            return role in ("admin", "manager", "staff")
-        if key in ("canRead", "canExport", "canAuditCatalog"):
-            return True
+        defaults = workflow_client.default_permissions(role)
+        if key in defaults:
+            return bool(defaults[key])
         return default
 
     def _workflow_write_ok(self, action: str = "") -> bool:
@@ -2446,6 +2441,7 @@ class SpoilageApp:
                 self.root.bell()
             except Exception:
                 pass
+            self._show_unknown_product_dialog(code)
             return
 
         self._log(f"{code}  {product.get('title') or '(no title)'}  "
@@ -2456,6 +2452,44 @@ class SpoilageApp:
             self._open_inventory_check_dialog(product)
         else:
             self._open_entry_dialog(product)
+
+    def _show_unknown_product_dialog(self, code: str) -> None:
+        can_create = self._workflow_perm("canCreateProducts", True)
+        win = tk.Toplevel(self.root)
+        win.title("Product not in the database")
+        win.transient(self.root)
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        body = ttk.Frame(win, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=inventory_link.UNKNOWN_PRODUCT_MESSAGE,
+                  wraplength=460, justify="left").pack(anchor="w")
+        ttk.Label(body, text=f"UPC/EAN: {code}", style="Muted.TLabel").pack(anchor="w", pady=(8, 0))
+        if not can_create:
+            ttk.Label(body, text="Your account does not have permission to create new products — ask an admin.",
+                      wraplength=460, justify="left").pack(anchor="w", pady=(8, 0))
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(18, 0))
+
+        def open_inventory():
+            win.destroy()
+            ok, msg = inventory_link.launch_inventory_add(code)
+            self._log(msg)
+            if not ok:
+                messagebox.showerror("Barcode Inventory", msg, parent=self.root)
+
+        cancel = tk.Button(row, text="Cancel", command=win.destroy)
+        cancel.pack(side="right")
+        open_btn = tk.Button(row, text="Open Barcode Inventory", command=open_inventory,
+                             state=("normal" if can_create else "disabled"))
+        open_btn.pack(side="right", padx=(0, 8))
+        try:
+            (open_btn if can_create else cancel).focus_set()
+        except Exception:
+            pass
+        return win
 
     def _on_mode_change(self, event=None):
         val = self.mode_var.get()
@@ -2686,6 +2720,10 @@ class SpoilageApp:
         parity = {}
 
         def on_complete(location: str, lots: list[dict]):
+            if not self._workflow_write_ok("inventory check"):
+                return False, "Your account only has read access."
+            if not self._workflow_perm("canResetStock", True):
+                return False, "Your account does not have permission to reset or override stock counts."
             try:
                 rows = self.store.replace_count_lots(
                     upc, location, lots, product.get("source", ""))
@@ -2883,6 +2921,10 @@ class SpoilageApp:
     def _throw_away_selected(self):
         if not self._workflow_write_ok("throw away units"):
             return
+        if not self._workflow_perm("canRemoveStock", True):
+            self._log("Workflow: throw away units blocked — your account does not "
+                      "have permission to remove stock.")
+            return
         group = self._selected_group()
         if group is None:
             self._log("Select an expiration entry first, then mark it thrown away.")
@@ -3065,6 +3107,10 @@ class SpoilageApp:
             return
         if not self._workflow_perm("canAuditStock", True):
             self._log("Workflow: only admin accounts can use Audit stock.")
+            return
+        if not self._workflow_perm("canResetStock", True):
+            self._log("Workflow: audit stock blocked — your account does not have "
+                      "permission to reset or override stock counts.")
             return
         group = self._selected_group()
         if group is None:

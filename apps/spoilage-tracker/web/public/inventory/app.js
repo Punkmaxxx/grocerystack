@@ -164,10 +164,13 @@
       canDeleteInventory: r === "admin" || r === "manager",
       canRelookup: r === "admin" || r === "manager", canSyncWrite: r === "admin",
       canManageUsers: r === "admin", canManageAisles: r === "admin",
-      canWriteInventory: w, canAmendInventory: w,
+      canCreateProducts: w, canWriteInventory: w, canAmendInventory: w,
+      canRemoveStock: w, canResetStock: w,
       canAuditCatalog: true, canAuditInventory: w,
       canWriteSpoilage: w, canDeleteSpoilage: r === "admin" || r === "manager",
       canManageTasks: r === "admin" || r === "manager", canUseWorkflow: true,
+      canImportData: w, canManagePriceBatches: r === "admin" || r === "manager",
+      canManageCategoryChanges: r === "admin" || r === "manager",
     };
   }
 
@@ -200,9 +203,10 @@ function effectivePermissions() {
     const found = (s.aisles || []).find((a) => a.slug === slug);
     const access = found ? found.access : "none";
     if (access === "read" || access === "none") {
-      return { ...base, canWriteInventory: false, canAmendInventory: false, canEditProductMetadata: false,
+      return { ...base, canCreateProducts: false, canWriteInventory: false, canAmendInventory: false,
+        canRemoveStock: false, canResetStock: false, canEditProductMetadata: false,
         canDeleteInventory: false, canRelookup: false, canAuditInventory: false,
-        canWriteSpoilage: false, canDeleteSpoilage: false };
+        canImportData: false, canWriteSpoilage: false, canDeleteSpoilage: false };
     }
     return base;
   }
@@ -233,7 +237,7 @@ function effectivePermissions() {
         : (p.canSyncWrite ? "Sync local catalog copy with the cloud catalog" : "Admin permission required");
     }
     if (el.inventoryAuditBtn) {
-      el.inventoryAuditBtn.disabled = !p.canAuditInventory || allView;
+      el.inventoryAuditBtn.disabled = !p.canAuditInventory || p.canResetStock === false || allView;
       el.inventoryAuditBtn.title = allView ? "Choose one database to start an audit" : "";
     }
     if (el.auditLostBtn) {
@@ -265,10 +269,10 @@ function effectivePermissions() {
           : "Look up UPCs in CoPOS and selectively populate fields (single product or pasted list)");
     }
     if (el.manualAddBtn) {
-      el.manualAddBtn.disabled = !p.canWriteInventory || allView;
+      el.manualAddBtn.disabled = !p.canWriteInventory || p.canCreateProducts === false || allView;
       el.manualAddBtn.title = allView
         ? "All databases view is read-only — choose one database to add products"
-        : (!p.canWriteInventory ? "Your role cannot add products"
+        : (!p.canWriteInventory || p.canCreateProducts === false ? "Your role cannot add products"
           : "Add a product by hand");
     }
     if (el.scanInput) {
@@ -1127,8 +1131,9 @@ function effectivePermissions() {
           : "Add 1 to quantity on hand for the selected product");
     }
     if (el.qtyMinusBtn) {
-      el.qtyMinusBtn.disabled = count === 0 || !canQty || state.bulkBusy;
-      el.qtyMinusBtn.title = !canQty ? "Your permission level cannot amend inventory quantities"
+      el.qtyMinusBtn.disabled = count === 0 || !canQty || p.canRemoveStock === false || state.bulkBusy;
+      el.qtyMinusBtn.title = p.canRemoveStock === false ? "Your permission level cannot remove stock"
+        : (!canQty ? "Your permission level cannot amend inventory quantities"
         : (count > 1 ? `Subtract 1 from quantity on hand for all ${count} selected products`
           : "Subtract 1 from quantity on hand for the selected product");
     }
@@ -3469,19 +3474,19 @@ function effectivePermissions() {
     }
   }
 
-  function openManualAddModal() {
+  function openManualAddModal(prefillUpc = "") {
     if (isAllDatabasesView()) {
       notice("All databases view is read-only — choose one database to add products.", true);
       return;
     }
     const perms = effectivePermissions();
-    if (!perms.canWriteInventory) {
+    if (!perms.canWriteInventory || perms.canCreateProducts === false) {
       notice("Your role cannot add products.", true);
       return;
     }
     state.modal = "manualAdd";
     el.maError.textContent = "";
-    el.maUpc.value = String(el.scanInput ? el.scanInput.value : "").trim();
+    el.maUpc.value = String(prefillUpc || (el.scanInput ? el.scanInput.value : "")).trim();
     el.maTitle.value = "";
     el.maBrand.value = "";
     el.maVendor.value = "";
@@ -4508,7 +4513,7 @@ function effectivePermissions() {
         method: "PATCH",
         body: {
           quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
-          reconcile_spoilage: true,
+          reconcile_spoilage: true, inventory_audit: true,
           op_id: opId(), base_rev: Number(item.base_rev || 0),
           base_fields: {
             quantity_on_hand: item.base_quantity,
@@ -4539,7 +4544,7 @@ function effectivePermissions() {
               try {
                 const retry = await api(path, { method: "PATCH", body: {
                   quantity_on_hand: value, shelf_stock: nextShelf, back_stock: nextBack,
-                  reconcile_spoilage: true,
+                  reconcile_spoilage: true, inventory_audit: true,
                   op_id: opId(), base_rev: Number(cd.conflict.current_rev || 0), force: true,
                 }});
                 applyProduct(retry && retry.product);
@@ -5019,6 +5024,44 @@ function effectivePermissions() {
     }
   }
 
+  let addDeepLinkBusy = false;
+
+  function maybeOpenAddDeepLink() {
+    if (addDeepLinkBusy || !state.authed) return;
+    let params;
+    try { params = new URLSearchParams(window.location.search); } catch (_) { return; }
+    const raw = String(params.get("add") || "").trim();
+    if (!raw) return;
+    addDeepLinkBusy = true;
+    try {
+      try {
+        if (window.history && history.replaceState) {
+          history.replaceState(null, "", window.location.pathname + window.location.hash);
+        }
+      } catch (_) { /* URL cleanup is best effort */ }
+      const upc = raw.replace(/[^0-9]/g, "");
+      if (!upc || upc.length < 4 || upc.length > 24) {
+        notice("Add-product link: invalid UPC/EAN.", true);
+        return;
+      }
+      const perms = effectivePermissions();
+      if (isAllDatabasesView()) {
+        notice(`Add-product link for ${upc}: choose one aisle database, then Add product.`, true);
+        if (el.scanInput) el.scanInput.value = upc;
+        return;
+      }
+      if (!perms.canWriteInventory || perms.canCreateProducts === false) {
+        notice(`Your role cannot add products (${upc}). Ask an admin for the Create products permission.`, true);
+        return;
+      }
+      if (el.scanInput) el.scanInput.value = upc;
+      notice(`Add-product link for ${upc} — adding in '${dbLabel(state.dbSlug)}'. Choose the right aisle database first if this is not it.`);
+      openManualAddModal(upc);
+    } finally {
+      addDeepLinkBusy = false;
+    }
+  }
+
   async function enterApp() {
     state.authed = true;
     el.loginView.classList.add("hidden");
@@ -5027,6 +5070,7 @@ function effectivePermissions() {
     await loadState();
     flushOutbox();
     loadActivity();
+    maybeOpenAddDeepLink();
     focusScanInput(20);
     scheduleQueuePoll(80);
   }

@@ -58,6 +58,7 @@
     details: null,
     audit: null,
     recipients: [],
+    unknownUpc: "",
     trashEntries: [],
     trashSelected: new Set(),
     trashBusy: false,
@@ -118,12 +119,15 @@
       canDeleteInventory: r === "admin" || r === "manager",
       canRelookup: r === "admin" || r === "manager", canSyncWrite: r === "admin",
       canManageUsers: r === "admin", canManageAisles: r === "admin",
-      canWriteInventory: w, canAmendInventory: w,
+      canCreateProducts: w, canWriteInventory: w, canAmendInventory: w,
+      canRemoveStock: w, canResetStock: w,
       canAuditCatalog: true, canAuditInventory: w,
       canWriteSpoilage: w, canDeleteSpoilage: r === "admin" || r === "manager",
       canAuditStock: r === "admin",
       canManageRecipients: r === "admin", canSendReportEmail: r === "admin",
       canManageTasks: r === "admin" || r === "manager", canUseWorkflow: true,
+      canImportData: w, canManagePriceBatches: r === "admin" || r === "manager",
+      canManageCategoryChanges: r === "admin" || r === "manager",
     };
   }
 
@@ -154,9 +158,10 @@ function effectivePermissions() {
     const found = (s.aisles || []).find((a) => a.slug === slug);
     const access = found ? found.access : "none";
     if (access === "read" || access === "none") {
-      return { ...base, canWriteInventory: false, canAmendInventory: false, canEditProductMetadata: false,
+      return { ...base, canCreateProducts: false, canWriteInventory: false, canAmendInventory: false,
+        canRemoveStock: false, canResetStock: false, canEditProductMetadata: false,
         canDeleteInventory: false, canRelookup: false, canAuditInventory: false,
-        canWriteSpoilage: false, canDeleteSpoilage: false, canAuditStock: false };
+        canImportData: false, canWriteSpoilage: false, canDeleteSpoilage: false, canAuditStock: false };
     }
     return base;
   }
@@ -172,7 +177,7 @@ function effectivePermissions() {
     if (el.scanBtn) el.scanBtn.disabled = !p.canWriteSpoilage;
     if (el.editBtn) el.editBtn.disabled = !p.canWriteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
     if (el.deleteBtn) el.deleteBtn.disabled = !p.canDeleteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
-    if (el.throwBtn) el.throwBtn.disabled = !p.canWriteSpoilage || !state.entries.some((e) => e.id === state.selectedId);
+    if (el.throwBtn) el.throwBtn.disabled = !p.canWriteSpoilage || p.canRemoveStock === false || !state.entries.some((e) => e.id === state.selectedId);
     if (el.trashBtn) {
       el.trashBtn.disabled = !p.canDeleteSpoilage;
       el.trashBtn.title = p.canDeleteSpoilage
@@ -196,7 +201,7 @@ function effectivePermissions() {
         : "Your permission level cannot undo spoilage changes";
     }
     if (el.auditBtn) {
-      el.auditBtn.disabled = !p.canAuditStock || !selectedGroupForState();
+      el.auditBtn.disabled = !p.canAuditStock || p.canResetStock === false || !selectedGroupForState();
       el.auditBtn.title = p.canAuditStock
         ? "Quick admin shelf/backstock recount (no wizard)"
         : "Admin permission is required to audit stock";
@@ -1320,7 +1325,7 @@ function effectivePermissions() {
     el.deleteBtn.disabled = !anySelected || !p.canDeleteSpoilage;
     el.deleteBtn.textContent = groups.length > 1 ? `Delete (${groups.length})` : "Delete";
     if (el.throwBtn) {
-      el.throwBtn.disabled = !anySelected || !p.canWriteSpoilage;
+      el.throwBtn.disabled = !anySelected || !p.canWriteSpoilage || p.canRemoveStock === false;
       el.throwBtn.textContent = groups.length > 1
         ? `Thrown away selected (${groups.length})…` : "Thrown away…";
     }
@@ -1337,7 +1342,7 @@ function effectivePermissions() {
         : "Mark selected entry thrown away (asks how many units)")
       : "Your permission level cannot mark entries thrown away";
     if (el.auditBtn) {
-      el.auditBtn.disabled = !exists || !p.canAuditStock;
+      el.auditBtn.disabled = !exists || !p.canAuditStock || p.canResetStock === false;
       el.auditBtn.title = p.canAuditStock
         ? "Quick admin shelf/backstock recount (no wizard)"
         : "Admin permission is required to audit stock";
@@ -1578,7 +1583,7 @@ function effectivePermissions() {
     if (shortDateResolver) resolveShortDateWarning(false);
     [el.entryModal, el.reportModal, el.passwordModal, el.checkModal,
       el.recipientsModal, el.throwModal, el.undoModal, el.detailsModal,
-      el.auditModal, el.shortDateModal, el.trashModal].forEach((modal) => {
+      el.auditModal, el.shortDateModal, el.trashModal, el.unknownProductModal].forEach((modal) => {
       if (modal) modal.classList.add("hidden");
     });
     undoBusy = false;
@@ -1589,6 +1594,7 @@ function effectivePermissions() {
     state.check = null;
     state.details = null;
     state.audit = null;
+    state.unknownUpc = "";
     document.body.classList.remove("modal-open");
   }
 
@@ -3326,6 +3332,45 @@ function effectivePermissions() {
   // -----------------------------------------------------------------------
   // Scanner / manual code entry
   // -----------------------------------------------------------------------
+  const UNKNOWN_PRODUCT_MESSAGE = "This product isn't in the database, please add this item with the Barcode Inventory App. Make sure you're in the right aisle/database when adding new items.";
+
+  function showUnknownProductDialog(upc) {
+    const code = String(upc || "").trim();
+    state.unknownUpc = code;
+    const perms = effectivePermissions();
+    const canCreate = perms.canCreateProducts !== false;
+    if (el.unknownProductMessage) el.unknownProductMessage.textContent = UNKNOWN_PRODUCT_MESSAGE;
+    if (el.unknownProductUpc) el.unknownProductUpc.textContent = code ? `UPC/EAN  ${code}` : "";
+    if (el.unknownOpenInventoryBtn) {
+      el.unknownOpenInventoryBtn.disabled = !canCreate;
+      el.unknownOpenInventoryBtn.title = canCreate
+        ? "Open Barcode Inventory to add this product"
+        : "Your account does not have permission to create products";
+    }
+    if (el.unknownProductNote) {
+      if (canCreate) {
+        el.unknownProductNote.textContent = "";
+        el.unknownProductNote.classList.add("hidden");
+      } else {
+        el.unknownProductNote.textContent = "Your account does not have permission to create new products — ask an admin.";
+        el.unknownProductNote.classList.remove("hidden");
+      }
+    }
+    state.modal = "unknownProduct";
+    showModal(el.unknownProductModal);
+    setTimeout(() => {
+      const target = canCreate ? el.unknownOpenInventoryBtn : el.unknownCancelBtn;
+      if (target && !target.disabled) target.focus();
+    }, 20);
+  }
+
+  function openInventoryForScannedProduct() {
+    const upc = String(state.unknownUpc || "").trim();
+    closeModal();
+    if (!upc) return;
+    window.location.href = `/inventory/?add=${encodeURIComponent(upc)}`;
+  }
+
   async function handleCode(raw) {
     const perms = effectivePermissions();
     if (!perms.canWriteSpoilage) {
@@ -3361,7 +3406,7 @@ function effectivePermissions() {
       }
     } catch (err) {
       if (err.status === 404) {
-        notice(`${upc}: not found in reference databases — no expiration logged`, true);
+        showUnknownProductDialog(upc);
         try { if (navigator.vibrate) navigator.vibrate(80); } catch (_) {}
       } else if (err.offline) {
         if (state.scanMode === "backstock") {
@@ -3801,6 +3846,8 @@ function effectivePermissions() {
 
     el.changePwBtn.addEventListener("click", openPasswordModal);
     el.pmCancel.addEventListener("click", closeModal);
+    if (el.unknownCancelBtn) el.unknownCancelBtn.addEventListener("click", () => { closeModal(); focusScanInput(20); });
+    if (el.unknownOpenInventoryBtn) el.unknownOpenInventoryBtn.addEventListener("click", openInventoryForScannedProduct);
     el.pmSave.addEventListener("click", savePasswordModal);
     el.conflictKeepBtn.addEventListener("click", () => chooseConflict("keep"));
     el.conflictForceBtn.addEventListener("click", () => chooseConflict("force"));
@@ -4071,6 +4118,8 @@ function effectivePermissions() {
       "recipientsModal", "recipientsSource", "recipientsList",
       "reportTimeInput", "reportFrequencySelect", "reportScheduleInfo",
       "recipientsError", "recipientsCancelBtn", "recipientsSaveBtn",
+      "unknownProductModal", "unknownProductMessage", "unknownProductUpc", "unknownProductNote",
+      "unknownCancelBtn", "unknownOpenInventoryBtn",
     ];
     for (const id of ids) el[id] = $(id);
     el.dashboard = $("spoilageDashboard");
