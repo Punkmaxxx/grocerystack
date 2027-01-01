@@ -270,15 +270,25 @@ export async function logActivity(env, auth, action, opts = {}) {
     const actor = String((auth && (auth.display_name || auth.username)) || "unknown").slice(0, 80);
     const role = String((auth && auth.role) || "").slice(0, 20);
     const device = String(opts.device !== undefined ? opts.device : ((auth && auth.device) || "")).slice(0, 48);
-    await env.DB.prepare(
+    const at = nowIso();
+    const actionVal = String(action || "mutation").slice(0, 80);
+    const dbSlugVal = String(opts.db_slug || "").slice(0, 120);
+    const targetVal = String(opts.target || "").slice(0, 200);
+    const detailVal = String(opts.detail || "").slice(0, 500);
+    const res = await env.DB.prepare(
       `INSERT INTO activity_log (at, actor, actor_role, device, action, db_slug, target, detail)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      nowIso(), actor, role, device, String(action || "mutation").slice(0, 80),
-      String(opts.db_slug || "").slice(0, 120),
-      String(opts.target || "").slice(0, 200),
-      String(opts.detail || "").slice(0, 500)
-    ).run();
+    ).bind(at, actor, role, device, actionVal, dbSlugVal, targetVal, detailVal).run();
+    const activityId = Number(res?.meta?.last_row_id || 0);
+    if (activityId) {
+      try {
+        const { insertActivityLedgerEntry } = await import("./ops_ledger_core.js");
+        await insertActivityLedgerEntry(env, {
+          id: activityId, at, actor, actor_role: role, device, action: actionVal,
+          db_slug: dbSlugVal, target: targetVal, detail: detailVal,
+        });
+      } catch (_) { /* ledger module/table absent (e.g. POS-free slim snapshot) */ }
+    }
   } catch (_) { /* activity log must never break the operation */ }
 }
 

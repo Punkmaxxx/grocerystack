@@ -40,6 +40,7 @@ const state = {
   registry: null, registryLoaded: false, registryError: "", registryFilter: "",
   legacyBrowserMapping: { categories: {} },
   dqResult: null, dqSelected: new Set(), dqSeverity: "", dqKind: "", dqHideTasked: false,
+  ledgerResult: null, ledgerOffset: 0, ledgerLoading: false, ledgerInitialized: false,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -438,6 +439,7 @@ function setTab(tab) {
   $("tabPriceSync").classList.toggle("active", tab === "pricesync");
   $("tabRegistry").classList.toggle("active", tab === "registry");
   $("tabDqInbox").classList.toggle("active", tab === "dqinbox");
+  $("tabOpsLedger").classList.toggle("active", tab === "opsledger");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -447,6 +449,7 @@ function setTab(tab) {
   $("priceSyncPanel").classList.toggle("hidden", tab !== "pricesync");
   $("registryPanel").classList.toggle("hidden", tab !== "registry");
   $("dqInboxPanel").classList.toggle("hidden", tab !== "dqinbox");
+  $("opsLedgerPanel").classList.toggle("hidden", tab !== "opsledger");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -460,6 +463,7 @@ function setTab(tab) {
     if (!state.dqResult) loadDqInbox().catch(() => {});
     else renderDqInbox();
   }
+  if (tab === "opsledger") initOpsLedger();
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,6 +1426,181 @@ async function downloadPricePushFile() {
   }
 }
 
+function ledgerLog(line) {
+  const el = $("ledgerLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function ledgerTime(at) {
+  const s = String(at || "");
+  return s.length >= 16 ? s.slice(0, 16).replace("T", " ") : s;
+}
+function downloadFile(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function ledgerParams(extra = {}) {
+  const p = new URLSearchParams();
+  const from = ($("ledgerFrom")?.value || "").trim();
+  const to = ($("ledgerTo")?.value || "").trim();
+  if (from) p.set("from", from);
+  if (to) p.set("to", to);
+  const category = $("ledgerCategory")?.value || "";
+  if (category) p.set("category", category);
+  const source = $("ledgerSource")?.value || "";
+  if (source) p.set("source", source);
+  const aisle = ($("ledgerAisle")?.value || "").trim();
+  if (aisle) p.set("db_slug", aisle);
+  const outcome = $("ledgerOutcome")?.value || "";
+  if (outcome) p.set("outcome", outcome);
+  const search = ($("ledgerSearch")?.value || "").trim();
+  if (search) p.set("search", search);
+  const limit = Number($("ledgerLimit")?.value || 200) || 200;
+  p.set("limit", String(extra.limit ?? limit));
+  p.set("offset", String(extra.offset ?? state.ledgerOffset ?? 0));
+  return p;
+}
+function renderLedger() {
+  const res = state.ledgerResult;
+  if (!res) return;
+  const s = res.summary || {};
+  const ok = s.by_outcome?.ok || 0, err = s.by_outcome?.error || 0;
+  $("ledgerSummary").innerHTML = [
+    ["Total filtered", s.total ?? 0], ["Ledger all events", s.ledger_total ?? 0],
+    ["OK", ok], ["Error", err], ["Skipped/rejected", (s.by_outcome?.skipped || 0) + (s.by_outcome?.rejected || 0)],
+    ["Category groups", Object.keys(s.by_category || {}).length],
+    ["Source systems", Object.keys(s.by_source || {}).length],
+    ["Qty Δ sum", Number(s.qty_delta_sum || 0)], ["Amount Δ sum", Number(s.amount_delta_sum || 0).toFixed(2)],
+    ["Earliest", ledgerTime(s.earliest)], ["Latest", ledgerTime(s.latest)],
+    ["Last ingested", ledgerTime(s.last_ingested_at)],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const sourceSel = $("ledgerSource");
+  if (sourceSel) {
+    const cur = sourceSel.value || "";
+    const sources = Object.keys(s.by_source || {}).sort();
+    const options = [`<option value="">all</option>`].concat(
+      sources.map((x) => `<option value="${esc(x)}" ${cur === x ? "selected" : ""}>${esc(x)} (${s.by_source[x]})</option>`)
+    );
+    if (cur && !sources.includes(cur)) options.push(`<option value="${esc(cur)}" selected>${esc(cur)} (0)</option>`);
+    sourceSel.innerHTML = options.join("");
+  }
+  const pg = res.pagination || { total: 0, offset: 0, limit: 0, returned: 0, has_more: false };
+  state.ledgerOffset = Number(pg.offset || 0);
+  const total = Number(pg.total || 0);
+  $("ledgerMeta").textContent = `Showing ${pg.returned ? state.ledgerOffset + 1 : 0}–${state.ledgerOffset + Number(pg.returned || 0)} of ${total} filtered event(s)` +
+    (s.truncated ? ` · (truncated)` : "") +
+    (pg.has_more ? " · more available" : "") + ` · generated ${ledgerTime(res.generated_at)}` +
+    ` · filters: ${res.filters?.category || "all"}/${res.filters?.source || "all"}/${res.filters?.db_slug || "all"}/${res.filters?.from || "…"}→${res.filters?.to || "…"}`;
+  $("ledgerPageLabel").textContent = `Page offset ${state.ledgerOffset} · limit ${pg.limit}`;
+  if ($("ledgerPrevBtn")) $("ledgerPrevBtn").disabled = state.ledgerOffset <= 0;
+  if ($("ledgerNextBtn")) $("ledgerNextBtn").disabled = !pg.has_more;
+  const entries = res.entries || [];
+  const outCls = (o) => o === "error" ? "risk-high" : (o === "rejected" ? "risk-critical" : (o === "skipped" ? "risk-low" : "risk-matched"));
+  $("ledgerTableWrap").innerHTML = entries.length ? `<table class="counts-table ledger-table"><thead><tr>
+    <th>When</th><th>Category / action</th><th>Source</th><th>Actor</th><th>Aisle</th>
+    <th>Entity</th><th>Ref</th><th>Outcome</th><th>Δ Qty</th><th>Δ Amount</th><th>Detail</th>
+  </tr></thead><tbody>${entries.map((e) => {
+    let extra = "";
+    if (e.before !== null && e.before !== undefined || e.after !== null && e.after !== undefined) {
+      extra = `<details class="hint"><summary>before / after</summary><pre>${esc(JSON.stringify({ before: e.before, after: e.after }, null, 2))}</pre></details>`;
+    }
+    const metaKeys = Object.keys(e.metadata || {}).filter((k) => e.metadata[k] !== "" && e.metadata[k] !== null && e.metadata[k] !== undefined);
+    if (metaKeys.length) extra += `<details class="hint"><summary>metadata</summary><pre>${esc(JSON.stringify(e.metadata, null, 2))}</pre></details>`;
+    const qty = e.qty_delta === null || e.qty_delta === undefined ? "—" : `${e.qty_delta > 0 ? "+" : ""}${Number(e.qty_delta)}`;
+    const amt = e.amount_delta === null || e.amount_delta === undefined ? "—" : `${e.amount_delta > 0 ? "+" : ""}${Number(e.amount_delta).toFixed(2)}`;
+    return `<tr title="${esc(e.event_key)}">
+      <td class="mono">${esc(ledgerTime(e.occurred_at))}<div class="hint">${esc(e.store_day || "")}</div></td>
+      <td><span class="mono">${esc(e.category)}</span><div>${esc(e.action)}</div></td>
+      <td>${esc(e.source_system || "")}<div class="hint">${esc(e.source_app || "")}</div></td>
+      <td>${esc(e.actor || "—")}${e.actor_role ? `<div class="hint">${esc(e.actor_role)}</div>` : ""}</td>
+      <td>${esc(e.db_slug || "—")}</td>
+      <td class="mono">${esc(e.entity_key || "—")}${e.entity_type ? `<div class="hint">${esc(e.entity_type)}</div>` : ""}</td>
+      <td class="mono">${esc(e.reference || "—")}</td>
+      <td><span class="status-pill ${outCls(e.outcome)}">${esc(e.outcome)}</span></td>
+      <td class="mono">${esc(qty)}</td><td class="mono">${esc(amt)}</td>
+      <td>${esc(e.detail || "")}${extra}<div class="hint mono">${esc(e.source_ref || "")}</div></td>
+    </tr>`;
+  }).join("")}</tbody></table>`
+    : `<div class="wrap-more">No ledger entries match the current filters. Use “Sync existing logs” after migration 0027 or wait for new operations.</div>`;
+}
+async function loadOpsLedger(showNotice = false) {
+  if (!auth.requireAuth()) return;
+  if (state.ledgerLoading) return;
+  state.ledgerLoading = true;
+  try {
+    const res = await auth.api(`/api/ops-ledger?${ledgerParams().toString()}`);
+    state.ledgerResult = res;
+    renderLedger();
+    const s = res.summary || {};
+    ledgerLog(`Loaded ${res.pagination?.returned || 0}/${res.pagination?.total || 0} event(s) · all ledger ${s.ledger_total || 0} · ok ${s.by_outcome?.ok || 0} · error ${s.by_outcome?.error || 0} · latest ${s.latest || "—"}`);
+    if (showNotice) notice(`Ops Ledger refreshed: ${res.pagination?.total || 0} matching event(s).`);
+  } catch (err) {
+    notice(err.message || "Could not load operations ledger.", true);
+    ledgerLog(`ERROR loading ledger: ${err.message || err}`);
+  } finally {
+    state.ledgerLoading = false;
+  }
+}
+async function syncOpsLedger(silent = false) {
+  if (!auth.requireAuth()) return;
+  try {
+    const res = await auth.api("/api/ops-ledger/sync", { method: "POST", body: {} });
+    const line = `Synced logs: activity scanned ${res.activity_scanned || 0}, inserted ${res.inserted || 0} ` +
+      `(activity ${res.activity_inserted || 0}, price ${res.structured_inserted?.price || 0}, ` +
+      `movement ${res.structured_inserted?.movement || 0}, amend ${res.structured_inserted?.amend || 0}, ` +
+      `provenance ${res.structured_inserted?.provenance || 0}, workflow ${res.structured_inserted?.workflow || 0}) ` +
+      `· ledger total ${res.total || 0}`;
+    ledgerLog(line); state.ledgerInitialized = true;
+    if (!silent) notice(line.replace(/^Synced logs: /, "Ops Ledger sync: "));
+    await loadOpsLedger(silent);
+  } catch (err) {
+    ledgerLog(`ERROR syncing ledger: ${err.message || err}`);
+    if (!silent) notice(err.message || "Ops Ledger sync failed.", true);
+    if (state.ledgerResult) renderLedger();
+    else ledgerLog(err.message || String(err));
+  }
+}
+async function initOpsLedger() {
+  if (state.ledgerResult) { renderLedger(); return; }
+  if (state.ledgerInitialized) return;
+  state.ledgerInitialized = true;
+  await syncOpsLedger(true);
+}
+async function exportLedgerCsv() {
+  if (!auth.requireAuth()) return;
+  try {
+    const res = await fetch(`/api/ops-ledger?${ledgerParams({ limit: 5000, offset: 0 }).toString()}&format=csv`, {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error((await res.text()).slice(0, 300) || `HTTP ${res.status}`);
+    const name = (res.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "ops-ledger.csv";
+    downloadFile(name, await res.blob());
+    ledgerLog(`Exported filtered CSV (${name}).`);
+    notice("Ops Ledger CSV downloaded.");
+  } catch (err) {
+    ledgerLog(`ERROR CSV export: ${err.message || err}`);
+    notice(err.message || "Could not export ledger CSV.", true);
+  }
+}
+async function exportLedgerJson() {
+  if (!auth.requireAuth()) return;
+  try {
+    const params = ledgerParams({ limit: 2000, offset: 0 });
+    const res = await auth.api(`/api/ops-ledger?${params.toString()}`);
+    const blob = new Blob([JSON.stringify(res, null, 2)], { type: "application/json" });
+    const name = `ops-ledger-${new Date().toISOString().slice(0, 10)}.json`;
+    downloadFile(name, blob);
+    ledgerLog(`Exported JSON view (${res.entries?.length || 0} entries).`);
+    notice("Ops Ledger JSON downloaded.");
+  } catch (err) {
+    ledgerLog(`ERROR JSON export: ${err.message || err}`);
+    notice(err.message || "Could not export ledger JSON.", true);
+  }
+}
+
 function dqLog(line) {
   const el = $("dqLog");
   if (!el) return;
@@ -2126,6 +2305,7 @@ function bindEventsOnce() {
   $("tabPriceSync").addEventListener("click", () => setTab("pricesync"));
   $("tabRegistry").addEventListener("click", () => setTab("registry"));
   $("tabDqInbox").addEventListener("click", () => setTab("dqinbox"));
+  $("tabOpsLedger").addEventListener("click", () => setTab("opsledger"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -2241,6 +2421,28 @@ function bindEventsOnce() {
   $("dqSeverity").addEventListener("change", () => { state.dqSeverity = $("dqSeverity").value || ""; renderDqInbox(); });
   $("dqKind").addEventListener("change", () => { state.dqKind = $("dqKind").value || ""; renderDqInbox(); });
   $("dqHideTasked").addEventListener("change", () => { state.dqHideTasked = Boolean($("dqHideTasked").checked); renderDqInbox(); });
+  $("ledgerSyncBtn").addEventListener("click", () => syncOpsLedger(false));
+  $("ledgerRefreshBtn").addEventListener("click", () => loadOpsLedger(true));
+  $("ledgerExportCsvBtn").addEventListener("click", exportLedgerCsv);
+  $("ledgerExportJsonBtn").addEventListener("click", exportLedgerJson);
+  for (const id of ["ledgerFrom", "ledgerTo", "ledgerCategory", "ledgerSource", "ledgerOutcome", "ledgerLimit"]) {
+    $(id).addEventListener("change", () => { state.ledgerOffset = 0; loadOpsLedger(); });
+  }
+  let ledgerSearchTimer = null;
+  $("ledgerSearch").addEventListener("input", () => {
+    clearTimeout(ledgerSearchTimer);
+    ledgerSearchTimer = setTimeout(() => { state.ledgerOffset = 0; loadOpsLedger(); }, 350);
+  });
+  $("ledgerAisle").addEventListener("change", () => { state.ledgerOffset = 0; loadOpsLedger(); });
+  $("ledgerPrevBtn").addEventListener("click", () => {
+    const limit = Number(state.ledgerResult?.pagination?.limit || 200);
+    state.ledgerOffset = Math.max(0, state.ledgerOffset - limit);
+    loadOpsLedger();
+  });
+  $("ledgerNextBtn").addEventListener("click", () => {
+    const limit = Number(state.ledgerResult?.pagination?.limit || 200);
+    if (state.ledgerResult?.pagination?.has_more) { state.ledgerOffset += limit; loadOpsLedger(); }
+  });
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);
   $("prefixInput").addEventListener("change", invalidateExport);

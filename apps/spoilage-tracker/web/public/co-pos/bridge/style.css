@@ -102,3 +102,9 @@
 .reg-input { padding: 3px 5px; font-size: 12px; }
 .file-label.btn { display: inline-flex; align-items: center; cursor: pointer; }
 #registryPanel .counts-table td { vertical-align: middle; }
+
+/* Unified Operations Ledger */
+.ledger-table td { vertical-align: top; }
+.ledger-table details { margin-top: 2px; }
+.ledger-table pre { white-space: pre-wrap; margin: 2px 0 0; max-height: 160px; overflow: auto; }
+#ledgerLog { white-space: pre-wrap; }

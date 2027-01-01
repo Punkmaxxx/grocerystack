@@ -36,6 +36,7 @@ import count_reconcile as cr
 import price_sync as ps
 import mapping_registry as mr
 import dq_inbox as dq
+import ops_ledger as ol
 import translator as tr
 from store import BridgeStore
 
@@ -146,6 +147,7 @@ class BridgeApp(tk.Tk):
         self.count_tab = ttk.Frame(self.notebook)
         self.price_tab = ttk.Frame(self.notebook)
         self.work_inbox_tab = ttk.Frame(self.notebook)
+        self.ops_ledger_tab = ttk.Frame(self.notebook)
         self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
@@ -155,6 +157,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.count_tab, text="  Counts  ")
         self.notebook.add(self.price_tab, text="  Price Sync  ")
         self.notebook.add(self.work_inbox_tab, text="  Work Inbox  ")
+        self.notebook.add(self.ops_ledger_tab, text="  Ops Ledger  ")
         self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
@@ -164,6 +167,7 @@ class BridgeApp(tk.Tk):
         self._build_count_reconcile_tab()
         self._build_price_sync_tab()
         self._build_work_inbox_tab()
+        self._build_ops_ledger_tab()
         self._build_registry_tab()
         self._build_amend_tab()
 
@@ -1399,6 +1403,115 @@ class BridgeApp(tk.Tk):
                                             defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
         if path:
             return self.export_work_inbox_csv(path)
+
+    # ------------------------------------------------------------------ unified ops ledger (local preview)
+    def _build_ops_ledger_tab(self):
+        root = self.ops_ledger_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Unified Operations Ledger — one chronological, idempotent audit trail across the suite. The full cross-system ledger (inventory/spoilage/bridge/CoPOS/price/movement/workflow/inbox/registry) is in the web CoPOS Bridge → Ops Ledger tab via /api/ops-ledger (sync existing logs, filters, CSV/JSON export, /api/ops-ledger/record). This desktop tab previews the local bridge staging audit_log (export/import apply, daily movement, counts reconciliation, price sync, amend) with filters and JSON/CSV export. Barcode Inventory owns real-world counts; CoPOS has no working inventory.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        row = tk.Frame(cfg, bg=PANEL); row.grid(row=1, column=0, columnspan=4, sticky="w", padx=10, pady=(2, 4))
+        tk.Label(row, text="Category", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 4))
+        self.ol_category_var = tk.StringVar(value="all")
+        cat_combo = ttk.Combobox(row, textvariable=self.ol_category_var, width=12, state="readonly",
+                                 values=["all", "bridge", "pricing", "counts", "movement", "copos", "other"])
+        cat_combo.pack(side="left", padx=(0, 8))
+        cat_combo.bind("<<ComboboxSelected>>", lambda _e: self._ops_filter_changed())
+        tk.Label(row, text="Search", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 4))
+        self.ol_search_var = tk.StringVar(value="")
+        search = ttk.Entry(row, textvariable=self.ol_search_var, width=24); search.pack(side="left", padx=(0, 8))
+        search.bind("<Return>", lambda _e: self._ops_filter_changed())
+        ttk.Button(row, text="Refresh", command=lambda: self._refresh_ops_ledger()).pack(side="left", padx=2)
+        ttk.Button(row, text="Export JSON…", command=self._export_ops_ledger_json_dialog).pack(side="left", padx=2)
+        ttk.Button(row, text="Export CSV…", command=self._export_ops_ledger_csv_dialog).pack(side="left", padx=2)
+        self.ol_status = tk.Label(row, text="Ops Ledger: not refreshed yet.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.ol_status.pack(side="left", padx=10)
+        self.ol_summary = tk.Label(cfg, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.ol_summary.grid(row=2, column=0, columnspan=4, sticky="w", padx=10, pady=(0, 4))
+
+        card = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("when", "category", "action", "target", "detail", "source_ref")
+        self.ol_tree = ttk.Treeview(card, columns=cols, show="headings", height=16)
+        for c, w, txt in (("when", 150, "When"), ("category", 90, "Category"), ("action", 170, "Action"),
+                          ("target", 180, "Target / entity"), ("detail", 520, "Detail"), ("source_ref", 170, "Source ref")):
+            self.ol_tree.heading(c, text=txt); self.ol_tree.column(c, width=w, anchor="w")
+        ysb = ttk.Scrollbar(card, orient="vertical", command=self.ol_tree.yview)
+        self.ol_tree.configure(yscrollcommand=ysb.set)
+        self.ol_tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        self.ol_result = None
+
+    def refresh_ops_ledger(self, store_path=None, category=None, search=None):
+        store = BridgeStore(store_path or self.store_path)
+        try:
+            result = ol.build_local_ledger(
+                store, limit=500,
+                category=category if category is not None else self.ol_category_var.get(),
+                search=search if search is not None else self.ol_search_var.get())
+        finally:
+            store.close()
+        self.ol_result = result
+        self.render_ops_ledger()
+        self.ol_status.configure(text="Local desktop preview — full cross-system ledger is in the web Ops Ledger tab.")
+        self.log(f"Ops Ledger refreshed: {result['summary']['total']} local event(s)")
+        return result
+
+    def _refresh_ops_ledger(self):
+        try:
+            self.refresh_ops_ledger()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR refreshing Ops Ledger: {exc}")
+            self.ol_status.configure(text=str(exc))
+
+    def _ops_filter_changed(self):
+        if self.ol_result is not None:
+            self._refresh_ops_ledger()
+
+    def render_ops_ledger(self):
+        result = self.ol_result or {"entries": [], "summary": {}}
+        s = result.get("summary") or {}
+        self.ol_summary.configure(
+            text=f"{s.get('total', 0)} event(s) · categories: " +
+            (", ".join(f"{k}={v}" for k, v in (s.get("by_category") or {}).items()) or "none") +
+            f" · earliest {s.get('earliest', '') or '—'} · latest {s.get('latest', '') or '—'}")
+        self.ol_tree.delete(*self.ol_tree.get_children())
+        for e in result.get("entries") or []:
+            self.ol_tree.insert("", "end", values=(e.get("occurred_at"), e.get("category"), e.get("action"),
+                                                   e.get("entity_key"), e.get("detail"), e.get("source_ref")))
+        return result.get("entries") or []
+
+    def export_ops_ledger_json(self, path=None):
+        if self.ol_result is None:
+            self.refresh_ops_ledger()
+        out = path or os.path.join(os.getcwd(), "ops-ledger-desktop.json")
+        info = ol.export_ledger_json(self.ol_result, out)
+        self.ol_status.configure(text=f"Wrote ops ledger JSON {info['file']} ({info['entries']} event(s))")
+        self.log(self.ol_status.cget("text"))
+        return info
+
+    def _export_ops_ledger_json_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export ops ledger JSON", initialfile="ops-ledger-desktop.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            return self.export_ops_ledger_json(path)
+
+    def export_ops_ledger_csv(self, path=None):
+        if self.ol_result is None:
+            self.refresh_ops_ledger()
+        out = path or os.path.join(os.getcwd(), "ops-ledger-desktop.csv")
+        info = ol.export_ledger_csv(self.ol_result, out)
+        self.ol_status.configure(text=f"Wrote ops ledger CSV {info['file']} ({info['entries']} event(s))")
+        self.log(self.ol_status.cget("text"))
+        return info
+
+    def _export_ops_ledger_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export ops ledger CSV", initialfile="ops-ledger-desktop.csv",
+                                            defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_ops_ledger_csv(path)
 
     # ------------------------------------------------------------------ shared mapping registry
     def _build_registry_tab(self):

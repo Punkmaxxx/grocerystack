@@ -3549,6 +3549,39 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_ops_ledger_tk_tab(self):
+        from bridge_app import BridgeApp
+        store_path = os.path.join(self.tmp, "tk-ops-store.db")
+        from store import BridgeStore
+        st = BridgeStore(store_path)
+        st.audit("import", "apply-daily-movement", "2026-12-19", "sold 5")
+        st.audit("import", "apply-price-sync", "copos_to_inventory", "updated 2")
+        st.close()
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "tk-ops-mapping.json"),
+                        store_path=store_path, copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Ops Ledger" in t for t in tabs))
+            result = app.refresh_ops_ledger()
+            self.assertGreaterEqual(result["summary"]["total"], 2)
+            self.assertGreaterEqual(len(app.render_ops_ledger()), 2)
+            self.assertIn("Local desktop preview", app.ol_status.cget("text"))
+            app.ol_category_var.set("pricing")
+            self._ = app.refresh_ops_ledger()
+            self.assertTrue(all(e["category"] == "pricing" for e in app.ol_result["entries"]))
+            app.ol_category_var.set("all")
+            app.refresh_ops_ledger()
+            outj = app.export_ops_ledger_json(os.path.join(self.tmp, "tk-ops-export"))
+            outc = app.export_ops_ledger_csv(os.path.join(self.tmp, "tk-ops-export-csv"))
+            self.assertTrue(os.path.isfile(outj["file"]))
+            self.assertTrue(os.path.isfile(outc["file"]))
+            self.assertEqual(outj["entries"], result["summary"]["total"])
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_work_inbox_tk_tab(self):
         from bridge_app import BridgeApp
         app = BridgeApp(barcode_dir=self.bdir,
@@ -3875,6 +3908,52 @@ class DailyCloseSellByTests(unittest.TestCase):
         with open(cli_out, "r", encoding="utf-8") as fh:
             cli_data = json.load(fh)
         self.assertIn("negative_stock", {f["kind"] for f in cli_data["findings"]})
+
+    def test_ops_ledger_local_preview_export_filters_and_cli(self):
+        import ops_ledger as ol
+        self.store.audit("import", "apply", "produce", "imported 2 updates")
+        self.store.audit("import", "apply-daily-movement", "2026-12-19..2026-12-19", "sold 5 spoiled 1")
+        self.store.audit("import", "apply-price-sync", "copos_to_inventory", "updated 3 fields")
+        self.store.audit("import", "apply-counts-reasons", "202612", "applied 2 count variances")
+        self.store.audit("amend", "apply", "bk-1", "amend apply 2 rows")
+        self.store.audit("export", "export", "copos-out", "wrote ITEMS001.TXT")
+        result = ol.build_local_ledger(self.store, limit=50)
+        entries = result["entries"]
+        self.assertGreaterEqual(len(entries), 6)
+        self.assertTrue(all(e["event_key"].startswith("op:v1:local-audit:") for e in entries))
+        self.assertTrue(all(e["source_system"] == "copos-bridge" and e["source_app"] == "desktop" for e in entries))
+        by_action = {e["action"] for e in entries}
+        self.assertIn("import:apply-daily-movement", by_action)
+        cats = result["summary"]["by_category"]
+        self.assertGreaterEqual(cats.get("bridge", 0), 1)
+        self.assertGreaterEqual(cats.get("movement", 0), 1)
+        self.assertGreaterEqual(cats.get("pricing", 0), 1)
+        self.assertGreaterEqual(cats.get("counts", 0), 1)
+        self.assertGreaterEqual(cats.get("copos", 0), 1)
+        pricing = ol.build_local_ledger(self.store, category="pricing")
+        self.assertTrue(pricing["entries"])
+        self.assertTrue(all(e["category"] == "pricing" for e in pricing["entries"]))
+        searched = ol.build_local_ledger(self.store, search="amend apply")
+        self.assertEqual(len(searched["entries"]), 1)
+        self.assertIn("UNIFIED OPS LEDGER", ol.ops_ledger_text(result, 10))
+        self.assertIn("apply-daily-movement", ol.ops_ledger_text(result, 10))
+        outj = ol.export_ledger_json(result, os.path.join(self.tmp, "ops-ledger-export"))
+        outc = ol.export_ledger_csv(result, os.path.join(self.tmp, "ops-ledger-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertEqual(outj["entries"], len(entries))
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("apply-daily-movement", csv_text)
+        self.assertIn("occurred_at,store_day,category,action", csv_text)
+        import copos_bridge_cli as cli
+        cli_out = os.path.join(self.tmp, "cli-ops-ledger.json")
+        rc = cli.main(["--store", self.store.path, "ops-ledger", "--limit", "50", "--json", "--out", cli_out])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(cli_out))
+        with open(cli_out, "r", encoding="utf-8") as fh:
+            cli_data = json.load(fh)
+        self.assertGreaterEqual(len(cli_data["entries"]), 6)
 
     def test_shared_mapping_registry_core_export_aliases_location_and_provenance(self):
         import mapping_registry as mr

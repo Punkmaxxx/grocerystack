@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 9)
+        self.assertEqual(app.tabs.count(), 10)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -477,6 +477,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Counts" in t for t in labels))
         self.assertTrue(any("Price Sync" in t for t in labels))
         self.assertTrue(any("Work Inbox" in t for t in labels))
+        self.assertTrue(any("Ops Ledger" in t for t in labels))
         self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
@@ -2619,3 +2620,38 @@ class WorkInboxTabTests(BridgeFixture):
             content = fh.read()
         self.assertIn("copos_missing_item", content)
         self.assertIn("source_ref", content.splitlines()[0])
+
+
+class OpsLedgerTabTests(BridgeFixture):
+    def test_ops_ledger_tab_preview_filter_export(self):
+        from store import BridgeStore
+        st = BridgeStore(self.store_path)
+        st.audit("import", "apply-daily-movement", "2026-12-19..2026-12-19", "sold 5 spoiled 1")
+        st.audit("import", "apply-price-sync", "copos_to_inventory", "updated 2 prices")
+        st.audit("amend", "apply", "bk-1", "amend apply 1 row")
+        st.close()
+        app = self.new_app()
+        tab = app.ops_ledger_tab
+        result = tab.refresh()
+        self.assertGreaterEqual(result["summary"]["total"], 3)
+        self.assertTrue(all(e["event_key"].startswith("op:v1:local-audit:") for e in result["entries"]))
+        self.assertEqual(tab.table.rowCount(), result["summary"]["total"])
+        self.assertIn("movement", result["summary"]["by_category"])
+        self.assertIn("pricing", result["summary"]["by_category"])
+        tab.category_combo.setCurrentText("pricing")
+        self.assertTrue(all(e["category"] == "pricing" for e in tab.result["entries"]))
+        self.assertEqual(tab.table.rowCount(), len(tab.result["entries"]))
+        tab.category_combo.setCurrentText("all")
+        tab.search_edit.setText("amend apply")
+        self.assertEqual(len(tab.result["entries"]), 1)
+        self.assertIn("amend apply", tab.result["entries"][0]["detail"])
+        tab.search_edit.setText("")
+        outj = tab.export_json(os.path.join(self.tmp, "ops-export"))
+        outc = tab.export_csv(os.path.join(self.tmp, "ops-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertGreaterEqual(outj["entries"], 3)
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("apply-daily-movement", csv_text)
+        self.assertIn("occurred_at,store_day,category,action", csv_text)

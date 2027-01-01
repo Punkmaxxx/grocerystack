@@ -23,6 +23,7 @@ import * as coposCountReconcile from "./count_reconcile.js";
 import * as coposPriceSync from "./price_sync.js";
 import * as mappingRegistry from "./mapping_registry.js";
 import * as dataQualityInbox from "./data_quality_inbox.js";
+import * as opsLedger from "./ops_ledger.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -413,6 +414,17 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/sync/inventory/lookup" && method === "POST") {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryLookup(request, env, auth);
+  }
+
+  // --- unified operations ledger (/api/ops-ledger) -----------------------------
+  if (path === "/api/ops-ledger" && method === "GET") {
+    return opsLedger.handleOpsLedgerGet(env, url, auth);
+  }
+  if (path === "/api/ops-ledger/sync" && method === "POST") {
+    return opsLedger.handleOpsLedgerSync(env, auth);
+  }
+  if (path === "/api/ops-ledger/record" && method === "POST") {
+    return opsLedger.handleOpsLedgerRecord(request, env, auth);
   }
 
   // --- data-quality work inbox (/api/data-quality/inbox) ----------------------

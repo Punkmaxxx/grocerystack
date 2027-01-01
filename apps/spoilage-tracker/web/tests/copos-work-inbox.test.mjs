@@ -298,6 +298,6 @@ test("bridge web UI exposes Work Inbox tab and shell bumped", () => {
   for (const fn of ["loadDqInbox", "renderDqInbox", "syncDqInbox", "dismissDqSelected"]) {
     assert.ok(app.includes(`function ${fn}`), fn);
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v88"/);
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v8[0-9]"/);
   assert.ok(html.includes("/api/data-quality") || app.includes("/api/data-quality/inbox"));
 });

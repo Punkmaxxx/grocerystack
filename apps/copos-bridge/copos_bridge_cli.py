@@ -31,6 +31,7 @@ import count_reconcile as cr
 import price_sync as ps
 import mapping_registry as mr
 import dq_inbox as dq
+import ops_ledger as ol
 import translator as tr
 from store import BridgeStore
 
@@ -532,6 +533,27 @@ def cmd_data_quality(args) -> int:
         _print_json(result)
     elif not getattr(args, "out", None) and not getattr(args, "csv", None):
         print(dq.data_quality_text(result, max_rows=int(getattr(args, "rows", 40) or 40)))
+    return 0
+
+
+def cmd_ops_ledger(args) -> int:
+    store = _store(args)
+    try:
+        result = ol.build_local_ledger(store, limit=int(getattr(args, "limit", 500) or 500),
+                                       category=getattr(args, "category", "") or "",
+                                       search=getattr(args, "search", "") or "")
+    finally:
+        store.close()
+    if getattr(args, "out", None):
+        exported = ol.export_ledger_json(result, args.out)
+        print(f"Wrote ops ledger JSON {exported['file']} ({exported['entries']} event(s))")
+    if getattr(args, "csv", None):
+        exported = ol.export_ledger_csv(result, args.csv)
+        print(f"Wrote ops ledger CSV {exported['file']} ({exported['entries']} event(s))")
+    if getattr(args, "json", False):
+        _print_json(result)
+    elif not getattr(args, "out", None) and not getattr(args, "csv", None):
+        print(ol.ops_ledger_text(result, max_rows=int(getattr(args, "rows", 50) or 50)))
     return 0
 
 
@@ -1137,6 +1159,16 @@ def main(argv=None) -> int:
     sp.add_argument("--out", help="write findings JSON to path/file")
     sp.add_argument("--csv", help="write findings CSV to path/file")
     sp.set_defaults(func=cmd_data_quality)
+
+    sp = sub.add_parser("ops-ledger", help="desktop local ops ledger preview (bridge audit_log) text/JSON/CSV export; full cross-system ledger is in web /api/ops-ledger")
+    common(sp)
+    sp.add_argument("--limit", type=int, default=500, help="max audit events (default 500)")
+    sp.add_argument("--category", help="filter by ledger category")
+    sp.add_argument("--search", help="filter by detail/target/action text")
+    sp.add_argument("--rows", type=int, default=50, help="text rows to print")
+    sp.add_argument("--out", help="write ledger JSON to path/file")
+    sp.add_argument("--csv", help="write ledger CSV to path/file")
+    sp.set_defaults(func=cmd_ops_ledger)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

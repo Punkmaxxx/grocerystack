@@ -53,6 +53,15 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Unified Operations Ledger (2026-12-31)
+
+A single chronological, idempotent audit trail spans the suite:
+
+- **Cloud ledger (web):** D1 `ops_ledger` (migration `0027`) receives every new `activity_log` event in real time plus backfilled structured events: price batches/lines, CoPOS daily movement reports/applied lines, CoPOS amendment backups, mapping-registry provenance, workflow tasks/notes and category-change requests. Filter by date, category, source, aisle, outcome, actor, code/detail; summary totals + pagination; CSV/JSON export; web bridge **Ops Ledger** tab auto-syncs on first open and exposes `GET /api/ops-ledger`, `POST /api/ops-ledger/sync`, `POST /api/ops-ledger/record`.
+- **Desktop preview:** Qt/Tk **Ops Ledger** tab and CLI `copos_bridge_cli.py ops-ledger` map the bridge staging `audit_log` (import/export apply, daily movement, counts, price sync, amend) into the same ledger event shape with category/search filters and JSON/CSV export. Desktop/API clients can record explicit cross-system events through `/api/ops-ledger/record` (idempotent event keys; duplicates skipped).
+- **Event shape:** event_key, occurred_at/store_day, source_system/app, category (inventory, spoilage, bridge, copos, movement, counts, pricing, workflow, inbox, registry, email, admin, sync, other), action, outcome, actor/role, db_slug, entity_type/key, reference, detail, qty_delta/amount_delta, before/after JSON, correlation/source refs, metadata.
+- **Invariant:** CoPOS has no working inventory — the ledger records sales/movement/catalog operations while Barcode Inventory owns real-world counts.
+
 ## Data-Quality Work Inbox (2026-12-31)
 
 A single **Work Inbox** surface gathers cross-system data-quality issues without duplicating workflow logic:

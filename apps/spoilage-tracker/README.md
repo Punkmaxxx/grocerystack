@@ -59,6 +59,16 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Unified Operations Ledger (2026-12-31 — latest)
+
+The suite now has one chronological, idempotent cross-system audit trail (D1 migration `0027_ops_ledger.sql`, applied in production):
+- Every new `activity_log` operation (inventory scans/edits/audits, spoilage checks/throws, bridge imports/exports/applies, CoPOS simulator actions, workflow tasks/notes, users/admin, email, inbox, mapping registry) dual-writes into `ops_ledger` in real time.
+- **Sync** also ingests structured facts: price batches/lines, CoPOS daily movement reports/applied lines, CoPOS amendment backups, mapping-registry field provenance, workflow tasks/notes and category-change requests — idempotently via deterministic event keys.
+- **API:** `GET /api/ops-ledger` (filters from/to/category/source/aisle/outcome/actor/search/entity/reference, pagination, summary, `format=csv`), `POST /api/ops-ledger/sync`, `POST /api/ops-ledger/record` (explicit desktop/API events, ≤200/request). Requires workflow access; 401 unauth, 503 before migration.
+- **Web Bridge Ops Ledger tab:** auto-sync on open, filters, summary cards, paginated timeline with before/after + metadata details, CSV/JSON export, sync/refresh log.
+- **Desktop CoPOS Bridge Qt/Tk Ops Ledger tab + CLI `ops-ledger`:** local preview of the bridge staging `audit_log` (import/export/daily movement/counts/price sync/amend) mapped to the same event shape with category/search filters and JSON/CSV export; full cross-system ledger is in the web tab.
+- Invariant unchanged: Barcode Inventory owns real-world counts; CoPOS has no working inventory (ledger records catalog/sales/movement facts only).
+
 ## Data-Quality Work Inbox (2026-12-31 — latest)
 
 Data-quality issues now flow into the existing shared workflow inbox instead of living in another silo (D1 migration `0026_data_quality_inbox.sql`, applied in production):
