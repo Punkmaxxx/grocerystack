@@ -17,6 +17,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 
 import normalize as nz
+import jsnum
 
 try:  # package import when used from bridge helper/tests
     from . import daily_movement as dm
@@ -215,12 +216,12 @@ def build_daily_movement_from_copos_db(copos_db_path: str, date_from: str | None
         "source": "copos-db", "source_file": source_file,
         "created_on": nz.format_date_us(datetime.now().date().isoformat()),
         "sorted_by": "Item Code", "use_units": "Units",
-        "summary": {"qty_sold": round(total_qty, 4), "qty_spoiled": 0.0,
+        "summary": {"qty_sold": jsnum.js_round(total_qty, 4), "qty_spoiled": 0.0,
                     "items": len(rows), "rows": len(rows),
-                    "sales": round(total_sales, 2), "cogs": round(total_cogs, 2)},
+                    "sales": jsnum.r2(total_sales), "cogs": jsnum.r2(total_cogs)},
     }
-    totals = {"qty_sold": round(total_qty, 4), "qty_spoiled": 0.0,
-              "sales": round(total_sales, 2), "cogs": round(total_cogs, 2),
+    totals = {"qty_sold": jsnum.js_round(total_qty, 4), "qty_spoiled": 0.0,
+              "sales": jsnum.r2(total_sales), "cogs": jsnum.r2(total_cogs),
               "rows": len(rows)}
     return {"rows": rows, "metadata": metadata, "totals": totals,
             "from_date": frm.isoformat(), "to_date": to.isoformat(),
@@ -240,8 +241,8 @@ def stage_daily_close_from_copos_db(store, copos_db_path: str,
         **res,
         "source": "copos-db",
         "parsed": len(rows),
-        "qty_sold": round(sum(_num(r.get("qty_sold")) for r in rows), 4),
-        "qty_spoiled": round(sum(_num(r.get("qty_spoiled")) for r in rows), 4),
+        "qty_sold": jsnum.js_round(sum(_num(r.get("qty_sold")) for r in rows), 4),
+        "qty_spoiled": jsnum.js_round(sum(_num(r.get("qty_spoiled")) for r in rows), 4),
         "from_date": built["from_date"], "to_date": built["to_date"],
         "summary": built["metadata"].get("summary") or {},
         "totals": built["totals"],
@@ -353,7 +354,7 @@ def spoilage_reconciliation(preview_or_rows, spoilage_path: str | None) -> dict:
                         key = dm._canonical(upc)
                         rec = st_rows.setdefault(key, {"upc": upc, "st_spoiled": 0,
                                                        "description": "", "lots": 0})
-                        rec["st_spoiled"] += int(round(_num(d.get("thrown_away"))))
+                        rec["st_spoiled"] += jsnum.trunc_int(_num(d.get("thrown_away")))
                         rec["lots"] += 1
                         if not rec["description"]:
                             rec["description"] = _clean(d.get("note"))

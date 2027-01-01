@@ -14,6 +14,7 @@ import os
 
 import normalize as nz
 import sell_by as sb
+import jsnum
 
 UNKNOWN_EXPIRY = "9999-12-31"
 
@@ -28,11 +29,11 @@ def _num(value, default=0.0):
 
 
 def _r2(v):
-    return round(float(v or 0), 2)
+    return jsnum.r2(v)
 
 
 def _r1(v):
-    return round(float(v or 0), 1)
+    return jsnum.r1(v)
 
 
 def _parse_day(value):
@@ -65,7 +66,7 @@ def normalize_params(raw=None):
         n = _num(val, 0.0) if val is not None else 0.0
         return _r2(max(lo, min(hi, n)))
     h_raw = r.get("horizon_days", r.get("days", 14))
-    horizon = int(round(_num(h_raw, 14)))
+    horizon = jsnum.trunc_int(h_raw, 14)
     horizon = max(1, min(365, horizon or 14))
     slugs = r.get("db_slugs") or []
     if not isinstance(slugs, (list, tuple)):
@@ -223,7 +224,10 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
     for raw_lot in spoilage_rows or []:
         if _clean(raw_lot.get("entry_mode")).lower() == "spoilage":
             continue
-        rem = max(0, int(round(_num(raw_lot.get("remaining", raw_lot.get("quantity", 0))))))
+        if raw_lot.get("quantity") is not None:
+            rem = max(0, jsnum.trunc_int(_num(raw_lot.get("quantity")) - _num(raw_lot.get("thrown_away"))))
+        else:
+            rem = max(0, jsnum.trunc_int(raw_lot.get("remaining", 0)))
         if rem <= 0:
             continue
         upc = _clean(raw_lot.get("upc"), 80)
@@ -276,8 +280,8 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
                        if l["expiration_date"] and l["expiration_date"] != UNKNOWN_EXPIRY)
         earliest = known[0] if known else ""
         days_left = (_parse_day(earliest) - today_date).days if earliest else None
-        on_hand = int(round(_num(prod.get("remaining"), 0))) if spoilage_only else max(
-            0, int(round(_num(prod.get("qty", prod.get("quantity_on_hand")), 0))))
+        on_hand = jsnum.trunc_int(prod.get("remaining"), 0) if spoilage_only else max(
+            0, jsnum.trunc_int(prod.get("qty", prod.get("quantity_on_hand")), 0))
         rate, basis = _daily_rate(item)
         scenario_rate = max(0.0, rate * demand_mul)
         srp = _num(prod.get("srp") if prod.get("srp") is not None else prod.get("price"))
@@ -290,8 +294,8 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
         scenario_cost = _r2(cost * cost_mul)
         base_spoil_raw = _spoilage_at_risk(lot_pool, rate, horizon)
         scen_spoil_raw = _spoilage_at_risk(lot_pool, scenario_rate, horizon)
-        base_spoil = min(expiring_units, max(0, int(round(base_spoil_raw))))
-        scen_spoil = min(expiring_units, max(0, int(round(scen_spoil_raw * shrink_mul))))
+        base_spoil = min(expiring_units, max(0, jsnum.js_round(base_spoil_raw)))
+        scen_spoil = min(expiring_units, max(0, jsnum.js_round(scen_spoil_raw * shrink_mul)))
         base_units = _r2(rate * horizon)
         scen_units = _r2(scenario_rate * horizon)
         base_rev = _r2(base_units * srp)

@@ -179,6 +179,16 @@ test("replenishment pure model: velocity/par/ROP/order, expiry risk, fallback, n
   assert.match(replenishmentText(result, 10), /REPLENISHMENT & PAR SUGGESTIONS/);
   assert.match(replenishmentRowsCsv(result), /upc,description/);
   assert.match(replenishmentRowsCsv(result), new RegExp(CODE));
+  // JS half-up rounding parity locked: 37.5/30 = 1.25/day → daily_rate 1.3, risk 2.5 → 3
+  const odd = buildReplenishmentSuggestions({
+    products: [{ db_slug: "produce", source_slug: "produce", upc: CODE, title: "Odd Rate", vendor: "V1", category: "Produce", srp: 2, cost: 1, quantity_on_hand: 5 }],
+    coposItems: [{ code: CODE, description: "Odd Rate", active: "Y", sales_30d: 37.5, unit_srp: 2, unit_cost: 1 }],
+    spoilageRows: [{ upc: CODE, expiration_date: "2026-12-22", quantity: 5, thrown_away: 0, location: "shelf", entry_mode: "delivery" }],
+    params, today: "2026-12-20",
+  });
+  assert.equal(odd.rows[0].daily_rate, 1.3);
+  assert.equal(odd.rows[0].spoilage_risk, 3);
+  assert.equal(odd.rows[0].usable_stock, 2);
   // Scope filters
   const onlyV2 = buildReplenishmentSuggestions({ products, coposItems, spoilageRows, recentSales, params: { ...params, vendor: "V2" }, today: "2026-12-20" });
   assert.equal(onlyV2.rows_total, 1);

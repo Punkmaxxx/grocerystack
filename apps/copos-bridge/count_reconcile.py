@@ -21,6 +21,7 @@ from datetime import datetime
 import copos_formats as fmt
 import daily_movement as dm
 import normalize as nz
+import jsnum
 import mapping_registry as mr
 import translator as tr
 
@@ -270,10 +271,10 @@ def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
                 "status": "match" if delta == 0 else "variance",
                 "current_qty": local_qty,
                 "counted_qty": counted,
-                "variance": round(delta, 4),
+                "variance": jsnum.js_round(delta, 4),
                 "variance_direction": "short" if delta < 0 else ("over" if delta > 0 else "none"),
-                "current_shelf": int(round(_num(local_row.get("shelf_stock")))) if local_row else max(0, int(round(local_qty))),
-                "current_back": int(round(_num(local_row.get("back_stock")))) if local_row else 0,
+                "current_shelf": jsnum.trunc_int(_num(local_row.get("shelf_stock"))) if local_row else max(0, jsnum.trunc_int(local_qty)),
+                "current_back": jsnum.trunc_int(_num(local_row.get("back_stock"))) if local_row else 0,
                 "spoilage_tracked": tracked,
                 "spoilage_shelf": st_shelf,
                 "spoilage_back": st_back,
@@ -292,7 +293,7 @@ def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
             totals["counted_qty"] += counted
             if delta:
                 totals["variance_rows"] += 1
-                totals["variance_units"] += abs(int(round(delta)))
+                totals["variance_units"] += abs(jsnum.js_round(delta))
                 totals["net_variance"] += delta
                 totals["variance_short" if delta < 0 else "variance_over"] += 1
                 if not reason:
@@ -427,12 +428,12 @@ def apply_count_reconciliation(reconciliation: dict, barcode_dir: str,
                                 r = ic.execute("SELECT shelf_stock, back_stock FROM products WHERE upc=?",
                                                (upc,)).fetchone()
                                 if r:
-                                    shelf, back = int(round(_num(r[0]))), int(round(_num(r[1])))
+                                    shelf, back = jsnum.trunc_int(_num(r[0])), jsnum.trunc_int(_num(r[1]))
                             else:
                                 r = ic.execute("SELECT quantity_on_hand FROM products WHERE upc=?",
                                                (upc,)).fetchone() if "quantity_on_hand" in icols else None
                                 if r:
-                                    shelf = int(round(_num(r[0]))); back = 0
+                                    shelf = jsnum.trunc_int(_num(r[0])); back = 0
                         finally:
                             ic.close()
                     if shelf + back == 0 and int(item.get("new_qty", 0)) != 0:
@@ -482,10 +483,10 @@ def apply_count_reconciliation(reconciliation: dict, barcode_dir: str,
                             row = ic.execute("SELECT shelf_stock, back_stock FROM products WHERE upc=?",
                                              (upc,)).fetchone()
                             if row:
-                                shelf, back = int(round(_num(row[0]))), int(round(_num(row[1])))
+                                shelf, back = jsnum.trunc_int(_num(row[0])), jsnum.trunc_int(_num(row[1]))
                     finally:
                         ic.close()
-                targets[upc] = (int(round(_num(item.get("new_qty")))), shelf, back, item.get("reason") or "")
+                targets[upc] = (jsnum.js_round(_num(item.get("new_qty"))), shelf, back, item.get("reason") or "")
             for upc, (qty, shelf, back, reason) in targets.items():
                 ref = f"{reconciliation.get('count_month', '')}{':' + reason if reason else ''}"
                 mr.record_provenance(mapping, "product", upc, "quantity_on_hand", str(qty),

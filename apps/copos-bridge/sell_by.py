@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta
 
 import mapping_registry as mr
 import normalize as nz
+import jsnum
 import translator as tr
 
 UNKNOWN_EXPIRY = "9999-12-31"
@@ -357,11 +358,11 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
         days_left = (earliest - today_d).days if earliest is not None else None
         expired = bool(days_left is not None and days_left < 0 and rem_total > 0)
 
-        on_hand = int(round(_float(product.get("qty", product.get("quantity_on_hand")))))
+        on_hand = jsnum.trunc_int(product.get("qty", product.get("quantity_on_hand")))
         if spoilage_only:
             on_hand = rem_total
-        shelf = int(round(_float(product.get("shelf_stock"))))
-        back = int(round(_float(product.get("back_stock"))))
+        shelf = jsnum.trunc_int(product.get("shelf_stock"))
+        back = jsnum.trunc_int(product.get("back_stock"))
         if "shelf_stock" not in product and "back_stock" not in product:
             shelf, back = max(0, on_hand), 0
         elif shelf + back != on_hand and on_hand >= 0:
@@ -391,7 +392,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
             else:
                 projected = rate * max(0, days_left)
                 risk_units = max(0.0, rem_total - projected)
-        risk_units_i = int(round(risk_units))
+        risk_units_i = jsnum.js_round(risk_units)
 
         risk, action, score = "low", "Monitor", 0
         if expired:
@@ -434,7 +435,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
             srp = nz.parse_number(item.get("unit_srp"))
         if cost is None and item:
             cost = nz.parse_number(item.get("unit_cost"))
-        stock_value = round(max(0, on_hand) * _float(cost or srp or 0), 2)
+        stock_value = jsnum.r2(max(0, on_hand) * _float(cost or srp or 0))
         return {
             "upc": upc,
             "copos_code": _clean(item.get("code")) if item else "",
@@ -456,12 +457,12 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
             "action": action,
             "risk_score": score,
             "risk_units": risk_units_i,
-            "sales_30d": round(sales_30d, 2),
-            "sales_3mo": round(sales_3mo, 2) if sales_3mo else 0.0,
-            "sales_6mo": round(sales_6mo, 2) if sales_6mo is not None else None,
+            "sales_30d": jsnum.r2(sales_30d),
+            "sales_3mo": jsnum.r2(sales_3mo) if sales_3mo else 0.0,
+            "sales_6mo": jsnum.r2(sales_6mo) if sales_6mo is not None else None,
             "sales_basis": basis,
-            "daily_rate": round(rate, 3),
-            "days_of_supply": round(days_supply, 1) if days_supply is not None else None,
+            "daily_rate": jsnum.js_round(rate, 3),
+            "days_of_supply": jsnum.r1(days_supply) if days_supply is not None else None,
             "reorder_needed": reorder_needed,
             "unit_srp": srp,
             "unit_cost": cost,
@@ -487,7 +488,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
     for r in rows:
         counts[r["risk"]] = counts.get(r["risk"], 0) + 1
     at_risk_units = sum(r["risk_units"] for r in rows)
-    at_risk_value = round(sum(r["stock_value"] for r in rows if r["risk"] in ("critical", "high")), 2)
+    at_risk_value = jsnum.r2(sum(r["stock_value"] for r in rows if r["risk"] in ("critical", "high")))
     summary = {
         "today": today_iso,
         "window_days": window,

@@ -4016,6 +4016,20 @@ class DailyCloseSellByTests(unittest.TestCase):
         # Inputs were not mutated
         after_catalog = tr.load_local_catalog(self.bdir)
         self.assertEqual(after_catalog["rows"][0]["qty"], catalog["rows"][0]["qty"])
+        # JS-compatible half-up rounding parity + quantity minus thrown_away lot handling
+        odd_proj = sl.build_projection(
+            {"rows": [{"upc": "999000666001", "source_slug": "produce", "title": "Odd Rate", "category": "Produce", "qty": 5, "srp": 2.0, "cost": 1.0}]},
+            [{"code": "999000666001", "description": "Odd Rate", "active": "Y", "sales_30d": 37.5, "unit_srp": 2.0, "unit_cost": 1.0}],
+            [{"upc": "999000666001", "expiration_date": "2026-12-22", "quantity": 5, "thrown_away": 0, "location": "shelf", "entry_mode": "delivery"}],
+            params={"horizon_days": 14, "shrink_change_pct": 0}, today="2026-12-20")
+        self.assertEqual(odd_proj["rows"][0]["daily_rate"], 1.3)
+        self.assertEqual(odd_proj["rows"][0]["baseline_spoilage"], 3)
+        lot_rem = sl.build_projection(
+            {"rows": [{"upc": "999000666001", "source_slug": "produce", "title": "Odd Rate", "category": "Produce", "qty": 5}]},
+            [{"code": "999000666001", "description": "Odd Rate", "active": "Y", "sales_6mo": 180.0}],
+            [{"upc": "999000666001", "expiration_date": "2026-12-25", "quantity": 10, "thrown_away": 3, "location": "shelf", "entry_mode": "delivery"}],
+            params={"horizon_days": 14}, today="2026-12-20")
+        self.assertEqual(lot_rem["rows"][0]["expiring_units"], 7)
         outj = sl.export_projection_json(projection, os.path.join(self.tmp, "sc-export"), meta={"name": "Test"})
         outc = sl.export_rows_csv(projection, os.path.join(self.tmp, "sc-export-csv"))
         self.assertTrue(os.path.isfile(outj["file"]))
@@ -4102,6 +4116,15 @@ class DailyCloseSellByTests(unittest.TestCase):
         filtered = rp.build_replenishment_suggestions(products, [], [], params={"category": "Dairy"}, today="2026-12-20")
         self.assertEqual(filtered["rows_total"], 1)
         self.assertEqual(filtered["rows"][0]["upc"], "999000999003")
+        # JS-compatible half-up rounding parity: 37.5/30 = 1.25/day -> 1.3; risk 2.5 -> 3
+        odd = rp.build_replenishment_suggestions(
+            [{"upc": "999000666001", "source_slug": "produce", "title": "Odd Rate", "vendor": "V1", "category": "Produce", "qty": 5, "srp": 2.0, "cost": 1.0}],
+            [{"code": "999000666001", "description": "Odd Rate", "active": "Y", "sales_30d": 37.5, "unit_srp": 2.0, "unit_cost": 1.0}],
+            [{"upc": "999000666001", "expiration_date": "2026-12-22", "quantity": 5, "thrown_away": 0, "location": "shelf", "entry_mode": "delivery"}],
+            params={"lead_days": 3, "safety_days": 3, "par_days": 10}, today="2026-12-20")
+        self.assertEqual(odd["rows"][0]["daily_rate"], 1.3)
+        self.assertEqual(odd["rows"][0]["spoilage_risk"], 3)
+        self.assertEqual(odd["rows"][0]["usable_stock"], 2)
         outj = rp.export_replenishment_json(result, os.path.join(self.tmp, "rep-export"))
         outc = rp.export_replenishment_csv(result, os.path.join(self.tmp, "rep-export-csv"))
         self.assertTrue(os.path.isfile(outj["file"]) and os.path.isfile(outc["file"]))

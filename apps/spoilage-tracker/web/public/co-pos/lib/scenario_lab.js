@@ -225,7 +225,9 @@ export function buildScenarioProjection({
   for (const rawLot of spoilageRows || []) {
     if (clean(rawLot.entry_mode).toLowerCase() === "spoilage") continue;
     if (Number(rawLot.deleted || 0) !== 0) continue;
-    const rem = Math.max(0, Math.trunc(num(rawLot.quantity) - num(rawLot.thrown_away)));
+    const rem = rawLot.quantity === undefined && rawLot.remaining !== undefined
+      ? Math.max(0, Math.trunc(num(rawLot.remaining)))
+      : Math.max(0, Math.trunc(num(rawLot.quantity) - num(rawLot.thrown_away)));
     if (rem <= 0) continue;
     const upc = clean(rawLot.upc, 80);
     if (!upc) continue;

@@ -121,6 +121,7 @@
     "fixtures/pack-edge/ITEMS001.TXT",
     "fixtures/pack-edge/ITMCAT.TXT",
     "fixtures/pack-edge/manifest.json",
+    "jsnum.py",
     "mapping_registry.py",
     "movement_defaults.py",
     "normalize.py",

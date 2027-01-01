@@ -16,6 +16,7 @@ from collections import defaultdict
 
 import normalize as nz
 import sell_by as sb
+import jsnum
 
 UNKNOWN_EXPIRY = "9999-12-31"
 
@@ -30,18 +31,15 @@ def _num(value, default=0.0):
 
 
 def _r2(v):
-    return round(float(v or 0), 2)
+    return jsnum.r2(v)
 
 
 def _r1(v):
-    return round(float(v or 0), 1)
+    return jsnum.r1(v)
 
 
 def _clamp_int(raw, lo, hi, fallback):
-    try:
-        n = int(round(_num(raw, fallback)))
-    except Exception:
-        n = fallback
+    n = jsnum.trunc_int(_num(raw, fallback), fallback)
     return max(lo, min(hi, n))
 
 
@@ -173,9 +171,9 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         if int(_num(raw_lot.get("deleted"), 0)) != 0:
             continue
         if raw_lot.get("quantity") is None and raw_lot.get("remaining") is not None:
-            rem = max(0, int(round(_num(raw_lot.get("remaining")))))
+            rem = max(0, jsnum.trunc_int(_num(raw_lot.get("remaining"))))
         else:
-            rem = max(0, int(round(_num(raw_lot.get("quantity")) - _num(raw_lot.get("thrown_away")))))
+            rem = max(0, jsnum.trunc_int(_num(raw_lot.get("quantity")) - _num(raw_lot.get("thrown_away"))))
         if rem <= 0:
             continue
         upc = _clean(raw_lot.get("upc"), 80)
@@ -232,11 +230,11 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
                        if l["expiration_date"] and l["expiration_date"] != UNKNOWN_EXPIRY)
         earliest = known[0] if known else ""
         days_left = (_parse_day(earliest) - today_date).days if earliest else None
-        on_hand = int(round(_num(product.get("qty", product.get("quantity_on_hand")), 0)))
+        on_hand = jsnum.trunc_int(_num(product.get("qty", product.get("quantity_on_hand")), 0), 0)
         shelf = product.get("shelf_stock")
         back = product.get("back_stock")
-        shelf_n = None if shelf in (None, "") else int(round(_num(shelf)))
-        back_n = None if back in (None, "") else int(round(_num(back)))
+        shelf_n = None if shelf in (None, "") else jsnum.trunc_int(_num(shelf))
+        back_n = None if back in (None, "") else jsnum.trunc_int(_num(back))
         srp = _num(product.get("srp") if product.get("srp") is not None else product.get("price"))
         if not srp and item:
             srp = _num(item.get("unit_srp"))
@@ -260,7 +258,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         if on_hand < 0:
             par_suggestion = math.ceil(rate * par_days) if rate > 0 else p["fallback_par_units"]
             rop = math.ceil(rate * (lead + safety)) if rate > 0 else p["fallback_reorder_floor"]
-            spoil_risk = min(max(0, on_hand), int(round(_spoilage_at_risk(lots, rate, horizon))))
+            spoil_risk = min(max(0, on_hand), jsnum.js_round(_spoilage_at_risk(lots, rate, horizon)))
             row = {**base, "usable_stock": 0, "spoilage_risk": spoil_risk,
                    "daily_rate": _r1(rate), "velocity_basis": vel["basis"], "velocity_source": vel["source"],
                    "confidence": "low", "days_of_supply": None, "usable_days_supply": None,
@@ -272,7 +270,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         elif rate <= 0:
             par_suggestion = p["fallback_par_units"]
             rop = p["fallback_reorder_floor"]
-            spoil_risk = min(on_hand, int(round(_spoilage_at_risk(lots, 0, horizon))))
+            spoil_risk = min(on_hand, jsnum.js_round(_spoilage_at_risk(lots, 0, horizon)))
             usable = max(0, on_hand - spoil_risk)
             low = on_hand <= rop
             order_qty = 0
@@ -310,7 +308,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         else:
             rop = max(1, math.ceil(rate * (lead + safety)))
             par_suggestion = max(rop, math.ceil(rate * par_days))
-            spoil_risk = min(on_hand, int(round(_spoilage_at_risk(lots, rate, horizon))))
+            spoil_risk = min(on_hand, jsnum.js_round(_spoilage_at_risk(lots, rate, horizon)))
             usable = max(0, on_hand - spoil_risk)
             projected = max(0.0, _r2(usable - rate * lead))
             days_supply = _r1(on_hand / rate)
@@ -377,7 +375,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         by_category[r["category"] or "Uncategorized"] += 1
         by_aisle[r["db_slug"] or "(no aisle)"] += 1
         vendor = r["vendor"] or "(no vendor)"
-        v = by_vendor.setdefault(vendor, {"name": vendor, "items": 0, "order_lines": 0,
+        v = by_vendor.setdefault(vendor, {"items": 0, "order_lines": 0,
                                           "suggested_order": 0, "estimated_cost": 0.0})
         v["items"] += 1
         if r["suggested_order"] > 0:
@@ -387,7 +385,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
             v["order_lines"] += 1
             v["suggested_order"] += r["suggested_order"]
             v["estimated_cost"] = _r2(v["estimated_cost"] + r["suggested_order"] * r["cost"])
-    vendors = sorted(by_vendor.values(),
+    vendors = sorted(({"name": name, **v} for name, v in by_vendor.items()),
                      key=lambda v: (-v["estimated_cost"], -v["items"], v["name"].lower()))
     summary = {
         "items_in_scope": len(rows), "order_lines": order_lines, "order_units": order_units,

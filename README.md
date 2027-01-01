@@ -39,6 +39,10 @@ Support files:
   repo at the time of the last sync (counts only, no identifiers).
 - `.sync-manifest.json` — files owned by the sync (used to remove stale files).
 
+## Full repo code audit (2027-01-01)
+
+All suites were re-run after the Replenishment/Scenario waves and audit fixes: web **200/200**, copos-bridge **93/93** + integration **1/1**, bridge Qt **51/51**, barcode inventory **185/185** Tk / **199/199** Qt / **55/55** suiteqt, spoilage **74/74** Tk / **59/59** Qt / **54/54** suiteqt, copos-sim **47/47** Tk / **40/40** Qt / **54/54** suiteqt; staging `pyside6-conversion` `run_tests.sh` exit 0 (389 tests per README); this monorepo audit OK + sync UP TO DATE. Audit fixes: Python `jsnum.py` JS-compatible half-up rounding parity across scenario/replenishment/sell-by/price-sync/count-reconcile/daily-close, normalized spoilage-lot remaining handling, canonical recent movement keys, and public-doc/example-config redaction of leaked deployment IDs/emails. Live `/api/health` 200, shell **`spoilage-tracker-shell-v92`**, unauth new APIs 401, D1 tables/columns for migrations 0025–0028 verified present, no production rows changed.
+
 ## Keeping this repo in sync while developing the individual repos
 
 **Yes — keep developing in the four individual repos as you do today.** They
@@ -143,7 +147,7 @@ Default duplicates so every aisle database can go negative; plus mode-toggle/sin
 check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared
 light/dark/system theme, desktop-congruent compact headers + dropdown toolbars, quick
 filters, spoilage dashboard cards, multi-select bulk actions; web shell bumped to
-`spoilage-tracker-shell-v91`; duplicates UI gains multi-select delete with an aisle-first
+`spoilage-tracker-shell-v92`; duplicates UI gains multi-select delete with an aisle-first
 keeper default, movement Default-new checks PLU aliases across every aisle database,
 unknown-product scans open the Barcode Inventory quick-add handoff (choose database →
 confirm → qty-0 placeholder + automatic lookup → land on chosen database, no item edit
@@ -168,9 +172,9 @@ by default in web/Qt/Tk item imports, with Counts/Price wording aligned; **Share
 web Registry tab + APIs, desktop Qt/Tk Registry tab + CLI, alias matching through Sell-By/Price
 Sync/Counts, location export and provenance; **Replenishment & Par Suggestions (+2026-12-31):** read-only par-v1 suggestions (lead/safety/par days, fallback par/floor, category/vendor/aisle filters) combining inventory stock + spoilage lots/expiry + CoPOS movement/sales/prices + aliases; vendor rollup, statuses/priorities, JSON/CSV export, API `/api/replenishment`, web Replenish tab, desktop Qt/Tk Replenish preview/export + CLI `replenish`; **Scenario Lab (+2026-12-31):** D1 migration 0028 saved read-only scenario runs, linear-v1 what-if projections from inventory stock + spoilage lots/expiries + CoPOS velocity/prices + aliases, /api/scenario-lab preview/save/runs, web Scenario Lab tab (preview/save/load/delete/JSON/CSV), desktop Qt/Tk preview/export + CLI scenario; **Unified Operations Ledger (+2026-12-31):** D1 migration 0027 ops_ledger, real-time activity_log dual-write, idempotent backfill of price/daily movement/amend/provenance/workflow/category-change facts, /api/ops-ledger filters/pagination/summary/CSV + /sync + /record, web Ops Ledger tab, desktop Qt/Tk local audit preview + CLI ops-ledger; **Data-Quality Work Inbox (+2026-12-31):** D1 migration 0026 links findings to shared workflow tasks by idempotent source_key, web Work Inbox tab (push selected/all to workflow inbox, assignee, dismiss/restore, done respected), desktop Qt/Tk Work Inbox preview + JSON/CSV export, CLI data-quality; all desktop/bridge CoPOS changes are in the snapshot)
 — all passing
-after sanitization. Snapshot refreshed to upstream spoilage-tracker `2499eaf`,
-copos-bridge `fbd0075`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
-pyside6-conversion `af2d492` (CoPOS 4.4 reference/key-command/daily-movement/audit fidelity,
+after sanitization. Snapshot refreshed to upstream spoilage-tracker `2ebd369`,
+copos-bridge `4ab886d`, barcode-inventory `fcc3099`, copos-sim `967760b`, and
+pyside6-conversion `37f2a39` (CoPOS 4.4 reference/key-command/daily-movement/audit fidelity,
 spoilage expiry-day export, quick-add handoff, granular permissions + migration 0024,
 alphabetical dropdowns).
 

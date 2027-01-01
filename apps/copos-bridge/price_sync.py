@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 
 import copos_formats as fmt
 import normalize as nz
+import jsnum
 import mapping_registry as mr
 import translator as tr
 import backups as bk
@@ -192,8 +193,8 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
         lcost = _num(row.get("cost"))
         csrp = _num(item.get("unit_srp"))
         ccost = _num(item.get("unit_cost"))
-        srp_delta = (round(csrp - lsrp, 2) if csrp is not None and lsrp is not None else None)
-        cost_delta = (round(ccost - lcost, 2) if ccost is not None and lcost is not None else None)
+        srp_delta = (jsnum.r2(csrp - lsrp) if csrp is not None and lsrp is not None else None)
+        cost_delta = (jsnum.r2(ccost - lcost) if ccost is not None and lcost is not None else None)
         issues = []
         if lsrp is not None and csrp is not None:
             if abs(csrp - lsrp) > tol:
@@ -241,7 +242,7 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
             "cost_local": lcost,
             "cost_copos": ccost,
             "cost_delta": cost_delta,
-            "margin_local": (round((lsrp - lcost) / lsrp * 100, 1)
+            "margin_local": (jsnum.r1((lsrp - lcost) / lsrp * 100)
                              if lsrp and lcost is not None and lsrp > 0 else None),
             "margin_copos": _num(item.get("margin")),
             "issues": issues,

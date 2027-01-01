@@ -94,7 +94,7 @@ bars):
 
 **Clean adapter contract:** field mappings, file templates, synthetic fixture packs and the reversible pre-write backup/ledger/restore contract live in [`../copos-bridge/docs/ADAPTER_CONTRACT.md`](../copos-bridge/docs/ADAPTER_CONTRACT.md) (GitHub: https://github.com/YOUR-ORG/copos-bridge/blob/main/docs/ADAPTER_CONTRACT.md).
 
-**Current tests (2026-12-21):** simulator `test_copos_sim.py` **44/44**; companion bridge `test_copos_bridge.py` **50/50** + integration **1**; sibling web suite `spoilage-tracker/web` **89/89** (Worker `REDACTED-DEPLOYMENT-ID`, shell `spoilage-tracker-shell-v46`).
+**Current tests (2026-12-21):** simulator `test_copos_sim.py` **44/44**; companion bridge `test_copos_bridge.py` **50/50** + integration **1**; sibling web suite `spoilage-tracker/web` **89/89** (Worker `redacted-id`, shell `spoilage-tracker-shell-v46`).
 
 ## Shared workflow user permissions sync (2026-12-30 — latest)
 
