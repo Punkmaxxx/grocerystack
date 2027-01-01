@@ -132,9 +132,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 ```
 
 Snapshot test results (2026-12-31): data/Tk — inventory 185/185, spoilage 74/74, copos-sim
-47/47, copos-bridge 91/91 (9 skipped) + integration 1/1; PySide6 — inventory_qt 199/199
-(slim 178/178), spoilage_qt 59/59 (slim 59/59), copos_sim_qt 40/40, copos_bridge_qt 50/50,
-suiteqt 54/54 per app (barcode-inventory 55/55); web 197/197 (slim web 120/120)
+47/47, copos-bridge 93/93 (9 skipped) + integration 1/1; PySide6 — inventory_qt 199/199
+(slim 178/178), spoilage_qt 59/59 (slim 59/59), copos_sim_qt 40/40, copos_bridge_qt 51/51,
+suiteqt 54/54 per app (barcode-inventory 55/55); web 200/200 (slim web 120/120)
 (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on
 the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched —
 daily movement taking sold units from shelf stock first via the current spoilage shelf/back
@@ -143,7 +143,7 @@ Default duplicates so every aisle database can go negative; plus mode-toggle/sin
 check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared
 light/dark/system theme, desktop-congruent compact headers + dropdown toolbars, quick
 filters, spoilage dashboard cards, multi-select bulk actions; web shell bumped to
-`spoilage-tracker-shell-v90`; duplicates UI gains multi-select delete with an aisle-first
+`spoilage-tracker-shell-v91`; duplicates UI gains multi-select delete with an aisle-first
 keeper default, movement Default-new checks PLU aliases across every aisle database,
 unknown-product scans open the Barcode Inventory quick-add handoff (choose database →
 confirm → qty-0 placeholder + automatic lookup → land on chosen database, no item edit
@@ -166,10 +166,10 @@ only), Barcode Inventory owns real-world counts; CoPOS QOH is reference-only and
 by default in web/Qt/Tk item imports, with Counts/Price wording aligned; **Shared Mapping Registry
 (+2026-12-31):** D1 migration 0025 adds central category/location/PLU-alias/provenance tables,
 web Registry tab + APIs, desktop Qt/Tk Registry tab + CLI, alias matching through Sell-By/Price
-Sync/Counts, location export and provenance; **Scenario Lab (+2026-12-31):** D1 migration 0028 saved read-only scenario runs, linear-v1 what-if projections from inventory stock + spoilage lots/expiries + CoPOS velocity/prices + aliases, /api/scenario-lab preview/save/runs, web Scenario Lab tab (preview/save/load/delete/JSON/CSV), desktop Qt/Tk preview/export + CLI scenario; **Unified Operations Ledger (+2026-12-31):** D1 migration 0027 ops_ledger, real-time activity_log dual-write, idempotent backfill of price/daily movement/amend/provenance/workflow/category-change facts, /api/ops-ledger filters/pagination/summary/CSV + /sync + /record, web Ops Ledger tab, desktop Qt/Tk local audit preview + CLI ops-ledger; **Data-Quality Work Inbox (+2026-12-31):** D1 migration 0026 links findings to shared workflow tasks by idempotent source_key, web Work Inbox tab (push selected/all to workflow inbox, assignee, dismiss/restore, done respected), desktop Qt/Tk Work Inbox preview + JSON/CSV export, CLI data-quality; all desktop/bridge CoPOS changes are in the snapshot)
+Sync/Counts, location export and provenance; **Replenishment & Par Suggestions (+2026-12-31):** read-only par-v1 suggestions (lead/safety/par days, fallback par/floor, category/vendor/aisle filters) combining inventory stock + spoilage lots/expiry + CoPOS movement/sales/prices + aliases; vendor rollup, statuses/priorities, JSON/CSV export, API `/api/replenishment`, web Replenish tab, desktop Qt/Tk Replenish preview/export + CLI `replenish`; **Scenario Lab (+2026-12-31):** D1 migration 0028 saved read-only scenario runs, linear-v1 what-if projections from inventory stock + spoilage lots/expiries + CoPOS velocity/prices + aliases, /api/scenario-lab preview/save/runs, web Scenario Lab tab (preview/save/load/delete/JSON/CSV), desktop Qt/Tk preview/export + CLI scenario; **Unified Operations Ledger (+2026-12-31):** D1 migration 0027 ops_ledger, real-time activity_log dual-write, idempotent backfill of price/daily movement/amend/provenance/workflow/category-change facts, /api/ops-ledger filters/pagination/summary/CSV + /sync + /record, web Ops Ledger tab, desktop Qt/Tk local audit preview + CLI ops-ledger; **Data-Quality Work Inbox (+2026-12-31):** D1 migration 0026 links findings to shared workflow tasks by idempotent source_key, web Work Inbox tab (push selected/all to workflow inbox, assignee, dismiss/restore, done respected), desktop Qt/Tk Work Inbox preview + JSON/CSV export, CLI data-quality; all desktop/bridge CoPOS changes are in the snapshot)
 — all passing
-after sanitization. Snapshot refreshed to upstream spoilage-tracker `c200d4f`,
-copos-bridge `cbd78db`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
+after sanitization. Snapshot refreshed to upstream spoilage-tracker `2499eaf`,
+copos-bridge `fbd0075`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
 pyside6-conversion `af2d492` (CoPOS 4.4 reference/key-command/daily-movement/audit fidelity,
 spoilage expiry-day export, quick-add handoff, granular permissions + migration 0024,
 alphabetical dropdowns).

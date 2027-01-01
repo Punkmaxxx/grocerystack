@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 11)
+        self.assertEqual(app.tabs.count(), 12)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -479,6 +479,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Work Inbox" in t for t in labels))
         self.assertTrue(any("Ops Ledger" in t for t in labels))
         self.assertTrue(any("Scenario Lab" in t for t in labels))
+        self.assertTrue(any("Replenish" in t for t in labels))
         self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
@@ -2709,6 +2710,56 @@ class ScenarioLabTabTests(BridgeFixture):
         self.assertTrue(os.path.isfile(outj["file"]))
         self.assertTrue(os.path.isfile(outc["file"]))
         self.assertEqual(outj["rows"], len(proj["rows"]))
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("upc,description", csv_text)
+        self.assertIn(str(local_row.get("upc")), csv_text)
+
+
+class ReplenishTabTests(BridgeFixture):
+    def _make_sim_db(self, local_row):
+        import sqlite3
+        conn = sqlite3.connect(self.copos_db)
+        conn.executescript("""
+            CREATE TABLE items (code TEXT PRIMARY KEY, alt_code TEXT, description TEXT,
+              category_code TEXT, department TEXT, location TEXT, unit_cost REAL,
+              unit_srp REAL, sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+              member_sale_price REAL, member_sale_starts TEXT, member_sale_ends TEXT,
+              qty_on_hand REAL, reorder_level REAL, expiry_days REAL, active TEXT,
+              sales_6mo REAL, sales_3mo REAL, sales_30d REAL, date_last_sold TEXT);
+        """)
+        conn.execute("""INSERT INTO items(code, description, unit_cost, unit_srp, active, sales_30d, sales_6mo)
+            VALUES (?,?,?,?,?,?,?)""",
+            (local_row.get("upc"), local_row.get("title") or "Test Item",
+             float(local_row.get("cost") or 1.0), float(local_row.get("srp") or 2.0),
+             "Y", 30.0, 180.0))
+        conn.commit(); conn.close()
+
+    def test_replenish_tab_preview_readonly_and_export(self):
+        catalog = ql.tr.load_local_catalog(self.bdir)
+        local_row = next((r for r in catalog["rows"] if (r.get("title") or "").strip()), catalog["rows"][0])
+        self._make_sim_db(local_row)
+        app = self.new_app()
+        tab = app.replenish_tab
+        params = ql.rp.normalize_params({"lead_days": 3, "safety_days": 3, "par_days": 10})
+        res = tab.preview(copos_db=self.copos_db, spoilage_path="", mapping=app.mapping,
+                          params=params, today="2026-12-20", limit=50)
+        self.assertEqual(res["model_version"], "par-v1")
+        self.assertGreater(res["rows_total"], 0)
+        self.assertGreater(tab.table.rowCount(), 0)
+        self.assertGreaterEqual(tab.vendor_table.rowCount(), 0)
+        target = next((r for r in res["rows"] if r["upc"] == local_row.get("upc")), None)
+        self.assertIsNotNone(target)
+        self.assertEqual(target["daily_rate"], 1.0)
+        self.assertEqual(target["velocity_source"], "copos_items_30d")
+        self.assertEqual(target["confidence"], "high")
+        self.assertEqual(target["reorder_point"], 6)
+        self.assertEqual(target["par_suggestion"], 10)
+        self.assertIn("Order lines", tab.summary.text())
+        self.assertIn("Model par-v1", tab.meta.text())
+        outj = tab.export_json(os.path.join(self.tmp, "rp-export"))
+        outc = tab.export_csv(os.path.join(self.tmp, "rp-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]) and os.path.isfile(outc["file"]))
         with open(outc["file"], "r", encoding="utf-8") as fh:
             csv_text = fh.read()
         self.assertIn("upc,description", csv_text)

@@ -42,6 +42,7 @@ const state = {
   dqResult: null, dqSelected: new Set(), dqSeverity: "", dqKind: "", dqHideTasked: false,
   ledgerResult: null, ledgerOffset: 0, ledgerLoading: false, ledgerInitialized: false,
   scenarioMeta: null, scenarioResult: null, scenarioSavedRun: null, scenarioLoading: false,
+  replenishResult: null, replenishLoading: false,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -442,6 +443,7 @@ function setTab(tab) {
   $("tabDqInbox").classList.toggle("active", tab === "dqinbox");
   $("tabOpsLedger").classList.toggle("active", tab === "opsledger");
   $("tabScenarioLab").classList.toggle("active", tab === "scenariolab");
+  $("tabReplenish").classList.toggle("active", tab === "replenish");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -453,6 +455,7 @@ function setTab(tab) {
   $("dqInboxPanel").classList.toggle("hidden", tab !== "dqinbox");
   $("opsLedgerPanel").classList.toggle("hidden", tab !== "opsledger");
   $("scenarioLabPanel").classList.toggle("hidden", tab !== "scenariolab");
+  $("replenishPanel").classList.toggle("hidden", tab !== "replenish");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -468,6 +471,7 @@ function setTab(tab) {
   }
   if (tab === "opsledger") initOpsLedger();
   if (tab === "scenariolab") initScenarioLab();
+  if (tab === "replenish") initReplenishment();
 }
 
 // ---------------------------------------------------------------------------
@@ -1428,6 +1432,165 @@ async function downloadPricePushFile() {
     psLog(`ERROR exporting price file: ${err.message || err}`);
     notice(err.message || "Could not export pricing file.", true);
   }
+}
+
+function replenishLog(line) {
+  const el = $("replenishLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function populateReplenishFacets() {
+  const cat = state.catalog;
+  const catSel = $("replenishCategory");
+  if (catSel && cat) {
+    const cur = catSel.value || "";
+    const cats = (cat.categories || []).slice().sort((a, b) => a.localeCompare(b));
+    catSel.innerHTML = `<option value="">all categories</option>` + cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    if (cur && ![...catSel.options].some((o) => o.value === cur)) catSel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    catSel.value = cur;
+  }
+  const vendSel = $("replenishVendor");
+  if (vendSel && cat) {
+    const cur = vendSel.value || "";
+    const vendors = [...new Set((cat.products || []).map((p) => (p.vendor || "").trim()).filter(Boolean))].slice(0, 800).sort((a, b) => a.localeCompare(b));
+    vendSel.innerHTML = `<option value="">all vendors</option>` + vendors.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+    if (cur && ![...vendSel.options].some((o) => o.value === cur)) vendSel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    vendSel.value = cur;
+  }
+  const aisleSel = $("replenishAisles");
+  if (aisleSel && cat) {
+    const selected = new Set([...aisleSel.selectedOptions].map((o) => o.value).filter(Boolean));
+    aisleSel.innerHTML = `<option value="">all aisles</option>` + (cat.databases || []).map((d) => `<option value="${esc(d.slug)}">${esc(d.label || d.slug)} (${d.count || 0})${d.slug === "default" ? " [staging]" : ""}</option>`).join("");
+    for (const opt of aisleSel.options) opt.selected = Boolean(opt.value && selected.has(opt.value));
+  }
+}
+function replenishParamsFromForm() {
+  const selected = $("replenishAisles") ? [...$("replenishAisles").selectedOptions].map((o) => o.value).filter(Boolean) : [];
+  return {
+    lead_days: Number($("replenishLeadDays").value || 3),
+    safety_days: Number($("replenishSafetyDays").value || 0),
+    par_days: Number($("replenishParDays").value || 10),
+    fallback_par_units: Number($("replenishFallbackPar").value || 6),
+    fallback_reorder_floor: Number($("replenishFallbackFloor").value || 0),
+    category: $("replenishCategory").value || "",
+    vendor: $("replenishVendor").value || "",
+    db_slugs: selected,
+  };
+}
+function renderReplenishment() {
+  const res = state.replenishResult;
+  if (!res) return;
+  const s = res.summary || {};
+  const st = s.by_status || {};
+  $("replenishSummary").innerHTML = [
+    ["Order lines", s.order_lines ?? 0], ["Order units", s.order_units ?? 0],
+    ["Est order cost", scenarioMoney(s.estimated_order_cost)], ["Vendors to order", s.vendors_with_orders ?? 0],
+    ["Urgent", s.by_priority?.urgent || 0], ["High", s.by_priority?.high || 0],
+    ["Order now", st.order_now || 0], ["Count first", st.count_first || 0],
+    ["Watch", st.watch || 0], ["No order/overstock", (st.no_order || 0) + (st.overstock || 0)],
+    ["Inventory-only fallback", s.by_velocity_source?.inventory_only_fallback || 0], ["Items in scope", s.items_in_scope ?? 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const sources = res.sources || {};
+  $("replenishMeta").textContent = `Model ${res.model_version || "par-v1"} · ${res.params_text || ""} · ` +
+    `CoPOS items ${sources.copos_items ?? 0} · spoilage lots ${sources.spoilage_lots ?? 0} · recent movement products ${sources.recent_daily_products ?? 0} · today ${res.today || ""}`;
+  $("replenishAssumptions").textContent = res.assumptions || "";
+  const vendors = (res.vendors || []).filter((v) => v.order_lines > 0);
+  $("replenishVendorsWrap").innerHTML = vendors.length ? `<table class="counts-table replenish-vendors-table"><thead><tr>
+    <th>Vendor</th><th>Order lines</th><th>Order units</th><th>Est cost</th><th>Items in scope</th></tr></thead><tbody>${vendors.map((v) => `<tr>
+      <td><strong>${esc(v.name)}</strong></td><td class="mono">${esc(v.order_lines)}</td>
+      <td class="mono">${esc(v.suggested_order)}</td><td class="mono">${scenarioMoney(v.estimated_cost)}</td>
+      <td class="mono">${esc(v.items)}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="wrap-more">No vendor orders suggested for the current filters.</div>`;
+  const statusFilter = $("replenishStatus")?.value || "";
+  const hideNo = Boolean($("replenishHideNoOrder")?.checked);
+  let rows = (res.rows || []).slice();
+  if (statusFilter) rows = rows.filter((r) => r.status === statusFilter);
+  if (hideNo) rows = rows.filter((r) => !["no_order", "overstock"].includes(r.status));
+  const prioCls = (p) => p === "urgent" || p === "high" ? "risk-high" : (p === "medium" ? "risk-medium" : "risk-low");
+  const statusCls = (stx) => stx === "order_now" ? "risk-high" : (stx === "count_first" ? "risk-critical" : (stx === "watch" ? "risk-medium" : "risk-low"));
+  $("replenishRowsMeta").textContent = `showing ${rows.length} of ${res.rows_total ?? (res.rows || []).length} item(s) in scope`;
+  $("replenishRowsWrap").innerHTML = rows.length ? `<table class="counts-table replenish-rows-table"><thead><tr>
+    <th>Status</th><th>Item / vendor</th><th>Aisle / category</th><th>On hand / usable</th>
+    <th>Spoilage risk / expiry</th><th>Daily rate · source</th><th>ROP</th><th>Par target</th>
+    <th>Projected at delivery</th><th>Suggested order</th><th>Est cost</th><th>Action / reasons</th></tr></thead><tbody>${rows.map((r) => `<tr>
+      <td><span class="status-pill ${statusCls(r.status)}">${esc(r.status)}</span>
+          <div><span class="status-pill ${prioCls(r.priority)}">${esc(r.priority)}</span></div></td>
+      <td><strong>${esc(r.description)}</strong><div class="hint mono">${esc(r.upc)}${r.copos_code ? ` ↔ ${esc(r.copos_code)}` : ""}</div>
+          <div class="hint">${esc(r.vendor || "(no vendor)")}${r.brand ? ` · ${esc(r.brand)}` : ""}</div></td>
+      <td>${esc(r.db_slug || "—")}<div class="hint">${esc(r.category || "")}</div></td>
+      <td class="mono">${esc(r.on_hand)} / ${esc(r.usable_stock)}${r.shelf_stock !== null && r.shelf_stock !== undefined ? `<div class="hint">shelf ${esc(r.shelf_stock)} back ${esc(r.back_stock)}</div>` : ""}</td>
+      <td class="mono">${esc(r.spoilage_risk)} u${r.expiring_units ? `<div class="hint">expiring ${esc(r.expiring_units)}</div>` : ""}${r.earliest_expiry ? `<div class="hint">${esc(r.earliest_expiry)}${r.days_left !== null && r.days_left !== undefined ? ` (${esc(r.days_left)}d)` : ""}</div>` : ""}</td>
+      <td class="mono">${esc(r.daily_rate)}/d<div class="hint">${esc(r.velocity_source)} · ${esc(r.confidence)}${r.days_of_supply !== null ? ` · ${esc(r.days_of_supply)}d supply` : ""}</div></td>
+      <td class="mono">${esc(r.reorder_point)}</td>
+      <td class="mono"><strong>${esc(r.par_suggestion)}</strong></td>
+      <td class="mono">${esc(r.projected_stock_at_delivery)}</td>
+      <td class="mono"><strong>${r.suggested_order > 0 ? `+${esc(r.suggested_order)}` : "0"}</strong>${r.suggested_order > 0 ? ` <span class="hint">${esc(r.estimated_order_cost ? scenarioMoney(r.estimated_order_cost) : "")}</span>` : ""}</td>
+      <td class="mono">${scenarioMoney(r.estimated_order_cost)}</td>
+      <td>${esc(r.action)}<div class="hint">${esc((r.reasons || []).join(", "))}</div>
+          ${r.match_method && r.match_method !== "code" ? `<div class="hint">alias/match: ${esc(r.match_method)}</div>` : ""}</td>
+    </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No items match the current replenishment filters.</div>`;
+}
+async function refreshReplenishment(showNotice = false) {
+  if (state.replenishLoading) return;
+  if (!auth.requireAuth()) return;
+  state.replenishLoading = true;
+  try {
+    populateReplenishFacets();
+    const p = replenishParamsFromForm();
+    const q = new URLSearchParams();
+    q.set("lead_days", String(p.lead_days));
+    q.set("safety_days", String(p.safety_days));
+    q.set("par_days", String(p.par_days));
+    q.set("fallback_par_units", String(p.fallback_par_units));
+    q.set("fallback_reorder_floor", String(p.fallback_reorder_floor));
+    if (p.category) q.set("category", p.category);
+    if (p.vendor) q.set("vendor", p.vendor);
+    if (p.db_slugs.length) q.set("db_slugs", p.db_slugs.join(","));
+    q.set("limit", "500");
+    const res = await auth.api(`/api/replenishment?${q.toString()}`);
+    state.replenishResult = res;
+    if ($("replenishExportCsvBtn")) $("replenishExportCsvBtn").disabled = false;
+    if ($("replenishExportJsonBtn")) $("replenishExportJsonBtn").disabled = false;
+    renderReplenishment();
+    const s = res.summary || {};
+    replenishLog(`Suggestions ${res.generated_at || ""} · ${res.params_text || ""}: items ${s.items_in_scope || 0}, order lines ${s.order_lines || 0}, units ${s.order_units || 0}, est cost ${scenarioMoney(s.estimated_order_cost)}, vendors ${s.vendors_with_orders || 0}, inventory-only fallback ${s.by_velocity_source?.inventory_only_fallback || 0}.`);
+    if (showNotice) notice(`Replenishment suggestions ready: ${s.order_lines || 0} order line(s), ${s.order_units || 0} unit(s). Read-only — no live data changed.`);
+  } catch (err) {
+    replenishLog(`ERROR replenishment: ${err.message || err}`);
+    notice(err.message || "Could not load replenishment suggestions.", true);
+  } finally {
+    state.replenishLoading = false;
+  }
+}
+async function initReplenishment() {
+  populateReplenishFacets();
+  if (!state.replenishResult) await refreshReplenishment(false);
+  else renderReplenishment();
+}
+function exportReplenishmentJson() {
+  if (!state.replenishResult) return;
+  downloadFile(`replenishment-suggestions-${state.replenishResult.today || "today"}.json`,
+    new Blob([JSON.stringify(state.replenishResult, null, 2)], { type: "application/json" }));
+  replenishLog("Exported replenishment suggestions JSON.");
+  notice("Replenishment suggestions JSON downloaded.");
+}
+function exportReplenishmentCsv() {
+  if (!state.replenishResult) return;
+  const cols = ["upc", "description", "brand", "vendor", "category", "db_slug", "copos_code", "match_method",
+    "on_hand", "shelf_stock", "back_stock", "usable_stock", "spoilage_risk", "expiring_units",
+    "earliest_expiry", "days_left", "daily_rate", "velocity_basis", "velocity_source", "confidence",
+    "days_of_supply", "usable_days_supply", "reorder_point", "par_suggestion", "par_days_effective",
+    "projected_stock_at_delivery", "suggested_order", "estimated_order_cost", "srp", "cost",
+    "status", "priority", "action", "reasons"];
+  const escCsv = (v) => {
+    const s = Array.isArray(v) ? v.join(";") : (v === null || v === undefined ? "" : String(v));
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.join(",")].concat((state.replenishResult.rows || []).map((r) => cols.map((c) => escCsv(r[c])).join(",")));
+  downloadFile(`replenishment-suggestions-${state.replenishResult.today || "today"}.csv`,
+    new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }));
+  replenishLog(`Exported ${(state.replenishResult.rows || []).length} replenishment row(s) CSV.`);
+  notice("Replenishment suggestions CSV downloaded.");
 }
 
 function scenarioLog(line) {
@@ -2609,6 +2772,7 @@ function bindEventsOnce() {
   $("tabDqInbox").addEventListener("click", () => setTab("dqinbox"));
   $("tabOpsLedger").addEventListener("click", () => setTab("opsledger"));
   $("tabScenarioLab").addEventListener("click", () => setTab("scenariolab"));
+  $("tabReplenish").addEventListener("click", () => setTab("replenish"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -2757,6 +2921,17 @@ function bindEventsOnce() {
     const delBtn = ev.target.closest("[data-sc-delete]");
     if (delBtn) deleteSavedScenario(delBtn.getAttribute("data-sc-delete"));
   });
+  $("replenishRefreshBtn").addEventListener("click", () => refreshReplenishment(true));
+  $("replenishExportCsvBtn").addEventListener("click", exportReplenishmentCsv);
+  $("replenishExportJsonBtn").addEventListener("click", exportReplenishmentJson);
+  for (const id of ["replenishLeadDays", "replenishSafetyDays", "replenishParDays", "replenishFallbackPar",
+    "replenishFallbackFloor", "replenishCategory", "replenishVendor", "replenishAisles", "replenishStatus"]) {
+    $(id).addEventListener("change", () => {
+      if (id === "replenishStatus") renderReplenishment();
+      else refreshReplenishment(false);
+    });
+  }
+  $("replenishHideNoOrder").addEventListener("change", renderReplenishment);
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);
   $("prefixInput").addEventListener("change", invalidateExport);

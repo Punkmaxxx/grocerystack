@@ -53,6 +53,17 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Replenishment & Par Suggestions (2026-12-31)
+
+Read-only order/par planning that feeds from both systems:
+
+- **Inputs:** Barcode Inventory on-hand (shelf+back), Spoilage Tracker active lots/expiries, CoPOS sales velocity (staged recent daily movement 30d, then CoPOS item 30d/3mo/6mo sales) and prices via the bridge/simulator, shared PLU aliases, optional category/vendor/aisle scope.
+- **Par model (`par-v1`):** reorder point = ceil(daily rate × (lead+safety days)); par target = ceil(daily rate × max(par days, lead+safety+1)); FEFO expiring-lot risk reduces usable stock; projected stock at delivery = max(0, usable − rate×lead); suggested order is the positive gap to par. Without sales velocity, explicit **inventory-only fallback** uses configurable par/floor units with low confidence. Negative stock is flagged **count-first** (do not order until counted). Every row shows status, priority, par target, ROP, projected delivery stock, order quantity, est cost, source/confidence, action and reasons; vendor rollup shows what to order by vendor.
+- **Read-only guarantee:** never changes stock, orders, prices, CoPOS data or batches; no new schema/migration.
+- **Web Replenish tab** (after Scenario Lab): levers + fallback settings, category/vendor/aisle/status filters, order-by-vendor table, item table, JSON/CSV export; API `GET /api/replenishment` (auth required).
+- **Desktop Qt/Tk Replenish tab + CLI `replenish`:** local preview, filters, vendor/item tables, JSON/CSV export; same par-v1 math as web.
+- **Honest limits:** linear velocity × days heuristic, not a forecast or auto-ordering; review before ordering; CoPOS has no working inventory.
+
 ## Scenario Lab (2026-12-31)
 
 A safe what-if workspace for planning without touching live operations:

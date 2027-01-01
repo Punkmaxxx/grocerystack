@@ -38,6 +38,7 @@ import mapping_registry as mr
 import dq_inbox as dq
 import ops_ledger as ol
 import scenario_lab as sl
+import replenishment as rp
 import translator as tr
 from store import BridgeStore
 
@@ -150,6 +151,7 @@ class BridgeApp(tk.Tk):
         self.work_inbox_tab = ttk.Frame(self.notebook)
         self.ops_ledger_tab = ttk.Frame(self.notebook)
         self.scenario_lab_tab = ttk.Frame(self.notebook)
+        self.replenish_tab = ttk.Frame(self.notebook)
         self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
@@ -161,6 +163,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.work_inbox_tab, text="  Work Inbox  ")
         self.notebook.add(self.ops_ledger_tab, text="  Ops Ledger  ")
         self.notebook.add(self.scenario_lab_tab, text="  Scenario Lab  ")
+        self.notebook.add(self.replenish_tab, text="  Replenish  ")
         self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
@@ -172,6 +175,7 @@ class BridgeApp(tk.Tk):
         self._build_work_inbox_tab()
         self._build_ops_ledger_tab()
         self._build_scenario_lab_tab()
+        self._build_replenish_tab()
         self._build_registry_tab()
         self._build_amend_tab()
 
@@ -1700,6 +1704,187 @@ class BridgeApp(tk.Tk):
                                             defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
         if path:
             return self.export_scenario_csv(path)
+
+    # ------------------------------------------------------------------ replenishment & par suggestions
+    def _build_replenish_tab(self):
+        root = self.replenish_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Replenishment & Par Suggestions — read-only recommendations combining Barcode Inventory stock, Spoilage Tracker lots/expiries, and CoPOS sales/movement velocity and prices (via copos bridge/simulator) plus shared PLU aliases. Without velocity it uses explicit inventory-only fallback thresholds (par 6u / floor 2u, low confidence). Suggestions NEVER change stock, orders, prices, CoPOS data or batches; review/export per vendor. Negative stock is flagged count-first. CoPOS has no working inventory; Barcode Inventory owns real-world counts. Shared multi-user replenishment UI lives in web CoPOS Bridge → Replenish tab.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=8, sticky="w", padx=10, pady=(6, 2))
+        paths = tk.Frame(cfg, bg=PANEL); paths.grid(row=1, column=0, columnspan=8, sticky="ew", padx=10, pady=2)
+        tk.Label(paths, text="CoPOS SQLite:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.rp_copos_var = tk.StringVar(value=str(getattr(self, "copos_db", "") or dc.default_copos_db_path()))
+        ttk.Entry(paths, textvariable=self.rp_copos_var).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        tk.Label(paths, text="Spoilage DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.rp_spoilage_var = tk.StringVar(value=str(dm.default_spoilage_store_path()))
+        ttk.Entry(paths, textvariable=self.rp_spoilage_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        row = tk.Frame(cfg, bg=PANEL); row.grid(row=2, column=0, columnspan=8, sticky="w", padx=10, pady=(2, 2))
+        def addf(label, default, width=5):
+            tk.Label(row, text=label, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+            var = tk.StringVar(value=str(default)); ttk.Entry(row, textvariable=var, width=width).pack(side="left", padx=(0, 5))
+            return var
+        self.rp_lead_var = addf("Lead d", 3)
+        self.rp_safety_var = addf("Safety d", 3)
+        self.rp_par_var = addf("Par days", 10)
+        self.rp_fb_par_var = addf("FB par", 6)
+        self.rp_fb_floor_var = addf("FB floor", 2)
+        tk.Label(row, text="Category", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.rp_category_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.rp_category_var, width=10).pack(side="left", padx=(0, 5))
+        tk.Label(row, text="Vendor", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.rp_vendor_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.rp_vendor_var, width=11).pack(side="left", padx=(0, 5))
+        tk.Label(row, text="Aisles", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.rp_aisles_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.rp_aisles_var, width=11).pack(side="left", padx=(0, 5))
+        ttk.Button(row, text="↻ Suggest replenishment", command=self._preview_replenish_clicked).pack(side="left", padx=2)
+        ttk.Button(row, text="Export JSON…", command=self._export_replenish_json_dialog).pack(side="left", padx=2)
+        ttk.Button(row, text="Export CSV…", command=self._export_replenish_csv_dialog).pack(side="left", padx=2)
+        self.rp_status = tk.Label(cfg, text="Replenish: set parameters and click Suggest.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.rp_status.grid(row=3, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 2))
+        self.rp_summary = tk.Label(cfg, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.rp_summary.grid(row=4, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 2))
+        self.rp_meta = tk.Label(cfg, text="", bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.rp_meta.grid(row=5, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 4))
+
+        vend = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        vend.pack(fill="x", padx=14, pady=(0, 4))
+        self.rp_vendor_tree = ttk.Treeview(vend, columns=("vendor", "lines", "units", "cost", "items"), show="headings", height=4)
+        for c, w, txt in (("vendor", 260, "Vendor"), ("lines", 90, "Order lines"), ("units", 90, "Order units"),
+                          ("cost", 110, "Est cost"), ("items", 80, "Items")):
+            self.rp_vendor_tree.heading(c, text=txt); self.rp_vendor_tree.column(c, width=w, anchor="w")
+        self.rp_vendor_tree.pack(fill="x", padx=6, pady=4)
+
+        card = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("status", "priority", "item", "upc", "vendor", "aisle", "category", "on_hand", "usable",
+                "spoil", "expiry", "rate", "source", "conf", "rop", "par", "proj", "order", "cost", "action", "reasons")
+        self.rp_tree = ttk.Treeview(card, columns=cols, show="headings", height=14)
+        headers = (("status", 85, "Status"), ("priority", 65, "Priority"), ("item", 200, "Item"),
+                   ("upc", 105, "UPC"), ("vendor", 100, "Vendor"), ("aisle", 75, "Aisle"),
+                   ("category", 90, "Category"), ("on_hand", 55, "On hand"), ("usable", 55, "Usable"),
+                   ("spoil", 90, "Spoilage risk"), ("expiry", 85, "Expiry"), ("rate", 60, "Rate/d"),
+                   ("source", 150, "Velocity source"), ("conf", 55, "Conf"), ("rop", 50, "ROP"),
+                   ("par", 55, "Par"), ("proj", 65, "Proj deliv"), ("order", 65, "Order"),
+                   ("cost", 80, "Est cost"), ("action", 240, "Action"), ("reasons", 170, "Reasons"))
+        for c, w, txt in headers:
+            self.rp_tree.heading(c, text=txt); self.rp_tree.column(c, width=w, anchor="w")
+        xs = ttk.Scrollbar(card, orient="horizontal", command=self.rp_tree.xview)
+        ysb = ttk.Scrollbar(card, orient="vertical", command=self.rp_tree.yview)
+        self.rp_tree.configure(xscrollcommand=xs.set, yscrollcommand=ysb.set)
+        self.rp_tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y"); xs.pack(side="bottom", fill="x")
+        self.rp_result = None
+
+    def replenish_params_from_fields(self):
+        def f(var, default=0.0):
+            txt = (var.get() or "").strip()
+            try:
+                return float(txt) if txt else default
+            except ValueError:
+                return default
+        aisles = [x.strip().lower() for x in (self.rp_aisles_var.get() or "").split(",") if x.strip()]
+        return rp.normalize_params({
+            "lead_days": f(self.rp_lead_var, 3), "safety_days": f(self.rp_safety_var, 3),
+            "par_days": f(self.rp_par_var, 10), "fallback_par_units": f(self.rp_fb_par_var, 6),
+            "fallback_reorder_floor": f(self.rp_fb_floor_var, 2),
+            "category": (self.rp_category_var.get() or "").strip(),
+            "vendor": (self.rp_vendor_var.get() or "").strip(), "db_slugs": aisles,
+        })
+
+    def preview_replenishment(self, catalog=None, copos_db=None, spoilage_path=None, mapping=None,
+                              params=None, today=None, limit=300, store=None):
+        catalog = catalog if catalog is not None else tr.load_local_catalog(self.barcode_dir)
+        copos_db = copos_db or self.rp_copos_var.get().strip() or getattr(self, "copos_db", "")
+        spoilage_path = spoilage_path if spoilage_path is not None else self.rp_spoilage_var.get().strip()
+        mapping = mapping if mapping is not None else getattr(self, "mapping", None)
+        p = rp.normalize_params(params if params is not None else self.replenish_params_from_fields())
+        opened = None
+        if store is None:
+            try:
+                if os.path.isfile(self.store_path):
+                    opened = BridgeStore(self.store_path)
+                    store = opened
+            except Exception:
+                store = None
+        try:
+            self.rp_result = rp.build_from_sources(
+                catalog, copos_db, spoilage_path or None, params=p, today=today,
+                limit=limit, mapping=mapping, store=store)
+        finally:
+            if opened is not None:
+                opened.close()
+        self.render_replenishment()
+        s = self.rp_result["summary"]
+        self.log(f"Replenishment suggestions: {self.rp_result['params_text']} — {s['order_lines']} order line(s), "
+                 f"{s['order_units']} unit(s), ${s['estimated_order_cost']:.2f} est (read-only)")
+        return self.rp_result
+
+    def _preview_replenish_clicked(self):
+        try:
+            self.preview_replenishment()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR replenishment: {exc}")
+            self.rp_status.configure(text=str(exc))
+
+    def render_replenishment(self):
+        res = self.rp_result or {}
+        s = res.get("summary") or {}; st = s.get("by_status") or {}
+        self.rp_status.configure(text="Read-only suggestions — no live data changed; shared web Replenish tab matches this logic.")
+        self.rp_summary.configure(
+            text=f"Order lines {s.get('order_lines', 0)} · order units {s.get('order_units', 0)} · "
+                 f"est cost ${float(s.get('estimated_order_cost', 0)):,.2f} · vendors to order {s.get('vendors_with_orders', 0)} · "
+                 f"urgent {s.get('by_priority', {}).get('urgent', 0)} / high {s.get('by_priority', {}).get('high', 0)} · "
+                 f"order now {st.get('order_now', 0)} · count first {st.get('count_first', 0)} · watch {st.get('watch', 0)} · "
+                 f"no-order/overstock {(st.get('no_order', 0) + st.get('overstock', 0))} · "
+                 f"inventory-only fallback {(s.get('by_velocity_source') or {}).get('inventory_only_fallback', 0)} · "
+                 f"items {s.get('items_in_scope', 0)}")
+        self.rp_meta.configure(text=f"Model {res.get('model_version', 'par-v1')} · {res.get('params_text', '')} · {res.get('assumptions', '')}")
+        self.rp_vendor_tree.delete(*self.rp_vendor_tree.get_children())
+        for v in res.get("vendors") or []:
+            if v.get("order_lines"):
+                self.rp_vendor_tree.insert("", "end", values=(v["name"], v["order_lines"], v["suggested_order"],
+                                                             f"${float(v['estimated_cost']):.2f}", v["items"]))
+        self.rp_tree.delete(*self.rp_tree.get_children())
+        for r in res.get("rows") or []:
+            self.rp_tree.insert("", "end", values=(
+                r.get("status"), r.get("priority"), r.get("description"), r.get("upc"), r.get("vendor"),
+                r.get("db_slug"), r.get("category"), r.get("on_hand"), r.get("usable_stock"),
+                r.get("spoilage_risk"), r.get("earliest_expiry") or "", r.get("daily_rate"),
+                r.get("velocity_source"), r.get("confidence"), r.get("reorder_point"), r.get("par_suggestion"),
+                r.get("projected_stock_at_delivery"), r.get("suggested_order"),
+                f"${float(r.get('estimated_order_cost', 0)):.2f}", r.get("action"),
+                ", ".join(r.get("reasons") or [])))
+        return res.get("rows") or []
+
+    def export_replenish_json(self, path=None):
+        if self.rp_result is None:
+            self.preview_replenishment()
+        out = path or os.path.join(os.getcwd(), "replenishment-suggestions.json")
+        info = rp.export_replenishment_json(self.rp_result, out)
+        self.rp_status.configure(text=f"Wrote replenishment JSON {info['file']} ({info['rows']} row(s))")
+        self.log(self.rp_status.cget("text"))
+        return info
+
+    def _export_replenish_json_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export replenishment JSON", initialfile="replenishment-suggestions.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            return self.export_replenish_json(path)
+
+    def export_replenish_csv(self, path=None):
+        if self.rp_result is None:
+            self.preview_replenishment()
+        out = path or os.path.join(os.getcwd(), "replenishment-suggestions.csv")
+        info = rp.export_replenishment_csv(self.rp_result, out)
+        self.rp_status.configure(text=f"Wrote replenishment CSV {info['file']} ({info['rows']} row(s))")
+        self.log(self.rp_status.cget("text"))
+        return info
+
+    def _export_replenish_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export replenishment CSV", initialfile="replenishment-suggestions.csv",
+                                            defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_replenish_csv(path)
 
     # ------------------------------------------------------------------ shared mapping registry
     def _build_registry_tab(self):

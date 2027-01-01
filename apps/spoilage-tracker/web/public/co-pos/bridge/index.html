@@ -61,6 +61,7 @@
       <button id="tabDqInbox" class="tab-btn" type="button" role="tab">Work Inbox</button>
       <button id="tabOpsLedger" class="tab-btn" type="button" role="tab">Ops Ledger</button>
       <button id="tabScenarioLab" class="tab-btn" type="button" role="tab">Scenario Lab</button>
+      <button id="tabReplenish" class="tab-btn" type="button" role="tab">Replenish</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -491,6 +492,47 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Scenario Lab log</h2></div>
         <pre id="scenarioLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Replenishment & par suggestions (read-only) -->
+    <section id="replenishPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Replenishment &amp; Par Suggestions</h2>
+          <span>
+            <button id="replenishRefreshBtn" class="btn primary" type="button">↻ Suggest replenishment</button>
+            <button id="replenishExportCsvBtn" class="btn" type="button" disabled>⬇ CSV</button>
+            <button id="replenishExportJsonBtn" class="btn" type="button" disabled>⬇ JSON</button>
+          </span>
+        </div>
+        <p class="hint"><strong>Read-only</strong> replenishment and par level suggestions. Uses Barcode Inventory stock, Spoilage Tracker lots/expiries, and <strong>CoPOS sales/movement velocity</strong> (daily movements via the bridge when available, then CoPOS item 30d/3mo/6mo sales and prices) plus shared PLU aliases. When no sales velocity is available it falls back to explicit <strong>inventory-only</strong> thresholds (par 6u / floor 2u, low confidence) so every product still gets a suggested par; negative stock is flagged count-first. Suggestions never change stock, orders, prices or CoPOS data — review and export per vendor. CoPOS has no working inventory; Barcode Inventory owns real-world counts.</p>
+        <div class="options-row">
+          <label>Lead days <input id="replenishLeadDays" class="input" type="number" min="0" max="60" step="1" value="3" style="width:65px"></label>
+          <label>Safety days <input id="replenishSafetyDays" class="input" type="number" min="0" max="60" step="1" value="3" style="width:65px"></label>
+          <label>Par cover days <input id="replenishParDays" class="input" type="number" min="1" max="120" step="1" value="10" style="width:70px"></label>
+          <label>Fallback par units <input id="replenishFallbackPar" class="input" type="number" min="1" max="1000" step="1" value="6" style="width:65px"></label>
+          <label>Fallback floor <input id="replenishFallbackFloor" class="input" type="number" min="0" max="998" step="1" value="2" style="width:60px"></label>
+          <label>Category <select id="replenishCategory" class="input"><option value="">all categories</option></select></label>
+          <label>Vendor <select id="replenishVendor" class="input"><option value="">all vendors</option></select></label>
+          <label>Aisles <select id="replenishAisles" class="input" multiple size="2" style="min-width:130px"><option value="">all aisles</option></select></label>
+          <label>Status <select id="replenishStatus" class="input"><option value="">all</option><option value="order_now">order now</option><option value="count_first">count first</option><option value="watch">watch</option><option value="overstock">overstock</option><option value="no_order">no order</option></select></label>
+          <label class="check-label"><input type="checkbox" id="replenishHideNoOrder"> Hide no-order/overstock</label>
+        </div>
+        <div id="replenishSummary" class="summary-grid"></div>
+        <div id="replenishMeta" class="hint"></div>
+        <div id="replenishAssumptions" class="hint"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Order by vendor</h2></div>
+        <div id="replenishVendorsWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Item replenishment suggestions <span id="replenishRowsMeta" class="hint"></span></h2></div>
+        <div class="table-scroll" id="replenishRowsWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Replenishment log</h2></div>
+        <pre id="replenishLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
 

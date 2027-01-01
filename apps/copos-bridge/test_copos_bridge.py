@@ -3583,6 +3583,38 @@ class DailyCloseSellByTests(unittest.TestCase):
             app.destroy()
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_replenish_tk_tab(self):
+        from bridge_app import BridgeApp
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET sales_6mo=180.0 WHERE code=?", (self.code,))
+        conn.commit(); conn.close()
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "tk-rp-mapping.json"),
+                        store_path=os.path.join(self.tmp, "tk-rp-store.db"),
+                        copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Replenish" in t for t in tabs))
+            params = {"lead_days": 3, "safety_days": 3, "par_days": 10}
+            result = app.preview_replenishment(copos_db=self.sim, spoilage_path=self.spoilage,
+                                               params=params, today="2026-12-20", limit=50,
+                                               mapping=app.mapping)
+            self.assertEqual(result["summary"]["order_units"], 7)
+            self.assertEqual(result["rows"][0]["par_suggestion"], 10)
+            self.assertEqual(result["rows"][0]["suggested_order"], 7)
+            self.assertEqual(result["rows"][0]["status"], "order_now")
+            self.assertGreater(len(app.rp_tree.get_children()), 0)
+            self.assertGreater(len(app.rp_vendor_tree.get_children()), 0)
+            self.assertIn("Read-only suggestions", app.rp_status.cget("text"))
+            outj = app.export_replenish_json(os.path.join(self.tmp, "tk-rp-export"))
+            outc = app.export_replenish_csv(os.path.join(self.tmp, "tk-rp-export-csv"))
+            self.assertTrue(os.path.isfile(outj["file"]) and os.path.isfile(outc["file"]))
+            self.assertEqual(outj["rows"], len(result["rows"]))
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_ops_ledger_tk_tab(self):
         from bridge_app import BridgeApp
         store_path = os.path.join(self.tmp, "tk-ops-store.db")
@@ -4012,6 +4044,84 @@ class DailyCloseSellByTests(unittest.TestCase):
         with open(cli_json, "r", encoding="utf-8") as fh:
             cli_data = json.load(fh)
         self.assertEqual(cli_data["projection"]["scenario"]["units"], 21)
+
+    def test_replenish_suggestions_cli_and_fallback(self):
+        import replenishment as rp
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET sales_6mo=180.0 WHERE code=?", (self.code,))
+        conn.commit(); conn.close()
+        catalog = tr.load_local_catalog(self.bdir)
+        params = rp.normalize_params({"lead_days": 3, "safety_days": 3, "par_days": 10})
+        result = rp.build_from_sources(catalog, self.sim, self.spoilage, params=params, today="2026-12-20", limit=50)
+        self.assertEqual(result["model_version"], "par-v1")
+        self.assertEqual(result["summary"]["order_lines"], 1)
+        self.assertEqual(result["summary"]["order_units"], 7)
+        self.assertEqual(result["summary"]["estimated_order_cost"], 7.0)
+        row = result["rows"][0]
+        self.assertEqual(row["upc"], self.code)
+        self.assertEqual(row["daily_rate"], 1.0)
+        self.assertEqual(row["velocity_source"], "copos_items_6mo")
+        self.assertEqual(row["spoilage_risk"], 4)   # expiry 2026-12-25 (+5d), rate1 capacity5, lot 9 -> risk4
+        self.assertEqual(row["usable_stock"], 6)
+        self.assertEqual(row["reorder_point"], 6)
+        self.assertEqual(row["par_suggestion"], 10)
+        self.assertEqual(row["projected_stock_at_delivery"], 3)
+        self.assertEqual(row["suggested_order"], 7)
+        self.assertEqual(row["estimated_order_cost"], 7.0)
+        self.assertEqual(row["status"], "order_now")
+        self.assertEqual(row["priority"], "high")
+        self.assertIn("expiring_stock", row["reasons"])
+        self.assertEqual(row["vendor"], "V1")
+        self.assertTrue(result["vendors"][0]["order_lines"] == 1)
+        self.assertIn("REPLENISHMENT & PAR SUGGESTIONS", rp.replenishment_text(result, 5))
+        # Explicit inventory-only fallback + negative count-first + vendor filter
+        products = [
+            {"upc": "999000999001", "source_slug": "chips", "title": "Fallback Chips", "vendor": "V3", "category": "Snacks", "qty": 1, "srp": 3.0, "cost": 2.0},
+            {"upc": "999000999002", "source_slug": "chips", "title": "Negative Chips", "vendor": "V3", "category": "Snacks", "qty": -2, "srp": 3.0, "cost": 2.0},
+            {"upc": "999000999003", "source_slug": "dairy", "title": "Overstock Milk", "vendor": "V4", "category": "Dairy", "qty": 15, "srp": 4.0, "cost": 3.0},
+        ]
+        fb = rp.build_replenishment_suggestions(products, [], [], params={"lead_days": 3, "safety_days": 3, "par_days": 10},
+                                                today="2026-12-20")
+        self.assertEqual(fb["summary"]["items_in_scope"], 3)
+        by_u = {r["upc"]: r for r in fb["rows"]}
+        chip = by_u["999000999001"]
+        self.assertEqual(chip["velocity_source"], "inventory_only_fallback")
+        self.assertEqual(chip["confidence"], "low")
+        self.assertEqual(chip["par_suggestion"], 6)
+        self.assertEqual(chip["reorder_point"], 2)
+        self.assertEqual(chip["suggested_order"], 5)
+        self.assertEqual(chip["status"], "order_now")
+        self.assertEqual(chip["priority"], "medium")
+        neg = by_u["999000999002"]
+        self.assertEqual(neg["status"], "count_first")
+        self.assertEqual(neg["suggested_order"], 0)
+        self.assertTrue(neg["needs_count"])
+        over = by_u["999000999003"]
+        self.assertEqual(over["status"], "overstock")
+        self.assertEqual(over["suggested_order"], 0)
+        filtered = rp.build_replenishment_suggestions(products, [], [], params={"category": "Dairy"}, today="2026-12-20")
+        self.assertEqual(filtered["rows_total"], 1)
+        self.assertEqual(filtered["rows"][0]["upc"], "999000999003")
+        outj = rp.export_replenishment_json(result, os.path.join(self.tmp, "rep-export"))
+        outc = rp.export_replenishment_csv(result, os.path.join(self.tmp, "rep-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]) and os.path.isfile(outc["file"]))
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("upc,description", csv_text)
+        self.assertIn(self.code, csv_text)
+        # CLI replenish
+        import copos_bridge_cli as cli
+        cli_json = os.path.join(self.tmp, "cli-replenish.json")
+        cli_csv = os.path.join(self.tmp, "cli-replenish.csv")
+        rc = cli.main(["replenish", "--barcode-dir", self.bdir, "--copos-db", self.sim,
+                       "--spoilage-db", self.spoilage, "--mapping", os.path.join(self.tmp, "rp-mapping.json"),
+                       "--lead-days", "3", "--safety-days", "3", "--par-days", "10", "--today", "2026-12-20",
+                       "--out", cli_json, "--csv", cli_csv])
+        self.assertEqual(rc, 0)
+        with open(cli_json, "r", encoding="utf-8") as fh:
+            cli_data = json.load(fh)
+        self.assertEqual(cli_data["summary"]["order_units"], 7)
+        self.assertEqual(cli_data["rows"][0]["par_suggestion"], 10)
 
     def test_ops_ledger_local_preview_export_filters_and_cli(self):
         import ops_ledger as ol

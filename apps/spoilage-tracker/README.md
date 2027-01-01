@@ -59,6 +59,15 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Replenishment & Par Suggestions (2026-12-31 — latest)
+
+Read-only replenishment and par planning across systems (no new migration):
+- Combines **Barcode Inventory** stock, **Spoilage Tracker** lots/expiries, **CoPOS sales/movement velocity and prices**, and **shared PLU aliases**; falls back to explicit **inventory-only** par/floor thresholds (par 6u/floor 2u, low confidence) when no sales velocity exists; negative stock is flagged count-first.
+- Computes reorder point, par target, usable stock after FEFO spoilage risk, projected stock at delivery, suggested order quantity and estimated cost per item, plus **order-by-vendor rollup** and actionable statuses (order_now, count_first, watch, overstock, no_order).
+- **API:** `GET /api/replenishment` (auth required; agency params lead/safety/par days + fallback settings + filters). No schema change; suggestions never mutate stock, orders, prices, CoPOS data or batches.
+- **Web Replenish tab** in `/co-pos/bridge/`: levers/fallback settings, category/vendor/aisle/status filters, summary, vendor table, item table, JSON/CSV export.
+- **Desktop:** Qt/Tk Replenish tab + CLI `replenish` have the same par-v1 logic locally with JSON/CSV export.
+
 ## Scenario Lab (2026-12-31 — latest)
 
 A read-only what-if workspace for shared planning (D1 migration `0028_scenario_lab.sql`, applied in production):

@@ -114,3 +114,8 @@
 #scenarioAisles { padding: 2px; }
 #scenarioHighlights .counts-table td { vertical-align: top; }
 #scenarioLog { white-space: pre-wrap; }
+
+/* Replenishment & par suggestions */
+.replenish-rows-table td, .replenish-vendors-table td { vertical-align: top; }
+.replenish-rows-table .status-pill { margin-bottom: 2px; }
+#replenishLog { white-space: pre-wrap; }

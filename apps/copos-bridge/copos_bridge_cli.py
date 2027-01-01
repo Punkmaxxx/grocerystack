@@ -33,6 +33,7 @@ import mapping_registry as mr
 import dq_inbox as dq
 import ops_ledger as ol
 import scenario_lab as sl
+import replenishment as rp
 import translator as tr
 from store import BridgeStore
 
@@ -585,6 +586,48 @@ def cmd_scenario(args) -> int:
         _print_json(projection)
     elif not getattr(args, "out", None) and not getattr(args, "csv", None):
         print(sl.scenario_text(projection, max_rows=int(getattr(args, "rows", 15) or 15)))
+    return 0
+
+
+def cmd_replenish(args) -> int:
+    bdir = _barcode_dir(args)
+    catalog = tr.load_local_catalog(bdir)
+    mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
+    store_path = getattr(args, "store", None) or tr.default_store_path()
+    store = BridgeStore(store_path) if (getattr(args, "store", None) or os.path.isfile(store_path)) else None
+    try:
+        today = getattr(args, "today", None)
+        recent_sales = {}
+        if store is not None:
+            try:
+                today_iso = rp._today(today).isoformat()
+                recent_sales = sbr.recent_sales_from_store(store, today_iso)
+            except Exception:
+                recent_sales = {}
+        params = rp.normalize_params({
+            "lead_days": getattr(args, "lead_days", 3), "safety_days": getattr(args, "safety_days", 3),
+            "par_days": getattr(args, "par_days", 10), "fallback_par_units": getattr(args, "fallback_par", 6),
+            "fallback_reorder_floor": getattr(args, "fallback_floor", 2),
+            "category": getattr(args, "category", "") or "", "vendor": getattr(args, "vendor", "") or "",
+            "db_slugs": getattr(args, "db_scope", None) or [],
+        })
+        result = rp.build_from_sources(
+            catalog, _copos_db(args), _spoilage_db(args), params=params, today=today,
+            limit=int(getattr(args, "limit", 300) or 300), mapping=mapping,
+            recent_sales=recent_sales)
+    finally:
+        if store is not None:
+            store.close()
+    if getattr(args, "out", None):
+        exported = rp.export_replenishment_json(result, args.out)
+        print(f"Wrote replenishment JSON {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "csv", None):
+        exported = rp.export_replenishment_csv(result, args.csv)
+        print(f"Wrote replenishment CSV {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "json", False):
+        _print_json(result)
+    elif not getattr(args, "out", None) and not getattr(args, "csv", None):
+        print(rp.replenishment_text(result, max_rows=int(getattr(args, "rows", 30) or 30)))
     return 0
 
 
@@ -1218,6 +1261,25 @@ def main(argv=None) -> int:
     sp.add_argument("--out", help="write projection JSON")
     sp.add_argument("--csv", help="write projected rows CSV")
     sp.set_defaults(func=cmd_scenario)
+
+    sp = sub.add_parser("replenish", help="read-only replenishment & par suggestions (inventory + spoilage + CoPOS sales/movement; inventory-only fallback)")
+    common(sp)
+    sp.add_argument("--lead-days", dest="lead_days", type=int, default=3, help="delivery lead time days (0..60)")
+    sp.add_argument("--safety-days", dest="safety_days", type=int, default=3, help="safety stock days (0..60)")
+    sp.add_argument("--par-days", dest="par_days", type=int, default=10, help="par cover days (>=1; default 10)")
+    sp.add_argument("--fallback-par", dest="fallback_par", type=int, default=6, help="inventory-only fallback par units")
+    sp.add_argument("--fallback-floor", dest="fallback_floor", type=int, default=2, help="inventory-only fallback reorder floor")
+    sp.add_argument("--category", help="optional category filter")
+    sp.add_argument("--vendor", help="optional vendor filter")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]", help="optional aisle db_slug/label scope")
+    sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB (sales velocity/prices)")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--today", help="as-of date YYYY-MM-DD")
+    sp.add_argument("--limit", type=int, default=300, help="max rows (default 300)")
+    sp.add_argument("--rows", type=int, default=30, help="text rows to print")
+    sp.add_argument("--out", help="write suggestions JSON")
+    sp.add_argument("--csv", help="write suggestion rows CSV")
+    sp.set_defaults(func=cmd_replenish)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)
