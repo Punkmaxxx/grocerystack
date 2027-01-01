@@ -55,6 +55,8 @@
       <button id="tabImport" class="tab-btn" type="button" role="tab">Import ← CoPOS</button>
       <button id="tabDailyClose" class="tab-btn" type="button" role="tab">Daily Close</button>
       <button id="tabSellBy" class="tab-btn" type="button" role="tab">Sell-By Risk</button>
+      <button id="tabCounts" class="tab-btn" type="button" role="tab">Counts</button>
+      <button id="tabPriceSync" class="tab-btn" type="button" role="tab">Price Sync</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -254,6 +256,51 @@
         </div>
         <div id="sellBySummary" class="summary-grid"></div>
         <div class="table-scroll" id="sellByTableWrap"></div>
+      </div>
+    </section>
+
+    <!-- Count Reconciliation -->
+    <section id="countsReconcilePanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Count Reconciliation — CoPOS counts ↔ Barcode Inventory ↔ Spoilage Tracker</h2></div>
+        <p class="hint">Load the simulator's periodic count table (<code>copos_counts</code>) or an <code>INYYYYMM.TXT</code> file, then reconcile counted quantities against cloud inventory (checked database scope), matching shelf/back stock rows and Spoilage Tracker lots. Every variance row needs a reason before applying. Apply updates inventory rows, preserves shelf/back split, aligns tracked Spoilage lots date-preserving, and logs activity; backup safety is provided by the normal activity trail. <strong>Export count file</strong> builds <code>INYYYYMM.TXT</code> from cloud inventory to send back to CoPOS.</p>
+        <div class="options-row">
+          <label>Month <input id="countMonth" class="input" placeholder="YYYYMM" style="width:92px"></label>
+          <button id="countSourceBtn" class="btn" type="button">Load CoPOS counts</button>
+          <label class="file-label">or file <input id="countFileInput" type="file" accept=".txt,.tsv,text/plain"></label>
+          <button id="previewCountReconcileBtn" class="btn primary" type="button">Reconcile</button>
+          <button id="applyCountReconcileBtn" class="btn primary" type="button" disabled>Apply reconciled counts</button>
+          <button id="exportCountsBtn" class="btn" type="button">Export INYYYYMM.TXT</button>
+          <span id="countsReconcileMeta" class="hint"></span>
+        </div>
+        <p class="hint">Scope: uses databases checked in the Export/Import scope bar. Export creates the file for the current cloud inventory counts (selected scope); application is read/write-gated by Inventory write permission.</p>
+        <div id="countsReconcileSummary" class="summary-grid"></div>
+        <div class="table-scroll" id="countsReconcileTableWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Count reconciliation log</h2></div>
+        <pre id="countsReconcileLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Price Sync -->
+    <section id="priceSyncPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Price Sync / Drift Audit</h2>
+          <button id="refreshPriceSyncBtn" class="btn primary" type="button">↻ Refresh price audit</button>
+        </div>
+        <p class="hint">Compares cloud inventory SRP/Cost with CoPOS simulator items (<code>copos_items</code>) and sale windows. <strong>Create price-batch draft</strong> stages CoPOS → inventory differences as a draft in the existing Barcode Inventory price-batch workflow (manager/admin; then approve and apply there with effective-date scheduling/rollback). <strong>Download IPTMP001.TXT</strong> builds a CoPOS pricing file from local → CoPOS differences (Import ← CoPOS or Amend CoPOS DB can apply it). Read-only audit; no prices change on refresh.</p>
+        <div class="options-row">
+          <button id="priceBatchBtn" class="btn primary" type="button" disabled>Create price-batch draft (CoPOS → inventory)</button>
+          <button id="priceExportBtn" class="btn" type="button" disabled>Download IPTMP001.TXT (inventory → CoPOS)</button>
+          <span id="priceSyncMeta" class="hint"></span>
+        </div>
+        <div id="priceSyncSummary" class="summary-grid"></div>
+        <div class="table-scroll" id="priceSyncTableWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Price sync log</h2></div>
+        <pre id="priceSyncLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
 

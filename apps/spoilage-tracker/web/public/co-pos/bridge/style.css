@@ -91,3 +91,8 @@
 .risk-high { background: #ffedd0; color: #8a4b00; }
 .risk-medium { background: #fff8d6; color: #6c5a00; }
 .risk-low { background: #eef2f7; color: #475569; }
+
+/* Counts reconciliation / Price Sync */
+.count-reason-select { max-width: 190px; }
+.count-variance-row td { background: rgba(255, 249, 214, 0.55); }
+.price-sync-table td:nth-child(12) { max-width: 260px; white-space: normal; }

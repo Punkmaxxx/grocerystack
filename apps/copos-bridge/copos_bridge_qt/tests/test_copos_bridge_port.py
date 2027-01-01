@@ -468,12 +468,14 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 5)
+        self.assertEqual(app.tabs.count(), 7)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
         self.assertTrue(any("Daily Close" in t for t in labels))
         self.assertTrue(any("Sell-By Risk" in t for t in labels))
+        self.assertTrue(any("Counts" in t for t in labels))
+        self.assertTrue(any("Price Sync" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
         tab = app.export_tab
@@ -2465,3 +2467,69 @@ class DailyCloseSellByTabTests(BridgeFixture):
         self.assertIn(result["rows"][0]["risk"], ("critical", "high"))
         self.assertEqual(tab.table.rowCount(), result["summary"]["rows"])
         self.assertIn("sell-by risk", self.log_text().lower())
+
+
+class CountPriceTabTests(BridgeFixture):
+    def _make_sources(self):
+        DailyCloseSellByTabTests._make_sources(self)
+
+    def test_count_reconcile_tab_reasons_apply_spoilage_and_export(self):
+        self._make_sources()
+        conn = sqlite3.connect(self.sim_path)
+        conn.execute("CREATE TABLE counts (count_month TEXT NOT NULL, code TEXT NOT NULL, qty REAL DEFAULT 0, description TEXT DEFAULT '', imported_at TEXT DEFAULT '', PRIMARY KEY(count_month, code))")
+        conn.execute("INSERT INTO counts(count_month,code,qty,description) VALUES('202612',?,8,'Test Apples')", (A_CODE,))
+        conn.commit(); conn.close()
+        app = self.new_app(barcode_dir=self.daily_bdir, copos_db=self.sim_path)
+        tab = app.count_reconcile_tab
+        tab.copos_edit.setText(self.sim_path)
+        tab.spoilage_edit.setText(self.spoilage_path)
+        tab.month_edit.setText("202612")
+        rec = tab.load_copos_counts("202612")
+        self.assertNotIn("error", rec)
+        self.assertEqual(rec["summary"]["variance_rows"], 1)
+        self.assertEqual(rec["summary"]["missing_reason"], 1)
+        self.assertEqual(rec["summary"]["spoilage_mismatches"], 1)
+        self.assertFalse(tab.apply_btn.isEnabled())
+        tab.set_reason(A_CODE, "spoilage_waste")
+        self.assertTrue(tab.apply_btn.isEnabled())
+        res = tab.apply_reconciliation(confirm=False)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["spoilage_reconciled"], 1)
+        conn = sqlite3.connect(os.path.join(self.daily_bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT quantity_on_hand,shelf_stock,back_stock FROM products WHERE upc=?", (A_CODE,)).fetchone(), (8, 2, 6))
+        conn.close()
+        out = tab.export_count_file(os.path.join(self.tmp, "exported-counts"), month="202612")
+        self.assertTrue(os.path.isfile(out["file"]))
+        self.assertEqual(out["rows"], 1)
+        self.assertTrue(out["file"].endswith("IN202612.TXT"))
+        again = tab.reconcile_current(month="202612")
+        self.assertEqual(again["summary"]["variance_rows"], 0)
+
+    def test_price_sync_tab_audit_pull_and_export(self):
+        self._make_sources()
+        conn = sqlite3.connect(self.sim_path)
+        conn.execute("UPDATE items SET unit_srp=3.50, unit_cost=2.00, sale_price=1.99, sale_starts='2026-12-01', sale_ends='2026-12-10' WHERE code=?", (A_CODE,))
+        conn.commit(); conn.close()
+        app = self.new_app(barcode_dir=self.daily_bdir, copos_db=self.sim_path)
+        tab = app.price_sync_tab
+        tab.copos_edit.setText(self.sim_path)
+        result = tab.refresh_price_sync()
+        self.assertNotIn("error", result)
+        s = result["summary"]
+        self.assertEqual(s["mismatch_rows"], 1)
+        self.assertEqual(s["srp_mismatch"], 1)
+        self.assertEqual(s["cost_mismatch"], 1)
+        self.assertGreaterEqual(s["sale_expired_rows"] + s["sale_active_rows"], 0)
+        self.assertEqual(tab.table.rowCount(), s["rows"])
+        self.assertTrue(tab.export_btn.isEnabled())
+        exp = tab.export_price_file(os.path.join(self.tmp, "pricing-out"))
+        self.assertTrue(os.path.isfile(exp["file"]))
+        self.assertEqual(exp["rows"], 1)
+        self.assertTrue(exp["file"].endswith("IPTMP001.TXT"))
+        res = tab.pull_prices(confirm=False, fields=("srp", "cost"))
+        self.assertEqual(res["updated"], 1)
+        conn = sqlite3.connect(os.path.join(self.daily_bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT srp,cost FROM products WHERE upc=?", (A_CODE,)).fetchone(), (3.5, 2.0))
+        conn.close()
+        after = tab.refresh_price_sync()
+        self.assertEqual(after["summary"]["mismatch_rows"], 0)

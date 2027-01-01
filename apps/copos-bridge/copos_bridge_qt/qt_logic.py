@@ -42,6 +42,8 @@ try:  # upstream copies the flat module layout in one folder
     import daily_movement as dm
     import daily_close as dc
     import sell_by as sbr
+    import count_reconcile as cr
+    import price_sync as ps
     import normalize as nz
     import translator as tr
     from store import BridgeStore

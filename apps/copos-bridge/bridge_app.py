@@ -32,6 +32,8 @@ import copos_formats as fmt
 import daily_movement as dm
 import daily_close as dc
 import sell_by as sbr
+import count_reconcile as cr
+import price_sync as ps
 import translator as tr
 from store import BridgeStore
 
@@ -139,16 +141,22 @@ class BridgeApp(tk.Tk):
         self.import_tab = ttk.Frame(self.notebook)
         self.daily_close_tab = ttk.Frame(self.notebook)
         self.sell_by_tab = ttk.Frame(self.notebook)
+        self.count_tab = ttk.Frame(self.notebook)
+        self.price_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
         self.notebook.add(self.import_tab, text="  Import ← CoPOS  ")
         self.notebook.add(self.daily_close_tab, text="  Daily Close  ")
         self.notebook.add(self.sell_by_tab, text="  Sell-By Risk  ")
+        self.notebook.add(self.count_tab, text="  Counts  ")
+        self.notebook.add(self.price_tab, text="  Price Sync  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
         self._build_import_tab()
         self._build_daily_close_tab()
         self._build_sell_by_tab()
+        self._build_count_reconcile_tab()
+        self._build_price_sync_tab()
         self._build_amend_tab()
 
         log_frame = tk.Frame(self, bg=BG)
@@ -818,6 +826,464 @@ class BridgeApp(tk.Tk):
             return result
         finally:
             store.close()
+
+    # ------------------------------------------------------------------ count reconciliation / price sync
+    def _build_count_reconcile_tab(self):
+        root = self.count_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Count Reconciliation — CoPOS counts ↔ Barcode Inventory ↔ Spoilage Tracker. Variance rows require a reason before applying; apply aligns tracked Spoilage lots (date-preserving) and saves a backup.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        self.ct_copos_var = tk.StringVar(value=getattr(self, "copos_db", "") or dc.default_copos_db_path())
+        self.ct_spoilage_var = tk.StringVar(value=self._spoilage_db_path())
+        self.ct_month_var = tk.StringVar(value=date.today().strftime("%Y%m"))
+        for i, (lab, var, cmd) in enumerate([
+                ("CoPOS simulator SQLite DB:", self.ct_copos_var, self._browse_ct_copos_db),
+                ("Spoilage Tracker DB:", self.ct_spoilage_var, self._browse_ct_spoilage_db)], start=1):
+            tk.Label(cfg, text=lab, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).grid(
+                row=i, column=0, sticky="w", padx=10, pady=2)
+            ttk.Entry(cfg, textvariable=var, width=68, font=(self.ui_font, 9)).grid(
+                row=i, column=1, sticky="we", padx=4, pady=2)
+            ttk.Button(cfg, text="DB file…", command=cmd).grid(row=i, column=2, padx=4, pady=2)
+        opts = tk.Frame(cfg, bg=PANEL)
+        opts.grid(row=3, column=0, columnspan=3, sticky="w", padx=10, pady=(2, 2))
+        tk.Label(opts, text="Month:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        ttk.Entry(opts, textvariable=self.ct_month_var, width=9, font=(self.ui_font, 9)).pack(side="left", padx=(4, 10))
+        ttk.Button(opts, text="Load CoPOS counts", command=self.load_counts_from_db).pack(side="left", padx=2)
+        ttk.Button(opts, text="Import INYYYYMM file…", command=self._import_counts_file_dialog).pack(side="left", padx=2)
+        ttk.Button(opts, text="Reconcile staged", command=self.reconcile_counts_tab).pack(side="left", padx=2)
+        self.ct_apply_btn = ttk.Button(opts, text="Apply reconciled counts", style="Accent.TButton",
+                                       command=self._apply_counts_reconcile_clicked, state="disabled")
+        self.ct_apply_btn.pack(side="left", padx=2)
+        ttk.Button(opts, text="Export INYYYYMM.TXT…", command=self._export_counts_dialog).pack(side="left", padx=2)
+        reason_row = tk.Frame(cfg, bg=PANEL)
+        reason_row.grid(row=4, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 6))
+        tk.Label(reason_row, text="Variance reason:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.ct_reason_var = tk.StringVar(value="")
+        self.ct_reason_combo = ttk.Combobox(reason_row, textvariable=self.ct_reason_var, state="readonly",
+                                            width=30, font=(self.ui_font, 9),
+                                            values=["" ] + [r["label"] for r in cr.VARIANCE_REASONS])
+        self.ct_reason_combo.pack(side="left", padx=(4, 8))
+        ttk.Button(reason_row, text="Set for selected row", command=self._set_reason_selected).pack(side="left", padx=2)
+        ttk.Button(reason_row, text="Set for all variances", command=self._set_reason_all).pack(side="left", padx=2)
+        tk.Label(reason_row, text="Uses databases checked in Export/Import scope.", bg=PANEL, fg=MUTED,
+                 font=(self.ui_font, 9)).pack(side="left", padx=10)
+        cfg.columnconfigure(1, weight=1)
+        self.ct_status = tk.Label(root, text="Counts: load CoPOS simulator counts or import an INYYYYMM.TXT file.",
+                                  bg=BG, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left",
+                                  wraplength=1120)
+        self.ct_status.pack(fill="x", padx=14, pady=(0, 4))
+        wrap = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("code", "description", "db", "local", "shelf_back", "st", "counted", "variance", "st_delta", "reason", "status")
+        self.ct_tree = ttk.Treeview(wrap, columns=cols, show="headings", height=16)
+        for c, (heading, width) in zip(cols, [
+                ("Code", 110), ("Description", 210), ("DB", 100), ("Local qty", 70),
+                ("Shelf/Back", 85), ("ST lot shelf/back", 105), ("Counted", 70),
+                ("Variance", 70), ("Spoilage Δ", 80), ("Reason", 170), ("Status", 90)]):
+            self.ct_tree.heading(c, text=heading)
+            self.ct_tree.column(c, width=width, anchor="w")
+        self.ct_tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=6)
+        yb = ttk.Scrollbar(wrap, orient="vertical", command=self.ct_tree.yview)
+        self.ct_tree.configure(yscrollcommand=yb.set); yb.pack(side="right", fill="y", pady=6)
+        self.count_reconciliation = None
+        self.ct_reasons = {}
+        self.ct_code_by_row = {}
+        self.ct_row_by_code = {}
+
+    def _build_price_sync_tab(self):
+        root = self.price_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Price Sync / Drift Audit — compares Barcode Inventory SRP/Cost with CoPOS simulator items and sale windows. Pull updates local inventory (backed up); export writes IPTMP001.TXT.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        self.pr_copos_var = tk.StringVar(value=getattr(self, "copos_db", "") or dc.default_copos_db_path())
+        tk.Label(cfg, text="CoPOS simulator SQLite DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).grid(
+            row=1, column=0, sticky="w", padx=10, pady=2)
+        ttk.Entry(cfg, textvariable=self.pr_copos_var, width=68, font=(self.ui_font, 9)).grid(
+            row=1, column=1, sticky="we", padx=4, pady=2)
+        ttk.Button(cfg, text="DB file…", command=self._browse_pr_copos_db).grid(row=1, column=2, padx=4, pady=2)
+        row = tk.Frame(cfg, bg=PANEL)
+        row.grid(row=2, column=0, columnspan=3, sticky="w", padx=10, pady=(2, 6))
+        ttk.Button(row, text="Refresh price audit", style="Accent.TButton",
+                   command=self.refresh_price_sync).pack(side="left", padx=2)
+        self.pr_pull_btn = ttk.Button(row, text="Pull CoPOS → inventory", style="Accent.TButton",
+                                      command=self._pull_prices_clicked, state="disabled")
+        self.pr_pull_btn.pack(side="left", padx=2)
+        self.pr_export_btn = ttk.Button(row, text="Export IPTMP001.TXT…", command=self._export_price_dialog, state="disabled")
+        self.pr_export_btn.pack(side="left", padx=2)
+        cfg.columnconfigure(1, weight=1)
+        self.pr_status = tk.Label(root, text="Price Sync: click Refresh price audit.",
+                                  bg=BG, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left",
+                                  wraplength=1120)
+        self.pr_status.pack(fill="x", padx=14, pady=(0, 4))
+        wrap = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("upc", "description", "db", "local_srp", "copos_srp", "d_srp", "local_cost",
+                "copos_cost", "d_cost", "issues", "sale", "action")
+        self.pr_tree = ttk.Treeview(wrap, columns=cols, show="headings", height=16)
+        for c, (heading, width) in zip(cols, [
+                ("Code/UPC", 120), ("Description", 220), ("DB", 90), ("Local SRP", 70),
+                ("CoPOS SRP", 70), ("Δ SRP", 60), ("Local Cost", 70), ("CoPOS Cost", 70),
+                ("Δ Cost", 60), ("Issues", 160), ("Sale window", 140), ("Action", 250)]):
+            self.pr_tree.heading(c, text=heading)
+            self.pr_tree.column(c, width=width, anchor="w")
+        self.pr_tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=6)
+        yb = ttk.Scrollbar(wrap, orient="vertical", command=self.pr_tree.yview)
+        self.pr_tree.configure(yscrollcommand=yb.set); yb.pack(side="right", fill="y", pady=6)
+        self.price_sync_result = None
+
+    def _browse_ct_copos_db(self):
+        path = filedialog.askopenfilename(title="Choose CoPOS simulator SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path: self.ct_copos_var.set(path)
+
+    def _browse_ct_spoilage_db(self):
+        path = filedialog.askopenfilename(title="Choose Spoilage Tracker SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path: self.ct_spoilage_var.set(path)
+
+    def _browse_pr_copos_db(self):
+        path = filedialog.askopenfilename(title="Choose CoPOS simulator SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path: self.pr_copos_var.set(path)
+
+    def _ct_catalog_scope(self):
+        self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
+        catalog = tr.load_local_catalog(self.barcode_dir)
+        self.catalog = catalog
+        self._rebuild_db_scope()
+        scope = self.selected_database_slugs()
+        if scope == []:
+            raise ValueError("Select at least one database in the Export/Import scope bar.")
+        return catalog, scope
+
+    def _ct_render_reconciliation(self, rec, source_label):
+        self.count_reconciliation = rec
+        self.ct_reasons = {}
+        s = rec.get("summary") or {}
+        msg = (f"Count reconciliation [{source_label}] {rec.get('count_month', '')}: matched {s.get('matched', 0)}, "
+               f"not found {s.get('not_found', 0)}, variance {s.get('variance_rows', 0)} "
+               f"(short {s.get('variance_short', 0)}, over {s.get('variance_over', 0)}), "
+               f"Spoilage parity mismatch {s.get('spoilage_mismatches', 0)}, missing reasons {s.get('missing_reason', 0)}")
+        self.log(msg)
+        self.ct_status.configure(text=msg)
+        entries = sorted(rec.get("entries") or [], key=lambda e: (
+            0 if e.get("status") == "variance" else (1 if e.get("status") == "unknown" else 2),
+            str(e.get("code") or "")))[:400]
+        self.ct_tree.delete(*self.ct_tree.get_children())
+        self.ct_code_by_row = {}; self.ct_row_by_code = {}
+        for e in entries:
+            loc = e.get("local") or {}
+            code = str(e.get("code") or "")
+            variance = (f"{float(e.get('variance')):+g}" if e.get("status") == "variance" else "—")
+            st = (f"{e.get('spoilage_shelf', 0)}/{e.get('spoilage_back', 0)}"
+                  if e.get("spoilage_tracked") else "—")
+            st_delta = (f"{float(e.get('spoilage_delta')):+g}"
+                        if e.get("spoilage_tracked") and e.get("spoilage_delta") is not None else "—")
+            iid = self.ct_tree.insert("", "end", values=(
+                code, e.get("description") or e.get("title") or "",
+                loc.get("db") or e.get("source_db") or "—",
+                e.get("current_qty") if e.get("matched") else "—",
+                (f"{e.get('current_shelf', '—')}/{e.get('current_back', '—')}" if e.get("matched") else "—"),
+                st, e.get("counted_qty", ""), variance, st_delta,
+                (e.get("reason_label") or "—") if e.get("reason") else "—", e.get("status", "")))
+            self.ct_code_by_row[iid] = code
+            self.ct_row_by_code[code] = iid
+        self._ct_update_apply_state()
+
+    def _ct_reason_code_from_combo(self):
+        label = self.ct_reason_var.get()
+        for r in cr.VARIANCE_REASONS:
+            if r["label"] == label:
+                return r["code"]
+        return ""
+
+    def _ct_set_reason(self, code, reason_code):
+        rec = self.count_reconciliation
+        if not rec:
+            return
+        self.ct_reasons[str(code)] = reason_code
+        iid = self.ct_row_by_code.get(str(code))
+        if iid and self.ct_tree.exists(iid):
+            vals = list(self.ct_tree.item(iid, "values"))
+            vals[9] = cr.REASON_LABELS.get(reason_code, reason_code)
+            self.ct_tree.item(iid, values=vals)
+        self._ct_update_apply_state()
+
+    def set_count_reason(self, code, reason):
+        self._ct_set_reason(code, reason)
+
+    def _set_reason_selected(self):
+        code = self._ct_reason_code_from_combo()
+        sel = self.ct_tree.selection()
+        if not code or not sel:
+            self.ct_status.configure(text="Pick a variance reason and select a variance row first.")
+            return
+        for iid in sel:
+            item_code = self.ct_code_by_row.get(iid)
+            if item_code:
+                self._ct_set_reason(item_code, code)
+
+    def _set_reason_all(self):
+        code = self._ct_reason_code_from_combo()
+        rec = self.count_reconciliation
+        if not code or not rec:
+            self.ct_status.configure(text="Pick a variance reason first.")
+            return
+        for e in rec.get("entries") or []:
+            if e.get("status") == "variance" and abs(float(e.get("variance") or 0)) > 0:
+                self._ct_set_reason(str(e.get("code") or ""), code)
+
+    def _ct_update_apply_state(self):
+        rec = self.count_reconciliation
+        if not rec:
+            self.ct_apply_btn.configure(state="disabled"); return
+        variance = [e for e in rec.get("entries") or []
+                    if e.get("status") == "variance" and abs(float(e.get("variance") or 0)) > 0]
+        missing = [e for e in variance if not self.ct_reasons.get(str(e.get("code") or ""))]
+        self.ct_apply_btn.configure(state="normal" if variance and not missing else "disabled")
+        if variance and missing:
+            self.ct_status.configure(text=f"Count reconciliation · {len(missing)} variance reason(s) required")
+        elif variance:
+            self.ct_status.configure(text="Count reconciliation · ready to apply")
+
+    def reconcile_counts_tab(self, month=None):
+        store = BridgeStore(self.store_path)
+        try:
+            try:
+                catalog, scope = self._ct_catalog_scope()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR loading local databases: {exc}")
+                self.ct_status.configure(text=str(exc))
+                return {"error": str(exc)}
+            try:
+                rec = cr.reconcile_counts(
+                    store, catalog, spoilage_path=self.ct_spoilage_var.get().strip() or None,
+                    count_month=month if month is not None else (self.ct_month_var.get().strip() or None),
+                    db_slugs=scope)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR reconciling counts: {exc}")
+                self.ct_status.configure(text=str(exc))
+                return {"error": str(exc)}
+            self._ct_render_reconciliation(rec, "staged/simulator counts")
+            return rec
+        finally:
+            store.close()
+
+    def load_counts_from_db(self, month=None):
+        store = BridgeStore(self.store_path)
+        try:
+            try:
+                staged = cr.stage_counts_from_copos_db(
+                    store, self.ct_copos_var.get().strip(),
+                    month=month if month is not None else (self.ct_month_var.get().strip() or None))
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR loading CoPOS counts: {exc}")
+                self.ct_status.configure(text=str(exc))
+                return {"error": str(exc)}
+            self.ct_month_var.set(staged["count_month"])
+            self.log(f"CoPOS simulator counts {staged['count_month']}: {staged['parsed']} row(s)")
+        finally:
+            store.close()
+        return self.reconcile_counts_tab(month=staged["count_month"])
+
+    def import_counts_file(self, path, month=None):
+        store = BridgeStore(self.store_path)
+        try:
+            res = tr.import_counts_file(path, store)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR importing count file: {exc}")
+            self.ct_status.configure(text=str(exc))
+            return {"error": str(exc)}
+        finally:
+            store.close()
+        m = month or res.get("count_month") or self.ct_month_var.get().strip() or None
+        if m: self.ct_month_var.set(str(m))
+        self.log(f"Imported {os.path.basename(path)}: {res.get('parsed', 0)} count row(s), month {m}")
+        return self.reconcile_counts_tab(month=m)
+
+    def _import_counts_file_dialog(self):
+        path = filedialog.askopenfilename(title="Choose CoPOS count file (INYYYYMM.TXT)",
+                                          filetypes=[("CoPOS count files", "IN*.txt *.txt"), ("All files", "*")])
+        if path:
+            return self.import_counts_file(path)
+        return None
+
+    def apply_counts_reconciliation(self, confirm=True):
+        rec = self.count_reconciliation or self.reconcile_counts_tab()
+        if not rec or rec.get("error"):
+            return rec or {"error": "no count reconciliation"}
+        variance = [e for e in rec.get("entries") or []
+                    if e.get("status") == "variance" and abs(float(e.get("variance") or 0)) > 0]
+        missing = [e for e in variance if not self.ct_reasons.get(str(e.get("code") or ""))]
+        if missing:
+            msg = f"Variance reason required before applying: {len(missing)} row(s)"
+            self.log(f"ERROR: {msg}"); self.ct_status.configure(text=msg)
+            return {"error": msg}
+        for e in rec.get("entries") or []:
+            code = str(e.get("code") or "")
+            if code in self.ct_reasons:
+                e["reason"] = self.ct_reasons[code]
+                e["reason_label"] = cr.REASON_LABELS.get(e["reason"], e["reason"])
+        if not variance:
+            self.ct_status.configure(text="No variance rows to apply — counted quantities match inventory.")
+            return {"error": "no variance rows"}
+        if confirm and not messagebox.askyesno(
+            "Confirm count reconciliation",
+            f"Apply reconciled counts {rec.get('count_month', '')}?\n\n"
+            f"{len(variance)} variance row(s) will update inventory quantity/shelf/back and align tracked Spoilage lots (date-preserving). Reasons are logged; a backup is saved first."):
+            self.log("Count reconciliation apply cancelled.")
+            return {"error": "cancelled"}
+        store = BridgeStore(self.store_path)
+        try:
+            try:
+                res = cr.apply_count_reconciliation(
+                    rec, self.barcode_dir, spoilage_path=self.ct_spoilage_var.get().strip() or None,
+                    store=store, actor="CoPOS Bridge Count Reconciliation")
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR applying counts: {exc}")
+                self.ct_status.configure(text=str(exc))
+                return {"error": str(exc)}
+        finally:
+            store.close()
+        msg = (f"Applied counts: {res['updated']} inventory row(s) updated, "
+               f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled; "
+               f"backup {os.path.basename(res.get('backup_dir') or '')}")
+        self.log(msg); self.ct_status.configure(text=msg)
+        self.reload_export_preview()
+        self.reconcile_counts_tab(self.ct_month_var.get().strip() or None)
+        return res
+
+    def _apply_counts_reconcile_clicked(self):
+        try:
+            res = self.apply_counts_reconciliation(confirm=True)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR applying counts: {exc}"); messagebox.showerror("Count reconciliation failed", str(exc)); return
+        if res and "error" not in res:
+            messagebox.showinfo("Counts applied",
+                                f"Inventory rows updated: {res['updated']}\n"
+                                f"Spoilage lots reconciled: {res['spoilage_reconciled']}\n"
+                                f"Backup: {res['backup_dir']}")
+
+    def export_count_file(self, path, month=None):
+        try:
+            catalog = tr.load_local_catalog(self.barcode_dir)
+            scope = self.selected_database_slugs()
+            built = cr.build_count_export(catalog, db_slugs=scope,
+                                          month=month or self.ct_month_var.get().strip() or None)
+            out = path if str(path).lower().endswith(".txt") else os.path.join(str(path), built["filename"])
+            os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+            with open(out, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(built["text"])
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR exporting counts: {exc}"); self.ct_status.configure(text=str(exc)); return {"error": str(exc)}
+        msg = f"Wrote {out}: {built['summary']['rows']} item(s), {built['summary']['units']} unit(s), month {built['month']}"
+        self.log(msg); self.ct_status.configure(text=msg)
+        return {"file": os.path.abspath(out), **built["summary"], "month": built["month"]}
+
+    def _export_counts_dialog(self):
+        default = os.path.join(os.getcwd(), f"IN{self.ct_month_var.get().strip() or date.today().strftime('%Y%m')}.TXT")
+        path = filedialog.asksaveasfilename(title="Export CoPOS count file (INYYYYMM.TXT)", initialfile=os.path.basename(default),
+                                            defaultextension=".TXT", filetypes=[("CoPOS count files", "IN*.TXT"), ("All files", "*")])
+        if path:
+            return self.export_count_file(path)
+
+    def refresh_price_sync(self):
+        try:
+            catalog = tr.load_local_catalog(self.barcode_dir)
+            result = ps.build_price_sync(catalog, self.pr_copos_var.get().strip())
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR price sync: {exc}"); self.pr_status.configure(text=str(exc)); return {"error": str(exc)}
+        self.price_sync_result = result
+        s = result["summary"]
+        msg = (f"Price sync as of {s['today']}: matched {s['matched']}/{s['local_items']}, clean {s['clean']}, "
+               f"mismatches {s['mismatch_rows']} (SRP {s['srp_mismatch']}, cost {s['cost_mismatch']}, "
+               f"missing {s['missing_price_rows']}), sale expired {s['sale_expired_rows']}, active {s['sale_active_rows']}, "
+               f"local-only {s['local_only']}, CoPOS-only {s['copos_only']}")
+        self.log(msg); self.pr_status.configure(text=msg)
+        self.pr_tree.delete(*self.pr_tree.get_children())
+        rows = result.get("rows") or []
+        for r in rows:
+            def money(v): return "—" if v is None else f"${float(v):.2f}"
+            def delta(v): return "—" if v is None else f"{float(v):+.2f}"
+            sale = r.get("sale") or {}
+            sale_txt = (f"{money(sale.get('sale_price'))} {sale.get('sale_starts', '')}→{sale.get('sale_ends', '')}"
+                        f"{' (expired)' if sale.get('sale_expired') else ''}"
+                        if sale.get("sale_price") else "—")
+            self.pr_tree.insert("", "end", values=(
+                r.get("upc", ""), r.get("description", ""), r.get("local_db", "") or "—",
+                money(r.get("srp_local")), money(r.get("srp_copos")), delta(r.get("srp_delta")),
+                money(r.get("cost_local")), money(r.get("cost_copos")), delta(r.get("cost_delta")),
+                ", ".join(r.get("issues") or []) or (r.get("sale_issue") or ""),
+                sale_txt, r.get("action", "")))
+        self.pr_pull_btn.configure(state="normal" if any(r.get("can_pull_copos") and r.get("drift") for r in rows) else "disabled")
+        self.pr_export_btn.configure(state="normal" if any(r.get("can_push_local") and r.get("drift") for r in rows) else "disabled")
+        return result
+
+    def pull_prices(self, confirm=True, fields=("srp", "cost")):
+        result = self.price_sync_result or self.refresh_price_sync()
+        if not result or result.get("error"):
+            return result or {"error": "no price audit"}
+        if confirm and not messagebox.askyesno(
+            "Confirm price pull from CoPOS",
+            f"Update local Barcode Inventory SRP/Cost from CoPOS for difference rows ({', '.join(fields)})?\n\n"
+            "A backup of touched databases is saved first; only rows with differences are updated."):
+            self.log("Price pull cancelled."); return {"error": "cancelled"}
+        store = BridgeStore(self.store_path)
+        try:
+            res = ps.apply_price_sync_to_inventory(
+                result, self.barcode_dir, direction="copos_to_inventory",
+                fields=fields, store=store, actor="CoPOS Bridge Price Sync")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR pulling prices: {exc}"); self.pr_status.configure(text=str(exc)); return {"error": str(exc)}
+        finally:
+            store.close()
+        msg = f"Applied price sync: {res['updated']} inventory row(s) updated ({', '.join(res['fields'])}), backup {os.path.basename(res.get('backup_dir') or '')}"
+        self.log(msg); self.pr_status.configure(text=msg)
+        self.reload_export_preview()
+        self.refresh_price_sync()
+        return res
+
+    def _pull_prices_clicked(self):
+        try:
+            res = self.pull_prices(confirm=True)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR pulling prices: {exc}"); messagebox.showerror("Price sync failed", str(exc)); return
+        if res and "error" not in res:
+            messagebox.showinfo("Price sync applied",
+                                f"Inventory rows updated: {res['updated']}\nFields: {', '.join(res['fields'])}\n"
+                                f"Backup: {res.get('backup_dir') or '—'}")
+
+    def export_price_file(self, path=None, direction="local_to_copos"):
+        result = self.price_sync_result or self.refresh_price_sync()
+        if not result or result.get("error"):
+            return result or {"error": "no price audit"}
+        try:
+            built = ps.price_push_text(result, direction=direction)
+            out = path or os.path.join(os.getcwd(), built["filename"])
+            if os.path.isdir(out) or not str(out).lower().endswith(".txt"):
+                out = os.path.join(str(out), built["filename"])
+            os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+            with open(out, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(built["text"])
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR exporting pricing file: {exc}"); self.pr_status.configure(text=str(exc)); return {"error": str(exc)}
+        msg = f"Wrote {out}: {built['summary']['rows']} pricing row(s) ({direction})"
+        self.log(msg); self.pr_status.configure(text=msg)
+        return {"file": os.path.abspath(out), **built["summary"]}
+
+    def _export_price_dialog(self):
+        result = self.price_sync_result or self.refresh_price_sync()
+        if not result or result.get("error"):
+            return None
+        path = filedialog.asksaveasfilename(title="Export CoPOS pricing file (IPTMP###.TXT)", initialfile="IPTMP001.TXT",
+                                            defaultextension=".TXT",
+                                            filetypes=[("CoPOS pricing files", "IPTMP*.TXT"), ("All files", "*")])
+        if path:
+            return self.export_price_file(path)
 
     # ------------------------------------------------------------------ amend tab
     def _build_amend_tab(self):

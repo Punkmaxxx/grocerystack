@@ -591,6 +591,17 @@ const COUNT_ALIASES = {
   category: "category", "item category": "category", "item category code": "category",
 };
 
+export const COUNT_COLUMNS = [
+  ["code", "Item Code"],
+  ["quantity", "Quantity"],
+  ["break_pack", "Break Pack"],
+  ["description", "Description"],
+  ["brand", "Brand"],
+  ["location", "Location"],
+  ["department", "Department"],
+  ["category", "Category"],
+];
+
 export function parseCountsText(text) {
   const lines = String(text ?? "").replace(/^\ufeff/, "").split(/\r?\n/);
   let headerIdx = -1;

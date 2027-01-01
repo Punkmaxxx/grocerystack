@@ -32,6 +32,9 @@ const state = {
   dailyPreview: null, dailyDbSlugs: null,
   dailyCloseSource: null, dailyClosePreview: null, dailyCloseDbSlugs: null,
   sellByRisk: null,
+  countRows: null, countMonth: "", countReconcile: null, countReasons: {},
+  countReconcileMetaBase: "",
+  priceSyncResult: null,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -263,11 +266,15 @@ function setTab(tab) {
   $("tabImport").classList.toggle("active", tab === "import");
   $("tabDailyClose").classList.toggle("active", tab === "dailyclose");
   $("tabSellBy").classList.toggle("active", tab === "sellby");
+  $("tabCounts").classList.toggle("active", tab === "counts");
+  $("tabPriceSync").classList.toggle("active", tab === "pricesync");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
   $("dailyClosePanel").classList.toggle("hidden", tab !== "dailyclose");
   $("sellByRiskPanel").classList.toggle("hidden", tab !== "sellby");
+  $("countsReconcilePanel").classList.toggle("hidden", tab !== "counts");
+  $("priceSyncPanel").classList.toggle("hidden", tab !== "pricesync");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -275,6 +282,8 @@ function setTab(tab) {
     loadDailyCloseHistory().catch(() => {});
   }
   if (tab === "sellby" && !state.sellByRisk) refreshSellByRisk().catch(() => {});
+  if (tab === "counts" && !$("countMonth").value) $("countMonth").value = currentMonthIso();
+  if (tab === "pricesync" && !state.priceSyncResult) refreshPriceSync().catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -926,6 +935,317 @@ async function refreshSellByRisk() {
   }
 }
 
+function currentMonthIso() {
+  const d = new Date();
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function saveTextFile(filename, text, mime = "text/plain") {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename || "download.txt";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+}
+function crLog(line) {
+  const el = $("countsReconcileLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function psLog(line) {
+  const el = $("priceSyncLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function updateCountReconcileApplyState() {
+  const rec = state.countReconcile;
+  const btn = $("applyCountReconcileBtn");
+  const meta = $("countsReconcileMeta");
+  if (!rec) { if (btn) btn.disabled = true; return; }
+  const variance = (rec.entries || []).filter((e) => e.status === "variance" && Number(e.variance || 0) !== 0);
+  const missing = variance.filter((e) => !state.countReasons[e.code]).length;
+  if (btn) btn.disabled = !canWrite() || !variance.length || missing > 0;
+  if (meta) {
+    let text = state.countReconcileMetaBase || "";
+    if (missing > 0) text += ` · ${missing} variance reason(s) required`;
+    else if (variance.length && canWrite()) text += " · ready to apply";
+    else if (variance.length) text += " · read-only account";
+    meta.textContent = text;
+  }
+}
+function renderCountReconcile(result, sourceLabel = "") {
+  state.countReconcile = result;
+  const s = result.summary || {};
+  const base = [
+    ["Month", result.count_month || state.countMonth || "—"],
+    ["Source", sourceLabel || "—"],
+    ["Matched", s.matched ?? 0], ["Not found", s.not_found ?? 0],
+    ["Variance rows", s.variance_rows ?? 0], ["Short", s.variance_short ?? 0],
+    ["Over", s.variance_over ?? 0], ["Local qty", s.local_qty ?? 0],
+    ["Counted qty", s.counted_qty ?? 0], ["Net variance", s.net_variance ?? 0],
+    ["Spoilage parity mismatch", s.spoilage_mismatches ?? 0],
+    ["Missing reasons", s.missing_reason ?? 0],
+  ];
+  $("countsReconcileSummary").innerHTML = base.map(([k, v]) => statusCard(k, v)).join("");
+  const scope = selectedScopeSlugs();
+  const labels = scope.map((x) => state.catalog?.databases?.find((d) => d.slug === x)?.label || x).join(", ");
+  state.countReconcileMetaBase = `${result.count_month || state.countMonth || ""} · ${s.matched || 0} matched, ${s.variance_rows || 0} variance, ${s.spoilage_mismatches || 0} spoilage mismatch · scope: ${labels || "all checked"}`;
+  const entries = (result.entries || []).slice().sort((a, b) => {
+    const rank = (e) => e.status === "variance" ? 0 : (e.status === "unknown" ? 1 : (e.spoilage_mismatch ? 2 : 3));
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    return String(a.code || "").localeCompare(String(b.code || ""));
+  });
+  const shown = entries.slice(0, 300);
+  const reasonOpts = (result.reasons || []);
+  const reasonCell = (e) => {
+    if (e.status !== "variance") {
+      if (e.status === "unknown") return `<span class="status-pill status-unchanged">not found</span>`;
+      return `<span class="status-pill status-matched">${e.spoilage_mismatch ? "spoilage mismatch" : "matched"}</span>`;
+    }
+    const selected = state.countReasons[e.code] || e.reason || "";
+    return `<select class="input count-reason-select" data-count-reason="${esc(e.code)}">
+      <option value="">Select reason…</option>
+      ${reasonOpts.map((r) => `<option value="${esc(r.code)}" ${selected === r.code ? "selected" : ""}>${esc(r.label)}</option>`).join("")}
+    </select>`;
+  };
+  $("countsReconcileTableWrap").innerHTML = shown.length ? `<table class="counts-table count-reconcile-table"><thead><tr>
+    <th>Code</th><th>Description</th><th>DB</th><th>Local qty</th><th>Shelf/Back</th>
+    <th>ST lot shelf/back</th><th>Counted</th><th>Variance</th><th>Spoilage Δ</th><th>Reason</th><th>Status</th>
+  </tr></thead><tbody>${shown.map((e) => {
+    const variance = e.status === "variance" ? `${Number(e.variance) > 0 ? "+" : ""}${esc(e.variance)}` : "—";
+    const st = e.spoilage_tracked ? `${esc(e.spoilage_shelf)}/${esc(e.spoilage_back)}` : "—";
+    const stDelta = e.spoilage_tracked && e.spoilage_delta !== null && e.spoilage_delta !== undefined
+      ? `${Number(e.spoilage_delta) > 0 ? "+" : ""}${esc(e.spoilage_delta)}` : "—";
+    return `<tr class="${e.status === "variance" ? "count-variance-row" : ""}">
+      <td class="mono">${esc(e.code)}</td>
+      <td title="${esc(e.description || e.title || "")}">${esc((e.description || e.title || "").slice(0, 60))}</td>
+      <td>${esc(e.local?.db || e.source_db || e.db_slug || "—")}</td>
+      <td>${e.matched ? esc(e.current_qty) : "—"}</td>
+      <td>${e.matched ? `${esc(e.current_shelf ?? "—")}/${esc(e.current_back ?? "—")}` : "—"}</td>
+      <td>${st}</td>
+      <td>${esc(e.counted_qty)}</td>
+      <td>${variance}</td>
+      <td>${stDelta}</td>
+      <td>${reasonCell(e)}</td>
+      <td>${e.status === "unknown" ? `<span class="status-pill status-unchanged">not found</span>` : (e.status === "variance" ? `<span class="status-pill status-conflict">${e.variance_direction || "variance"}</span>` : `<span class="status-pill status-matched">${e.spoilage_mismatch ? "spoilage mismatch" : "matched"}</span>`)}</td>
+    </tr>`;
+  }).join("")}</tbody></table>${result.entries?.length > shown.length ? `<div class="wrap-more">Showing first ${shown.length} of ${result.entries.length} rows.</div>` : ""}`
+    : `<div class="wrap-more">No count rows loaded — load CoPOS counts or choose an INYYYYMM.TXT file.</div>`;
+  for (const sel of document.querySelectorAll("select[data-count-reason]")) {
+    sel.addEventListener("change", () => {
+      const code = sel.getAttribute("data-count-reason") || "";
+      if (sel.value) state.countReasons[code] = sel.value;
+      else delete state.countReasons[code];
+      updateCountReconcileApplyState();
+    });
+  }
+  updateCountReconcileApplyState();
+  $("previewCountReconcileBtn").disabled = !(state.countRows && state.countRows.length);
+}
+async function previewCountReconcile() {
+  if (!auth.requireAuth()) return;
+  const rows = state.countRows || [];
+  const scope = selectedScopeSlugs();
+  if (!rows.length) { notice("Load CoPOS counts or choose an INYYYYMM.TXT count file first.", true); return; }
+  if (!scope.length) { notice("Check at least one database in Export/Import scope first.", true); return; }
+  const month = $("countMonth")?.value?.trim() || state.countMonth || "";
+  state.countMonth = month;
+  try {
+    const res = await auth.api("/api/copos/bridge/counts/reconcile", {
+      method: "POST",
+      body: { rows, month, db_slugs: scope, reasons: state.countReasons },
+    });
+    renderCountReconcile(res, state.countCountSource || "counts");
+    const s = res.summary || {};
+    notice(`Count reconciliation: ${s.matched || 0} matched, ${s.variance_rows || 0} variance row(s), ${s.spoilage_mismatches || 0} Spoilage parity mismatch.`);
+    crLog(`Reconcile ${res.count_month || month}: matched ${s.matched || 0}, not found ${s.not_found || 0}, variance ${s.variance_rows || 0} (short ${s.variance_short || 0}, over ${s.variance_over || 0}), ST mismatch ${s.spoilage_mismatches || 0}, missing reasons ${s.missing_reason || 0}.`);
+  } catch (err) {
+    notice(err.message || "Could not reconcile counts.", true);
+    crLog(`ERROR: ${err.message || err}`);
+  }
+}
+async function loadCountSource() {
+  if (!auth.requireAuth()) return;
+  const month = $("countMonth")?.value?.trim() || "";
+  try {
+    const res = await auth.api(`/api/copos/bridge/counts/source${month ? `?month=${encodeURIComponent(month)}` : ""}`);
+    if (!res.rows?.length) {
+      notice(`No CoPOS simulator counts found${res.month ? ` for ${res.month}` : ""}. Enter counts in the simulator or choose an INYYYYMM.TXT file.`, true);
+      return;
+    }
+    state.countRows = res.rows;
+    state.countMonth = res.month || month;
+    state.countCountSource = `CoPOS simulator DB (${res.month})`;
+    if ($("countMonth")) $("countMonth").value = state.countMonth;
+    crLog(`Loaded CoPOS simulator counts ${res.month}: ${res.rows.length} row(s).`);
+    await previewCountReconcile();
+  } catch (err) {
+    notice(err.message || "Could not load CoPOS counts.", true);
+    crLog(`ERROR: ${err.message || err}`);
+  }
+}
+async function handleCountFile(file) {
+  if (!file) return;
+  const text = await file.text();
+  const rows = parseCountsText(text);
+  const match = /^IN(\d{6})\./i.exec(file.name || "");
+  const fallbackMonth = $("countMonth")?.value?.trim() || currentMonthIso();
+  state.countRows = rows;
+  state.countMonth = match ? match[1] : fallbackMonth;
+  state.countCountSource = `file ${file.name}`;
+  if ($("countMonth")) $("countMonth").value = state.countMonth;
+  crLog(`Parsed ${file.name}: ${rows.length} count row(s), month ${state.countMonth}.`);
+  if (!rows.length) { notice("No count rows found in file.", true); return; }
+  await previewCountReconcile();
+}
+async function applyCountReconcile() {
+  const rec = state.countReconcile;
+  if (!rec || !canWrite() || state.busy) return;
+  const variance = (rec.entries || []).filter((e) => e.status === "variance" && Number(e.variance || 0) !== 0);
+  const missing = variance.filter((e) => !state.countReasons[e.code]);
+  if (missing.length) {
+    notice(`${missing.length} variance row(s) still need a reason before applying.`, true);
+    return;
+  }
+  if (!variance.length) { notice("No variance rows to apply — counted quantities already match inventory."); return; }
+  if (!confirm(`Apply reconciled counts ${rec.count_month || state.countMonth}?\n\n${variance.length} variance row(s) will update inventory quantities/shelf/back splits and align tracked Spoilage lots (date-preserving); reasons and activity are logged. Rows with matching counts are unchanged.`)) return;
+  state.busy = true;
+  $("applyCountReconcileBtn").disabled = true;
+  const scope = selectedScopeSlugs();
+  const rows = state.countRows || [];
+  let updated = 0, notFound = 0, skipped = 0, spoilage = 0;
+  try {
+    crLog(`Applying reconciled counts ${rec.count_month || state.countMonth} in batches…`);
+    for (let i = 0; i < rows.length; i += 200) {
+      const chunk = rows.slice(i, i + 200);
+      const res = await auth.api("/api/copos/bridge/import/counts", {
+        method: "POST",
+        body: {
+          month: state.countMonth || rec.count_month || "",
+          rows: chunk, db_slugs: scope,
+          reasons: state.countReasons, enforce_reasons: true,
+        },
+      });
+      updated += res.updated || 0; notFound += res.not_found || 0;
+      skipped += res.skipped || 0; spoilage += res.spoilage_reconciled || 0;
+      crLog(`  ${Math.min(i + 200, rows.length)}/${rows.length} — updated ${updated}, unchanged ${skipped}, not found ${notFound}, spoilage lots ${spoilage}`);
+    }
+    crLog(`DONE — counts applied: updated ${updated}, not found ${notFound}, unchanged ${skipped}, spoilage lots reconciled ${spoilage}.`);
+    notice(`Counts applied: ${updated} inventory row(s) updated, ${spoilage} spoilage lot set(s) reconciled.`);
+    await loadCatalog(true);
+    await previewCountReconcile();
+  } catch (err) {
+    crLog(`ERROR: ${err.message || err}`);
+    notice(err.message || "Count apply failed.", true);
+  } finally {
+    state.busy = false;
+    updateCountReconcileApplyState();
+  }
+}
+async function exportCounts() {
+  if (!auth.requireAuth()) return;
+  const scope = selectedScopeSlugs();
+  if (!scope.length) { notice("Check at least one database in Export/Import scope before exporting counts.", true); return; }
+  const month = $("countMonth")?.value?.trim() || currentMonthIso();
+  try {
+    const qs = new URLSearchParams({ month });
+    for (const slug of scope) qs.append("db_slugs", slug);
+    const res = await auth.api(`/api/copos/bridge/counts/export?${qs.toString()}`);
+    saveTextFile(res.filename, res.text, "text/plain");
+    crLog(`Exported ${res.filename}: ${res.summary?.rows || 0} row(s), ${res.summary?.units || 0} unit(s), ${res.summary?.duplicates_merged || 0} duplicates merged.`);
+    notice(`Exported ${res.filename}: ${res.summary?.rows || 0} item(s).`);
+  } catch (err) {
+    notice(err.message || "Could not export counts.", true);
+    crLog(`ERROR: ${err.message || err}`);
+  }
+}
+function renderPriceSync(result) {
+  state.priceSyncResult = result;
+  const s = result.summary || {};
+  $("priceSyncSummary").innerHTML = [
+    ["Matched", s.matched ?? 0], ["Clean", s.clean ?? 0],
+    ["Price mismatches", s.mismatch_rows ?? 0], ["SRP issues", s.srp_mismatch ?? 0],
+    ["Cost issues", s.cost_mismatch ?? 0], ["Missing prices", s.missing_price_rows ?? 0],
+    ["Sale expired", s.sale_expired_rows ?? 0], ["Sale active", s.sale_active_rows ?? 0],
+    ["Local only", s.local_only ?? 0], ["CoPOS only", s.copos_only ?? 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  $("priceSyncMeta").textContent = `As of ${s.today || ""} · ${s.matched || 0}/${s.local_items || 0} matched · ${s.copos_items || 0} CoPOS items · tolerance ${s.tolerance ?? 0.005}`;
+  const rows = result.rows || [];
+  $("priceSyncTableWrap").innerHTML = rows.length ? `<table class="counts-table price-sync-table"><thead><tr>
+    <th>Code/UPC</th><th>Description</th><th>DB</th><th>Local SRP</th><th>CoPOS SRP</th><th>Δ SRP</th>
+    <th>Local Cost</th><th>CoPOS Cost</th><th>Δ Cost</th><th>Issues</th><th>Sale window</th><th>Action</th>
+  </tr></thead><tbody>${rows.map((r) => {
+    const money = (v) => v === null || v === undefined ? "—" : `$${Number(v).toFixed(2)}`;
+    const delta = (v) => v === null || v === undefined ? "—" : `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(2)}`;
+    const saleTxt = r.sale && r.sale.sale_price ? `${money(r.sale.sale_price)} ${r.sale.sale_starts || "…"}→${r.sale.sale_ends || "…"}${r.sale.sale_expired ? " (expired)" : r.sale.sale_active ? " (active)" : ""}` : "—";
+    const cls = r.drift ? "status-conflict" : (r.sale_issue === "sale_expired" ? "status-new" : "status-unchanged");
+    return `<tr><td class="mono">${esc(r.upc)}</td>
+      <td title="${esc(r.description || "")}">${esc((r.description || "").slice(0, 55))}</td>
+      <td>${esc(r.local_db || "—")}</td><td>${money(r.srp_local)}</td><td>${money(r.srp_copos)}</td>
+      <td>${delta(r.srp_delta)}</td><td>${money(r.cost_local)}</td><td>${money(r.cost_copos)}</td>
+      <td>${delta(r.cost_delta)}</td>
+      <td><span class="status-pill ${cls}">${esc((r.issues || []).join(", ") || r.sale_issue || "clean")}</span></td>
+      <td>${esc(saleTxt)}</td><td title="${esc(r.action || "")}">${esc(r.action || "")}</td></tr>`;
+  }).join("")}</tbody></table>${s.rows > rows.length ? `<div class="wrap-more">Showing ${rows.length} of ${s.rows} issue rows.</div>` : ""}` : `<div class="wrap-more">No price drift or sale-window issues found.</div>`;
+  const canPull = rows.some((r) => r.can_pull_copos && r.drift);
+  const canPush = rows.some((r) => r.can_push_local && r.drift);
+  if ($("priceBatchBtn")) $("priceBatchBtn").disabled = !canPull;
+  if ($("priceExportBtn")) $("priceExportBtn").disabled = !canPush;
+}
+async function refreshPriceSync() {
+  if (!auth.requireAuth()) return;
+  try {
+    const res = await auth.api("/api/copos/bridge/price-sync?limit=400");
+    renderPriceSync(res);
+    const s = res.summary || {};
+    notice(`Price sync: ${s.mismatch_rows || 0} mismatch row(s), ${s.sale_expired_rows || 0} expired sale window(s).`);
+    psLog(`Audit as of ${s.today || ""}: matched ${s.matched || 0}/${s.local_items || 0}, clean ${s.clean || 0}, mismatches ${s.mismatch_rows || 0} (SRP ${s.srp_mismatch || 0}, cost ${s.cost_mismatch || 0}, missing ${s.missing_price_rows || 0}), sale expired ${s.sale_expired_rows || 0}, local-only ${s.local_only || 0}, CoPOS-only ${s.copos_only || 0}.`);
+  } catch (err) {
+    notice(err.message || "Could not load price sync.", true);
+    psLog(`ERROR: ${err.message || err}`);
+  }
+}
+async function createPriceBatchFromSync() {
+  const result = state.priceSyncResult;
+  if (!result) return;
+  const rows = (result.rows || []).filter((r) => r.can_pull_copos && r.drift && (r.srp_copos !== null || r.cost_copos !== null));
+  if (!rows.length) { notice("No CoPOS → inventory price differences to create a batch draft.", true); return; }
+  const lines = rows.map((r) => ({
+    db_slug: r.db_slug, upc: r.upc, title: r.description,
+    note: `CoPOS ${r.srp_copos ?? "—"}/${r.cost_copos ?? "—"} vs inventory ${r.srp_local ?? "—"}/${r.cost_local ?? "—"} (${(r.issues || []).join(",")})`,
+    new_srp: r.srp_copos, new_cost: r.cost_copos,
+  }));
+  try {
+    const res = await auth.api("/api/price-batches", {
+      method: "POST",
+      body: {
+        title: `CoPOS price sync ${result.summary?.today || ""}`,
+        note: `Draft created from CoPOS Bridge Price Sync (${rows.length} CoPOS → inventory difference row(s)).`,
+        effective_date: "",
+        lines,
+      },
+    });
+    const id = res.batch?.id;
+    psLog(`Created draft price batch #${id} with ${rows.length} line(s) — approve/apply in Barcode Inventory Price batches.`);
+    notice(`Draft price batch #${id} created with ${rows.length} line(s). Approve and apply it in Barcode Inventory → Price batches.`);
+  } catch (err) {
+    psLog(`ERROR creating price batch: ${err.message || err}`);
+    notice(err.message || "Could not create price-batch draft.", true);
+  }
+}
+async function downloadPricePushFile() {
+  try {
+    const res = await auth.api("/api/copos/bridge/price-sync/export?direction=local_to_copos");
+    saveTextFile(res.filename, res.text, "text/plain");
+    psLog(`Exported ${res.filename}: ${res.summary?.rows || 0} inventory → CoPOS pricing row(s).`);
+    notice(`Downloaded ${res.filename}: ${res.summary?.rows || 0} row(s) — apply with Import ← CoPOS or Amend CoPOS DB.`);
+  } catch (err) {
+    psLog(`ERROR exporting price file: ${err.message || err}`);
+    notice(err.message || "Could not export pricing file.", true);
+  }
+}
+
 async function previewDailyMovement() {
   const d = state.importData;
   if (!d || d.kind !== "daily_movement") return;
@@ -1499,6 +1819,8 @@ function bindEventsOnce() {
   $("tabImport").addEventListener("click", () => setTab("import"));
   $("tabDailyClose").addEventListener("click", () => setTab("dailyclose"));
   $("tabSellBy").addEventListener("click", () => setTab("sellby"));
+  $("tabCounts").addEventListener("click", () => setTab("counts"));
+  $("tabPriceSync").addEventListener("click", () => setTab("pricesync"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -1584,6 +1906,14 @@ function bindEventsOnce() {
     });
   }
   if ($("refreshSellByBtn")) $("refreshSellByBtn").addEventListener("click", refreshSellByRisk);
+  if ($("countSourceBtn")) $("countSourceBtn").addEventListener("click", loadCountSource);
+  if ($("countFileInput")) $("countFileInput").addEventListener("change", () => handleCountFile($("countFileInput").files?.[0]));
+  if ($("previewCountReconcileBtn")) $("previewCountReconcileBtn").addEventListener("click", previewCountReconcile);
+  if ($("applyCountReconcileBtn")) $("applyCountReconcileBtn").addEventListener("click", applyCountReconcile);
+  if ($("exportCountsBtn")) $("exportCountsBtn").addEventListener("click", exportCounts);
+  if ($("refreshPriceSyncBtn")) $("refreshPriceSyncBtn").addEventListener("click", refreshPriceSync);
+  if ($("priceBatchBtn")) $("priceBatchBtn").addEventListener("click", createPriceBatchFromSync);
+  if ($("priceExportBtn")) $("priceExportBtn").addEventListener("click", downloadPricePushFile);
   if ($("dailyAddDefault")) $("dailyAddDefault").addEventListener("change", () => {
     state.dailyPreview = null;
     if ($("applyDailyBtn")) $("applyDailyBtn").disabled = true;
@@ -1616,6 +1946,7 @@ async function boot(session) {
   state.mapping = loadSavedMapping();
   bindEventsOnce();
   initDailyCloseDates();
+  if ($("countMonth") && !$("countMonth").value) $("countMonth").value = currentMonthIso();
   try {
     await loadCatalog();
     notice("");

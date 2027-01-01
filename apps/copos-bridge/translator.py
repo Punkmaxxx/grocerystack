@@ -1989,12 +1989,17 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
 
 
 def apply_counts(comparison: dict, barcode_dir: str,
-                 store: BridgeStore | None = None) -> dict:
+                 store: BridgeStore | None = None,
+                 extra_files: list[str] | None = None) -> dict:
     """Set matched local rows' quantity_on_hand to the CoPOS counted quantity."""
     barcode_dir = os.path.abspath(barcode_dir)
     ts = now_iso()
     touched = {e["local"]["file"] for e in comparison["entries"]
                if e["status"] in ("match", "variance") and e.get("local")}
+    for extra in extra_files or []:
+        extra = os.path.abspath(str(extra or ""))
+        if extra and os.path.exists(extra):
+            touched.add(extra)
     ledger = backups_mod.BackupLedger(barcode_dir)
     backup_record = ledger.create(
         "import-counts", barcode_dir, list(touched),

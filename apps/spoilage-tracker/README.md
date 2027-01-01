@@ -56,6 +56,13 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Count Reconciliation + Price Sync in CoPOS Bridge (2026-12-31 — latest)
+
+The CoPOS Bridge (desktop Qt/Tk and web `/co-pos/bridge/`) now also has **Counts** and **Price Sync** tabs:
+- **Count Reconciliation** pulls the CoPOS simulator count table (`copos_counts`) or an `INYYYYMM.TXT` file, reconciles against Barcode Inventory (checked DB scope) plus Spoilage Tracker shelf/back lots, requires a reason for every variance row before applying, preserves shelf/back split and aligns tracked Spoilage lots (date-preserving) with a backup, and exports `INYYYYMM.TXT` from local inventory back to CoPOS. Web endpoints `GET /api/copos/bridge/counts/source`, `POST /api/copos/bridge/counts/reconcile`, `GET /api/copos/bridge/counts/export` + existing counts apply (now enforces reasons, reconciles Spoilage lots, logs reasons); desktop/CLI `count-reconcile`, `export-counts`.
+- **Price Sync / Drift Audit** compares inventory SRP/Cost with CoPOS item pricing and sale windows (matched/clean/mismatch, SRP/cost/missing prices, expired/active sales, local-only/CoPOS-only); web creates a **draft price batch** from CoPOS → inventory differences via the existing staged price-batch workflow and downloads `IPTMP001.TXT` for local → CoPOS differences; desktop pulls prices into local inventory with a backup or exports `IPTMP001.TXT`. Web `GET /api/copos/bridge/price-sync`, `GET /api/copos/bridge/price-sync/export`; desktop/CLI `price-sync`.
+- Web tests **183/183**, copos-bridge **82/82** + integration 1 + Qt **46/46**, shell **`spoilage-tracker-shell-v85`**. No D1 migration.
+
 ## Daily Close + Sell-By Risk in CoPOS Bridge (2026-12-31 — latest)
 
 The CoPOS Bridge (desktop Qt/Tk and web `/co-pos/bridge/`) now has **Daily Close** and **Sell-By Risk** tabs that connect the three systems:

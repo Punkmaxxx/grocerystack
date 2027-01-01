@@ -3541,6 +3541,60 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_count_and_price_sync_tk_tabs(self):
+        from bridge_app import BridgeApp
+        conn = sqlite3.connect(self.sim)
+        conn.execute("CREATE TABLE counts (count_month TEXT NOT NULL, code TEXT NOT NULL, qty REAL DEFAULT 0, description TEXT DEFAULT '', imported_at TEXT DEFAULT '', PRIMARY KEY(count_month, code))")
+        conn.execute("INSERT INTO counts(count_month,code,qty,description) VALUES('202612',?,8,'Test Apples')", (self.code,))
+        conn.commit(); conn.close()
+        app = BridgeApp(
+            barcode_dir=self.bdir,
+            store_path=os.path.join(self.tmp, "bridge-gui-cp.db"),
+            copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Counts" in t for t in tabs))
+            self.assertTrue(any("Price Sync" in t for t in tabs))
+            app.ct_copos_var.set(self.sim)
+            app.ct_spoilage_var.set(self.spoilage)
+            app.ct_month_var.set("202612")
+            rec = app.load_counts_from_db("202612")
+            self.assertNotIn("error", rec)
+            self.assertEqual(rec["summary"]["variance_rows"], 1)
+            self.assertEqual(rec["summary"]["missing_reason"], 1)
+            self.assertEqual(str(app.ct_apply_btn.cget("state")), "disabled")
+            app.set_count_reason(self.code, "spoilage_waste")
+            self.assertEqual(str(app.ct_apply_btn.cget("state")), "normal")
+            res = app.apply_counts_reconciliation(confirm=False)
+            self.assertEqual(res["updated"], 1)
+            self.assertEqual(res["spoilage_reconciled"], 1)
+            out = app.export_count_file(os.path.join(self.tmp, "tk-counts-out"), month="202612")
+            self.assertTrue(os.path.isfile(out["file"]))
+            self.assertEqual(out["rows"], 1)
+            # price sync: drift sim prices + expired sale window
+            conn = sqlite3.connect(self.sim)
+            conn.execute("UPDATE items SET unit_srp=3.50, unit_cost=2.00, sale_price=1.99, sale_starts='2026-12-01', sale_ends='2026-12-10' WHERE code=?", (self.code,))
+            conn.commit(); conn.close()
+            app.pr_copos_var.set(self.sim)
+            pr = app.refresh_price_sync()
+            self.assertNotIn("error", pr)
+            self.assertEqual(pr["summary"]["mismatch_rows"], 1)
+            self.assertEqual(pr["summary"]["srp_mismatch"], 1)
+            exp = app.export_price_file(os.path.join(self.tmp, "tk-price-out"))
+            self.assertTrue(os.path.isfile(exp["file"]))
+            self.assertEqual(exp["rows"], 1)
+            pulled = app.pull_prices(confirm=False, fields=("srp", "cost"))
+            self.assertEqual(pulled["updated"], 1)
+            conn = sqlite3.connect(os.path.join(self.bdir, "produce.db"))
+            self.assertEqual(conn.execute("SELECT srp,cost FROM products WHERE upc=?", (self.code,)).fetchone(), (3.5, 2.0))
+            conn.close()
+            after = app.refresh_price_sync()
+            self.assertEqual(after["summary"]["mismatch_rows"], 0)
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_daily_close_and_sell_by_tk_tabs(self):
         from bridge_app import BridgeApp
         app = BridgeApp(
@@ -3576,6 +3630,120 @@ class DailyCloseSellByTests(unittest.TestCase):
             self.assertIn("sell-by risk", app.sb_status.cget("text").lower())
         finally:
             app.destroy()
+
+    def test_count_reconcile_stage_export_reasons_apply_and_spoilage_parity(self):
+        import count_reconcile as cr
+        conn = sqlite3.connect(self.sim)
+        conn.executescript("""
+            CREATE TABLE counts (
+                count_month TEXT NOT NULL, code TEXT NOT NULL, qty REAL DEFAULT 0,
+                description TEXT DEFAULT '', imported_at TEXT DEFAULT '',
+                PRIMARY KEY(count_month, code)
+            );
+        """)
+        conn.execute("INSERT INTO counts(count_month,code,qty,description) VALUES('202612',?,8,'Test Apples')",
+                     (self.code,))
+        conn.commit(); conn.close()
+        loaded = cr.load_copos_counts(self.sim, month="202612")
+        self.assertEqual(loaded["month"], "202612")
+        self.assertEqual(loaded["rows"][0]["code"], self.code)
+        self.assertEqual(loaded["rows"][0]["quantity"], 8.0)
+        staged = cr.stage_counts_from_copos_db(self.store, self.sim, month="202612")
+        self.assertEqual(staged["parsed"], 1)
+        rec = cr.reconcile_counts(self.store, self.catalog, spoilage_path=self.spoilage,
+                                  count_month="202612")
+        self.assertEqual(rec["count_month"], "202612")
+        s = rec["summary"]
+        self.assertEqual((s["matched"], s["variance_rows"], s["variance_short"]), (1, 1, 1))
+        self.assertEqual(s["missing_reason"], 1)
+        self.assertEqual(s["spoilage_mismatches"], 1)
+        e = rec["entries"][0]
+        self.assertEqual((e["current_qty"], e["counted_qty"], e["variance"]), (10, 8, -2))
+        self.assertEqual(e["variance_direction"], "short")
+        self.assertTrue(e["spoilage_tracked"])
+        self.assertEqual(e["spoilage_total"], 9)
+        self.assertTrue(e["spoilage_mismatch"])
+        self.assertTrue(e["reason_required"])
+        with self.assertRaises(ValueError):
+            cr.apply_count_reconciliation(rec, self.bdir, spoilage_path=self.spoilage, store=self.store)
+        for entry in rec["entries"]:
+            if entry["status"] == "variance":
+                entry["reason"] = "spoilage_waste"
+        res = cr.apply_count_reconciliation(rec, self.bdir, spoilage_path=self.spoilage, store=self.store)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["spoilage_reconciled"], 1)
+        self.assertTrue(os.path.isdir(res["backup_dir"]))
+        self.assertTrue(res["backup_id"])
+        # inventory updated shelf-first preserving backstock
+        conn = sqlite3.connect(os.path.join(self.bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT quantity_on_hand,shelf_stock,back_stock FROM products WHERE upc=?",
+                                      (self.code,)).fetchone(), (8, 2, 6))
+        conn.close()
+        # ST lots aligned conservatively preserving expiry, total matches inventory
+        conn = sqlite3.connect(self.spoilage)
+        lots = conn.execute("SELECT location,quantity,thrown_away FROM expirations WHERE upc=? ORDER BY location",
+                            (self.code,)).fetchall()
+        conn.close()
+        total_rem = sum(max(0, int(q) - int(t)) for _, q, t in lots)
+        self.assertEqual(total_rem, 8)
+        shelf = sum(max(0, int(q) - int(t)) for loc, q, t in lots if loc == "shelf")
+        back = sum(max(0, int(q) - int(t)) for loc, q, t in lots if loc != "shelf")
+        self.assertEqual((shelf, back), (2, 6))
+        # export INYYYYMM.TXT from the updated local inventory
+        self.catalog = tr.load_local_catalog(self.bdir)
+        exported = cr.build_count_export(self.catalog, month="202612")
+        self.assertEqual(exported["filename"], "IN202612.TXT")
+        self.assertEqual(exported["summary"]["rows"], 1)
+        self.assertEqual(exported["rows"][0]["code"], self.code)
+        self.assertEqual(exported["rows"][0]["quantity"], 8)
+        self.assertIn(self.code, exported["text"])
+        self.assertIn("Item Code", exported["text"])
+
+    def test_price_sync_audit_export_and_pull_to_inventory(self):
+        import price_sync as ps
+        # Initially local SRP 2.50/Cost 1.00 matches simulator item -> clean
+        clean = ps.build_price_sync(self.catalog, self.sim, today="2026-12-20")
+        self.assertEqual(clean["summary"]["matched"], 1)
+        self.assertEqual(clean["summary"]["mismatch_rows"], 0)
+        self.assertEqual(clean["summary"]["clean"], 1)
+        # Drift simulator prices + expired sale window
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET unit_srp=3.50, unit_cost=2.00, sale_price=1.99, sale_starts='2026-12-01', sale_ends='2026-12-10' WHERE code=?",
+                     (self.code,))
+        conn.commit(); conn.close()
+        result = ps.build_price_sync(self.catalog, self.sim, today="2026-12-20")
+        s = result["summary"]
+        self.assertEqual(s["mismatch_rows"], 1)
+        self.assertEqual(s["srp_mismatch"], 1)
+        self.assertEqual(s["cost_mismatch"], 1)
+        self.assertEqual(s["sale_expired_rows"], 1)
+        row = result["rows"][0]
+        self.assertEqual((row["srp_local"], row["srp_copos"], row["srp_delta"]), (2.5, 3.5, 1.0))
+        self.assertEqual((row["cost_local"], row["cost_copos"]), (1.0, 2.0))
+        self.assertEqual(row["sale_issue"], "sale_expired")
+        self.assertIn("srp_copos_higher", row["issues"])
+        self.assertTrue(row["can_pull_copos"])
+        self.assertTrue(row["can_push_local"])
+        exported = ps.price_push_text(result, direction="local_to_copos")
+        self.assertEqual(exported["filename"], "IPTMP001.TXT")
+        self.assertEqual(exported["summary"]["rows"], 1)
+        self.assertIn(self.code, exported["text"])
+        self.assertIn("2.50", exported["text"])
+        applied = ps.apply_price_sync_to_inventory(result, self.bdir, fields=("srp", "cost"), store=self.store)
+        self.assertEqual(applied["updated"], 1)
+        self.assertTrue(os.path.isdir(applied["backup_dir"]))
+        conn = sqlite3.connect(os.path.join(self.bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT srp,cost FROM products WHERE upc=?", (self.code,)).fetchone(), (3.5, 2.0))
+        conn.close()
+        # Fresh catalog now matches CoPOS prices; only the expired sale window remains an issue row
+        self.catalog = tr.load_local_catalog(self.bdir)
+        after = ps.build_price_sync(self.catalog, self.sim, today="2026-12-20")
+        self.assertEqual(after["summary"]["mismatch_rows"], 0)
+        self.assertEqual(after["summary"]["clean"], 0)  # expired sale window still keeps the issue row
+        self.assertEqual(after["summary"]["sale_expired_rows"], 1)
+        active = ps.build_price_sync(self.catalog, self.sim, today="2026-12-05")
+        self.assertEqual(active["summary"]["sale_expired_rows"], 0)
+        self.assertEqual(active["summary"]["sale_active_rows"], 1)
 
     def test_sell_by_risk_pure_expired_plu_and_reorder(self):
         import sell_by as sbr

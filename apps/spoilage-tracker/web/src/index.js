@@ -19,6 +19,8 @@ import * as coposBridge from "./copos_bridge.js";
 import * as coposDailyMovement from "./copos_daily_movement.js";
 import * as coposDailyClose from "./copos_daily_close.js";
 import * as coposSellByRisk from "./sell_by_risk.js";
+import * as coposCountReconcile from "./count_reconcile.js";
+import * as coposPriceSync from "./price_sync.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -528,6 +530,21 @@ async function handleApi(request, env, url, ctx) {
     }
     if (path === "/api/copos/bridge/sell-by-risk" && method === "GET") {
       return coposSellByRisk.handleBridgeSellByRisk(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/counts/source" && method === "GET") {
+      return coposCountReconcile.handleCountsSource(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/counts/reconcile" && method === "POST") {
+      return coposCountReconcile.handleCountsReconcile(request, env, auth);
+    }
+    if (path === "/api/copos/bridge/counts/export" && method === "GET") {
+      return coposCountReconcile.handleCountsExport(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/price-sync" && method === "GET") {
+      return coposPriceSync.handleBridgePriceSync(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/price-sync/export" && method === "GET") {
+      return coposPriceSync.handleBridgePriceSyncExport(env, url, auth);
     }
     if (path === "/api/copos/bridge/amend/preview" && method === "POST") {
       return coposAmend.handleBridgeAmendPreview(request, env, auth);

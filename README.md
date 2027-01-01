@@ -132,9 +132,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 ```
 
 Snapshot test results (2026-12-31): data/Tk — inventory 185/185, spoilage 74/74, copos-sim
-47/47, copos-bridge 79/79 (9 skipped) + integration 1/1; PySide6 — inventory_qt 199/199
-(slim 178/178), spoilage_qt 59/59 (slim 59/59), copos_sim_qt 40/40, copos_bridge_qt 44/44,
-suiteqt 54/54 per app (barcode-inventory 55/55); web 179/179 (slim web 120/120)
+47/47, copos-bridge 82/82 (9 skipped) + integration 1/1; PySide6 — inventory_qt 199/199
+(slim 178/178), spoilage_qt 59/59 (slim 59/59), copos_sim_qt 40/40, copos_bridge_qt 46/46,
+suiteqt 54/54 per app (barcode-inventory 55/55); web 183/183 (slim web 120/120)
 (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on
 the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched —
 daily movement taking sold units from shelf stock first via the current spoilage shelf/back
@@ -143,7 +143,7 @@ Default duplicates so every aisle database can go negative; plus mode-toggle/sin
 check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared
 light/dark/system theme, desktop-congruent compact headers + dropdown toolbars, quick
 filters, spoilage dashboard cards, multi-select bulk actions; web shell bumped to
-`spoilage-tracker-shell-v84`; duplicates UI gains multi-select delete with an aisle-first
+`spoilage-tracker-shell-v85`; duplicates UI gains multi-select delete with an aisle-first
 keeper default, movement Default-new checks PLU aliases across every aisle database,
 unknown-product scans open the Barcode Inventory quick-add handoff (choose database →
 confirm → qty-0 placeholder + automatic lookup → land on chosen database, no item edit
@@ -157,10 +157,13 @@ Audit**; CoPOS Bridge fills `Default # Expiration Days` from Spoilage delivery l
 mapping fallback; **Daily Close + Sell-By Risk (+2026-12-31):** the bridge desktop Qt/Tk and web
 pulls cloud CoPOS simulator sales into the idempotent daily movement path with a Qty Spoiled
 reconciliation table and serves a read-only sell-by risk report joining CoPOS velocity,
-Barcode Inventory stock and Spoilage Tracker lots; all desktop/bridge CoPOS changes are in the
-snapshot) — all passing
-after sanitization. Snapshot refreshed to upstream spoilage-tracker `b22e42e`,
-copos-bridge `124d4bd`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
+Barcode Inventory stock and Spoilage Tracker lots; **Count Reconciliation + Price Sync (+2026-12-31):**
+the bridge desktop Qt/Tk, CLI and web reconcile CoPOS counts with inventory + Spoilage lots
+(reason-gated apply with date-preserving lot parity, INYYYYMM export) and audit/sync SRP/Cost
+between inventory and CoPOS (IPTMP export, backed-up pull, web staged price-batch drafts);
+all desktop/bridge CoPOS changes are in the snapshot) — all passing
+after sanitization. Snapshot refreshed to upstream spoilage-tracker `b4334a5`,
+copos-bridge `c5c4068`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
 pyside6-conversion `af2d492` (CoPOS 4.4 reference/key-command/daily-movement/audit fidelity,
 spoilage expiry-day export, quick-add handoff, granular permissions + migration 0024,
 alphabetical dropdowns).

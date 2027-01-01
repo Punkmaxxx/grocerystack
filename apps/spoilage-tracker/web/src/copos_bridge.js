@@ -9,6 +9,8 @@ import {
   parseCoposItemsFromRows, buildImportPlan, resolveFieldSelection,
   FIELD_SPECS, ALL_IMPORT_FIELDS, compareCounts,
 } from "../public/co-pos/lib/plan.js";
+import { REASON_CODES } from "../public/co-pos/lib/counts_reconcile.js";
+import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
 
 function canWrite(auth) { return Boolean(auth && auth.permissions && auth.permissions.canWriteInventory); }
 function canAdmin(auth) { return Boolean(auth && auth.permissions && (auth.permissions.canManageDatabases || auth.permissions.canDeleteInventory)); }
@@ -417,9 +419,42 @@ export async function handleBridgeImportCounts(request, env, auth) {
   catch (err) { return apiError("bad_input", err.message, 400); }
   const stats = compareCounts(body.rows, catalog, { db_slugs: dbSlugs });
   const matchedEntries = stats.entries.filter((e) => e.matched);
+  const enforceReasons = Boolean(body.enforce_reasons);
+  const reasonMap = body.reasons && typeof body.reasons === "object" ? body.reasons : {};
+  const rowReason = new Map();
+  for (const raw of body.rows || []) {
+    const code = cleanText(raw.code).replace(/^'/, "");
+    const reason = cleanText(raw.reason || reasonMap[code] || "");
+    if (code && reason) rowReason.set(code, reason);
+  }
+  function reasonFor(e) {
+    const code = cleanText(e.code).replace(/^'/, "");
+    const upc = cleanText(e.upc).replace(/^'/, "");
+    let reason = cleanText(rowReason.get(code) || rowReason.get(upc) || reasonMap[code] || reasonMap[upc] || "");
+    if (!reason && code) reason = cleanText(reasonMap[canonicalCode(code)] || "");
+    return reason;
+  }
+  if (enforceReasons) {
+    const missing = [], invalid = [];
+    for (const e of stats.entries) {
+      if (!e.matched) continue;
+      if (Number(e.counted_qty) === Number(e.current_qty)) continue;
+      const reason = reasonFor(e);
+      if (!reason) missing.push(cleanText(e.code));
+      else if (!REASON_CODES.has(reason)) invalid.push(`${cleanText(e.code)}:${reason}`);
+    }
+    if (missing.length) {
+      return apiError("bad_input", `Variance reason required before applying: ${missing.slice(0, 12).join(", ")}${missing.length > 12 ? " …" : ""}`, 400);
+    }
+    if (invalid.length) {
+      return apiError("bad_input", `Unknown variance reason code(s): ${invalid.slice(0, 12).join(", ")}`, 400);
+    }
+  }
   const prefetched = await prefetchProducts(env, matchedEntries.map((e) => ({ dbSlug: e.db_slug, upc: e.upc })));
   const statements = [];
   const items = [];
+  const spoilageTargets = [];
+  const reasonsApplied = {};
   let updated = 0, notFound = 0, skipped = 0;
   for (const e of stats.entries) {
     if (!e.matched) {
@@ -456,15 +491,30 @@ export async function handleBridgeImportCounts(request, env, auth) {
       `UPDATE inventory_products SET ${sets} WHERE db_slug = ? AND upc = ? AND deleted = 0`
     ).bind(...Object.values(write), e.db_slug, e.upc));
     updated += 1;
-    items.push({ upc: e.upc, db: e.source_db, status: "updated", old_qty: e.current_qty, qty: targetQty });
+    const reason = reasonFor(e) || "";
+    if (reason) reasonsApplied[cleanText(e.code)] = reason;
+    items.push({ upc: e.upc, db: e.source_db, status: "updated", old_qty: e.current_qty, qty: targetQty, reason });
+    spoilageTargets.push({ upc: e.upc, shelf, backstock: back, sourceDb: e.source_db || e.db_slug });
   }
   for (let i = 0; i < statements.length; i += BRIDGE_DB_BATCH) await env.DB.batch(statements.slice(i, i + BRIDGE_DB_BATCH));
+  let spoilageReconciled = 0;
+  for (const t of spoilageTargets) {
+    try {
+      const r = await reconcileSpoilageStockFromInventory(env, {
+        upc: t.upc, shelf: t.shelf, backstock: t.backstock, sourceDb: t.sourceDb,
+        auth, actor, create: false,
+      });
+      if (r && r.changed) spoilageReconciled += 1;
+    } catch (_) { /* counts still apply if spoilage mirror fixture is unavailable */ }
+  }
   await logActivity(env, auth, "copos-bridge-counts", {
-    target: month || "counts", detail: `counts import: updated ${updated}, not found ${notFound}`,
+    target: month || "counts",
+    detail: `counts import: updated ${updated}, not found ${notFound}, spoilage reconciled ${spoilageReconciled}, reasons ${Object.keys(reasonsApplied).length}${Object.keys(reasonsApplied).length ? ` (${[...new Set(Object.values(reasonsApplied))].join(",")})` : ""}`,
   });
   return json({
     ok: true, kind: "counts", month, count_month: stats.counts,
     parsed: stats.entries.length, updated, not_found: notFound, skipped,
+    spoilage_reconciled: spoilageReconciled, reasons_applied: reasonsApplied,
     items: items.slice(0, 200),
   });
 }

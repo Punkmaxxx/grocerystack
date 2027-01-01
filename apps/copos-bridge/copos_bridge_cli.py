@@ -27,6 +27,8 @@ import copos_formats as fmt
 import daily_movement as dm
 import daily_close as dc
 import sell_by as sbr
+import count_reconcile as cr
+import price_sync as ps
 import translator as tr
 from store import BridgeStore
 
@@ -258,6 +260,143 @@ def cmd_sell_by(args) -> int:
             _print_json(result)
         else:
             print(sbr.sell_by_risk_text(result, max_rows=min(int(getattr(args, "limit", 40) or 40), 80)))
+        return 0
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    finally:
+        store.close()
+
+
+def cmd_count_reconcile(args) -> int:
+    store = _store(args)
+    try:
+        bdir = _barcode_dir(args)
+        catalog = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(catalog, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        spoilage_path = _spoilage_db(args)
+        staged = []
+        if getattr(args, "files", None):
+            for path in args.files:
+                res = tr.import_counts_file(path, store)
+                staged.append(res)
+                print(f"{os.path.basename(path)} → counts {res['count_month']}: {res['parsed']} row(s)")
+        elif not getattr(args, "staged", False):
+            try:
+                res = cr.stage_counts_from_copos_db(store, _copos_db(args), month=getattr(args, "month", None))
+                staged.append(res)
+                print(f"CoPOS simulator counts {res['count_month']}: {res['parsed']} row(s)")
+            except (ValueError, FileNotFoundError) as exc:
+                print(f"ERROR: {exc}")
+                return 2
+        reason_map = {}
+        if getattr(args, "reason_map", None):
+            with open(args.reason_map, "r", encoding="utf-8") as fh:
+                reason_map = json.load(fh)
+        global_reason = getattr(args, "reason", None)
+        if global_reason:
+            if global_reason not in cr.REASON_CODES:
+                print("ERROR: unknown reason code: " + global_reason + " (choices: " +
+                      ", ".join(sorted(cr.REASON_CODES)) + ")")
+                return 2
+        rec = cr.reconcile_counts(store, catalog, spoilage_path=spoilage_path,
+                                  count_month=getattr(args, "month", None),
+                                  db_slugs=scope, reason_map=reason_map)
+        if global_reason:
+            for e in rec["entries"]:
+                if e.get("status") == "variance" and e.get("variance", 0) != 0 and not e.get("reason"):
+                    e["reason"] = global_reason
+                    e["reason_label"] = cr.REASON_LABELS.get(global_reason, global_reason)
+            summary = rec["summary"]
+            summary["missing_reason"] = sum(1 for e in rec["entries"]
+                                            if e.get("status") == "variance" and not e.get("reason"))
+            summary["ready_to_apply"] = summary["missing_reason"] == 0
+        s = rec["summary"]
+        print(f"Count reconciliation {rec['count_month']}: matched {s['matched']}, "
+              f"not found {s['not_found']}, variance {s['variance_rows']} "
+              f"(short {s['variance_short']}, over {s['variance_over']}), "
+              f"Spoilage parity mismatch {s['spoilage_mismatches']}, "
+              f"missing reasons {s['missing_reason']}")
+        print(cr.reconciliation_text(rec, max_rows=80).rstrip())
+        result = None
+        if args.apply:
+            if s["missing_reason"]:
+                print("ERROR: variance reason required before applying. Use --reason CODE or --reason-map JSON.")
+                return 2
+            try:
+                result = cr.apply_count_reconciliation(rec, bdir, spoilage_path=spoilage_path,
+                                                       store=store)
+                print(f"Applied counts: {result['updated']} inventory row(s), "
+                      f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+                      f"backup {result['backup_dir']}"
+                      + (f" (spoilage: {result['spoilage_error']})" if result.get("spoilage_error") else ""))
+            except ValueError as exc:
+                print(f"ERROR: {exc}")
+                return 2
+        if args.json:
+            _print_json({"staged": staged, "reconciliation": rec,
+                         **({"applied": result} if result is not None else {})})
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_export_counts(args) -> int:
+    catalog = tr.load_local_catalog(_barcode_dir(args))
+    try:
+        scope = tr.resolve_database_scope(catalog, getattr(args, "db_scope", None))
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    built = cr.build_count_export(catalog, db_slugs=scope, month=getattr(args, "month", None))
+    out = getattr(args, "out", None) or "."
+    out_path = out if str(out).lower().endswith(".txt") else os.path.join(out, built["filename"])
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(built["text"])
+    print(f"Wrote {out_path}: {built['summary']['rows']} item(s), "
+          f"{built['summary']['units']} unit(s), month {built['month']}")
+    if getattr(args, "json", False):
+        _print_json({"file": os.path.abspath(out_path), **built["summary"],
+                     "month": built["month"], "filename": built["filename"]})
+    return 0
+
+
+def cmd_price_sync(args) -> int:
+    store = _store(args)
+    try:
+        bdir = _barcode_dir(args)
+        catalog = tr.load_local_catalog(bdir)
+        result = ps.build_price_sync(catalog, _copos_db(args),
+                                     today=getattr(args, "today", None),
+                                     tolerance=float(getattr(args, "tolerance", 0.005) or 0.005),
+                                     limit=int(getattr(args, "limit", 250) or 250))
+        if not args.json:
+            print(ps.price_sync_text(result, max_rows=min(int(getattr(args, "limit", 40) or 40), 100)))
+        export = None
+        if getattr(args, "out", None):
+            export = ps.price_push_text(result, direction=getattr(args, "direction", "local_to_copos"))
+            out_dir = args.out
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, export["filename"])
+            with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(export["text"])
+            print(f"Wrote {out_path}: {export['summary']['rows']} pricing row(s) "
+                  f"({export['direction']})")
+            export["file"] = os.path.abspath(out_path)
+        applied = None
+        if args.apply:
+            fields = tuple(x.strip() for x in str(getattr(args, "fields", "srp,cost")).split(",") if x.strip())
+            applied = ps.apply_price_sync_to_inventory(
+                result, bdir, direction="copos_to_inventory", fields=fields, store=store)
+            print(f"Applied price sync: {applied['updated']} inventory row(s) updated "
+                  f"({', '.join(applied['fields'])}), backup {applied.get('backup_dir') or '—'}")
+        if args.json:
+            _print_json({"price_sync": result, "export": export, "applied": applied})
         return 0
     except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
         print(f"ERROR: {exc}")
@@ -785,6 +924,45 @@ def main(argv=None) -> int:
     sp.add_argument("--limit", type=int, default=100, help="max rows to output (default 100)")
     sp.add_argument("--today", help="override today YYYY-MM-DD (for tests/reproducibility)")
     sp.set_defaults(func=cmd_sell_by)
+
+    sp = sub.add_parser("count-reconcile",
+                        help="reconcile CoPOS counts (simulator DB or INYYYYMM files) with inventory + spoilage lots, reasons, apply")
+    common(sp)
+    sp.add_argument("files", nargs="*", help="CoPOS INYYYYMM.TXT count files (otherwise pull simulator counts table)")
+    sp.add_argument("--month", help="count month YYYYMM (default latest simulator/file month)")
+    sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB for counts source")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only compare these inventory database labels or slugs (default all)")
+    sp.add_argument("--staged", action="store_true", help="use counts already staged in the bridge store")
+    sp.add_argument("--reason", help="variance reason applied to all variance rows (before --apply)")
+    sp.add_argument("--reason-map", help="JSON mapping item_code/upc -> reason code")
+    sp.add_argument("--apply", action="store_true", help="apply reconciled counts + spoilage lot parity (backs up first)")
+    sp.set_defaults(func=cmd_count_reconcile)
+
+    sp = sub.add_parser("export-counts",
+                        help="export local inventory counts as CoPOS INYYYYMM.TXT")
+    common(sp)
+    sp.add_argument("--month", help="count month YYYYMM (default current)")
+    sp.add_argument("--out", help="output directory or .txt path (default ./INYYYYMM.TXT)")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only export these inventory database labels or slugs (default all)")
+    sp.set_defaults(func=cmd_export_counts)
+
+    sp = sub.add_parser("price-sync",
+                        help="price drift audit between inventory and CoPOS (+ export IPTMP / pull prices)")
+    common(sp)
+    sp.add_argument("--copos-db", help="local CoPOS simulator SQLite DB")
+    sp.add_argument("--today", help="override today YYYY-MM-DD for sale-window checks")
+    sp.add_argument("--tolerance", type=float, default=0.005, help="price difference tolerance (default 0.005)")
+    sp.add_argument("--limit", type=int, default=250, help="max report rows (default 250)")
+    sp.add_argument("--out", help="write CoPOS IPTMP001.TXT pricing file for mismatch rows here")
+    sp.add_argument("--direction", choices=["local_to_copos", "copos_to_local"], default="local_to_copos",
+                    help="pricing file direction (default local_to_copos)")
+    sp.add_argument("--fields", default="srp,cost", help="inventory fields to pull with --apply (default srp,cost)")
+    sp.add_argument("--apply", action="store_true",
+                    help="pull CoPOS prices into local inventory (backed up; only difference rows)")
+    sp.set_defaults(func=cmd_price_sync)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)
