@@ -14,7 +14,7 @@ export async function handleBridgeSellByRisk(env, url, auth) {
   const todayParam = parseDateIso(url.searchParams.get("today") || "");
   const today = todayParam || todayInTZ(env.STORE_TZ || "America/New_York");
   try {
-    const catalog = await loadBridgeCatalog(env);
+    const catalog = await loadBridgeCatalog(env, auth);
     const [itemsRes, spoilageRes, registry] = await Promise.all([
       env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all(),
       env.DB.prepare(

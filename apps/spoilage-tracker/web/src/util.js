@@ -393,7 +393,7 @@ export function permissionCatalogForClient() {
 /** Check an effective permission, falling back to role defaults when a
  *  legacy session/cache/test auth object does not contain the new key. */
 export function hasPermission(auth, key) {
-  if (!auth) return true;
+  if (!auth) return false;
   if (auth.via === "token") return true;
   const perms = auth.permissions && typeof auth.permissions === "object" ? auth.permissions : {};
   if (Object.prototype.hasOwnProperty.call(perms, key)) return perms[key] !== false;

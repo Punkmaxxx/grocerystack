@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 from collections import defaultdict
 
 import normalize as nz
@@ -45,7 +46,7 @@ def _clamp_int(raw, lo, hi, fallback):
 
 def _parse_day(value):
     s = _clean(value, 10)
-    if not s:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return None
     try:
         return dt.date.fromisoformat(s[:10])
@@ -163,7 +164,9 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
     aisle_filter = set(p["db_slugs"])
     cap = _clamp_int(limit, 1, 1000, 300)
 
-    by_raw, by_canon = sb._build_copos_matcher(copos_items or [])
+    active_items = [it for it in (copos_items or [])
+                    if _clean(it.get("active"), 10).upper() != "N"]
+    by_raw, by_canon = sb._build_copos_matcher(active_items)
     lots_by_canon, lots_by_raw = defaultdict(list), defaultdict(list)
     for raw_lot in spoilage_rows or []:
         if _clean(raw_lot.get("entry_mode")).lower() == "spoilage":
@@ -199,21 +202,23 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
         vendor = _clean(product.get("vendor"), 120)
         if vendor_filter and vendor.lower() != vendor_filter:
             continue
-        slug = _clean(product.get("source_slug") or product.get("db_slug") or product.get("source_db"), 120).lower()
+        slug = _clean(product.get("db_slug") or product.get("source_slug") or product.get("source_db"), 120).lower()
         if aisle_filter and slug not in aisle_filter:
             continue
         upc = _clean(product.get("upc"), 80)
         if not upc:
             continue
-        key = _canon(upc) or upc
+        key = _canon(upc)
+        if not key:
+            continue
         prev = primary.get(key)
         if prev is None:
             primary[key] = product
             continue
 
         def rank(r):
-            qty = _num(r.get("qty", r.get("quantity_on_hand")), 0)
-            slug_r = _clean(r.get("source_slug") or r.get("db_slug")).lower()
+            qty = _num(r.get("quantity_on_hand", r.get("qty")), 0)
+            slug_r = _clean(r.get("db_slug") or r.get("source_slug")).lower()
             return (qty > 0, slug_r != "default", bool(_clean(r.get("title") or r.get("description"))), qty)
         if rank(product) > rank(prev):
             primary[key] = product
@@ -230,17 +235,19 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
                        if l["expiration_date"] and l["expiration_date"] != UNKNOWN_EXPIRY)
         earliest = known[0] if known else ""
         days_left = (_parse_day(earliest) - today_date).days if earliest else None
-        on_hand = jsnum.trunc_int(_num(product.get("qty", product.get("quantity_on_hand")), 0), 0)
+        on_hand = jsnum.trunc_int(_num(product.get("quantity_on_hand", product.get("qty")), 0), 0)
         shelf = product.get("shelf_stock")
         back = product.get("back_stock")
         shelf_n = None if shelf in (None, "") else jsnum.trunc_int(_num(shelf))
         back_n = None if back in (None, "") else jsnum.trunc_int(_num(back))
-        srp = _num(product.get("srp") if product.get("srp") is not None else product.get("price"))
-        if not srp and item:
-            srp = _num(item.get("unit_srp"))
-        cost = _num(product.get("cost"))
-        if not cost and item:
-            cost = _num(item.get("unit_cost"))
+        srp_raw = product.get("srp") if product.get("srp") is not None else product.get("price")
+        if srp_raw is None and item:
+            srp_raw = item.get("unit_srp")
+        srp = _num(srp_raw)
+        cost_raw = product.get("cost")
+        if cost_raw is None and item:
+            cost_raw = item.get("unit_cost")
+        cost = _num(cost_raw)
         vel = _velocity_for(item, recent_sales or {}, key)
         rate = vel["rate"]
         base = {
@@ -248,7 +255,7 @@ def build_replenishment_suggestions(products, copos_items, spoilage_rows, recent
             "description": _clean(product.get("title") or product.get("description") or (item or {}).get("description") or upc, 160),
             "brand": _clean(product.get("brand"), 80), "vendor": _clean(product.get("vendor"), 120),
             "category": _clean(product.get("category"), 120) or "Uncategorized",
-            "db_slug": _clean(product.get("source_slug") or product.get("db_slug") or product.get("source_db"), 120).lower(),
+            "db_slug": _clean(product.get("db_slug") or product.get("source_slug") or product.get("source_db"), 120).lower(),
             "copos_code": _clean((item or {}).get("code"), 80),
             "match_method": method or ("code" if item else ""),
             "on_hand": on_hand, "shelf_stock": shelf_n, "back_stock": back_n,
@@ -462,6 +469,14 @@ def replenishment_text(result: dict, max_rows: int = 30) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _csv_safe(v):
+    if not isinstance(v, str):
+        return v
+    if v.startswith(("=", "+", "-", "@", "\t", "\r")) and not re.fullmatch(r"-?\d+(\.\d+)?", v):
+        return "'" + v
+    return v
+
+
 def export_replenishment_json(result: dict, path: str) -> dict:
     out = path
     if os.path.isdir(out) or not str(out).lower().endswith(".json"):
@@ -488,7 +503,7 @@ def export_replenishment_csv(result: dict, path: str) -> dict:
         writer = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
         writer.writeheader()
         for r in result.get("rows") or []:
-            row = dict(r)
+            row = {k: _csv_safe(v) for k, v in r.items()}
             if isinstance(row.get("reasons"), list):
                 row["reasons"] = ";".join(row["reasons"])
             writer.writerow(row)

@@ -198,6 +198,9 @@ test("scenario lab API: migration guard, permissions, preview read-only, save/li
     name: "Holiday apples", note: "test scenario",
     params: { horizon_days: 14, demand_change_pct: 50, price_change_pct: 10, cost_change_pct: 5, shrink_change_pct: -50, category: "Produce", db_slugs: ["produce"] },
   };
+  const restrictedStaff = { ...STAFF, aisles_restricted: true, aisle_accesses: { produce: "read" } };
+  assert.equal((await getReq(env, restrictedStaff)).status, 403);
+  assert.equal((await previewReq(env, restrictedStaff, pBody)).status, 403);
   const pRes = await previewReq(env, STAFF, pBody);
   assert.equal(pRes.status, 200);
   const pData = await pRes.json();

@@ -1583,7 +1583,8 @@ function exportReplenishmentCsv() {
     "projected_stock_at_delivery", "suggested_order", "estimated_order_cost", "srp", "cost",
     "status", "priority", "action", "reasons"];
   const escCsv = (v) => {
-    const s = Array.isArray(v) ? v.join(";") : (v === null || v === undefined ? "" : String(v));
+    let s = Array.isArray(v) ? v.join(";") : (v === null || v === undefined ? "" : String(v));
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [cols.join(",")].concat((state.replenishResult.rows || []).map((r) => cols.map((c) => escCsv(r[c])).join(",")));
@@ -1653,7 +1654,7 @@ function populateScenarioFacets(meta) {
   }
   if (meta.defaults && !state.scenarioResult) {
     // apply defaults only when form is still at initial HTML values (first load)
-    if ($("scenarioHorizon").value === "14" && $("scenarioDemand").value === "0" && $("scenarioPrice").value === "0") {
+    if ($("scenarioHorizon")?.value === "14" && $("scenarioDemand")?.value === "0" && $("scenarioPrice")?.value === "0") {
       applyScenarioParamsToForm(meta.defaults);
     }
   }
@@ -1672,7 +1673,8 @@ function renderScenarioRuns() {
     <td class="mono">${esc(scenarioSigned(r.delta?.spoilage_units || 0, 0))}</td>
     <td>${esc(String(r.created_at || "").slice(0, 16).replace("T", " "))}<div class="hint">${esc(r.created_by_name || r.created_by_username || "")}</div></td>
     <td><button class="btn" type="button" data-sc-load="${Number(r.id)}">Load</button>
-        <button class="btn" type="button" data-sc-delete="${Number(r.id)}">Delete</button></td>
+        ${(state.session?.user?.id === r.created_by_id || ["admin", "manager"].includes(state.session?.role) || state.session?.permissions?.canManageTasks)
+          ? `<button class="btn" type="button" data-sc-delete="${Number(r.id)}">Delete</button>` : ""}</td>
   </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No saved scenarios yet. Preview a what-if above and click ★ Save scenario.</div>`;
 }
 function renderScenario() {
@@ -1880,7 +1882,8 @@ function exportScenarioCsv() {
     "baseline_stockout_units", "stockout_units", "baseline_ending_stock", "ending_stock", "reorder_qty",
     "days_coverage_baseline", "days_coverage_scenario"];
   const escCsv = (v) => {
-    const s = v === null || v === undefined ? "" : String(v);
+    let s = v === null || v === undefined ? "" : String(v);
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [cols.join(",")].concat(rows.map((r) => cols.map((c) => escCsv(r[c])).join(",")));

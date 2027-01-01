@@ -1,5 +1,5 @@
 // CoPOS bridge API: cloud catalog + safe imports into D1 inventory products.
-import { json, apiError, readJson, nowIso, slugify, nextRev } from "./util.js";
+import { json, apiError, readJson, nowIso, slugify, nextRev, canAccessAisle } from "./util.js";
 import { logActivity, actorLabel } from "./users.js";
 import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
 import {
@@ -16,7 +16,7 @@ import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
 function canWrite(auth) { return Boolean(auth && auth.permissions && auth.permissions.canWriteInventory); }
 function canAdmin(auth) { return Boolean(auth && auth.permissions && (auth.permissions.canManageDatabases || auth.permissions.canDeleteInventory)); }
 
-export async function loadBridgeCatalog(env) {
+export async function loadBridgeCatalog(env, auth = null) {
   const [dbsRes, prodRes] = await Promise.all([
     env.DB.prepare(
       `SELECT d.slug, d.label, d.sort_order, d.created_at, d.updated_at,
@@ -76,11 +76,20 @@ export async function loadBridgeCatalog(env) {
      ORDER BY name COLLATE NOCASE`
   ).all();
   const categories = (catRes.results || []).map((r) => r.name).filter(Boolean);
+  const globalReader = !auth || auth.role === "admin" || auth.via === "token" || !auth.aisles_restricted;
+  if (!globalReader) {
+    const allowedDbs = databases.filter((d) => canAccessAisle(auth, d.slug, "read"));
+    const allowedSlugs = new Set(allowedDbs.map((d) => d.slug));
+    const allowedProducts = products.filter((p) => allowedSlugs.has(p.db_slug));
+    const allowedCategories = [...new Set(allowedProducts.map((p) => p.category).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    return { databases: allowedDbs, products: allowedProducts, categories: allowedCategories, generated_at: nowIso() };
+  }
   return { databases, products, categories, generated_at: nowIso() };
 }
 
-export async function handleBridgeCatalog(env) {
-  const catalog = await loadBridgeCatalog(env);
+export async function handleBridgeCatalog(env, auth = null) {
+  const catalog = await loadBridgeCatalog(env, auth);
   return json(catalog);
 }
 
@@ -168,7 +177,7 @@ export async function handleBridgeImportItems(request, env, auth) {
   let targetLabel = cleanText(body.target_label || mappingIn.target_label || "copos-import").slice(0, 60) || "copos-import";
   const now = nowIso();
   const actor = actorLabel(auth);
-  const catalog = await loadBridgeCatalog(env);
+  const catalog = await loadBridgeCatalog(env, auth);
   let dbSlugs = null;
   try { dbSlugs = resolveDbSlugs(body.db_slugs, catalog); }
   catch (err) { return apiError("bad_input", err.message, 400); }
@@ -414,7 +423,7 @@ export async function handleBridgeImportCounts(request, env, auth) {
   const now = nowIso();
   const actor = actorLabel(auth);
   const rev = await nextRev(env);
-  const catalog = await loadBridgeCatalog(env);
+  const catalog = await loadBridgeCatalog(env, auth);
   let dbSlugs = null;
   try { dbSlugs = resolveDbSlugs(body.db_slugs, catalog); }
   catch (err) { return apiError("bad_input", err.message, 400); }

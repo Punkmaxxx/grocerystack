@@ -24,8 +24,8 @@ export function mapLedgerAction(action) {
     return { category: "inventory", source_system: "barcode-inventory", source_app: "web" };
   }
   if (/^sync-|^sync$/i.test(a)) return { category: "sync", source_system: "barcode-inventory", source_app: "web" };
-  if (/report|email/i.test(a)) return { category: "email", source_system: "spoilage-tracker", source_app: "web" };
   if (/^password|^login|^logout/i.test(a)) return { category: "admin", source_system: "users", source_app: "web" };
+  if (/report|email/i.test(a)) return { category: "email", source_system: "spoilage-tracker", source_app: "web" };
   return { category: "other", source_system: "web", source_app: "web" };
 }
 

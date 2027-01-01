@@ -13,8 +13,9 @@ snapshot first).
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import normalize as nz
 import jsnum
@@ -24,7 +25,7 @@ try:  # package import when used from bridge helper/tests
 except Exception:  # noqa: BLE001 - flat repo import
     import daily_movement as dm
 
-ISO_DATE = r"^\d{4}-\d{2}-\d{2}$"
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _clean(v):
@@ -38,7 +39,7 @@ def _num(v, default=0.0):
 
 def _date(value):
     s = _clean(value)[:10]
-    if not s:
+    if not ISO_DATE.match(s):
         return None
     try:
         return date.fromisoformat(s)
@@ -47,7 +48,7 @@ def _date(value):
 
 
 def _today_iso():
-    return datetime.now().date().isoformat()
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 def default_copos_db_path() -> str:

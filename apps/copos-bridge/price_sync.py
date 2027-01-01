@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import json
+import re
 from datetime import date, datetime, timezone
 
 import copos_formats as fmt
@@ -39,7 +40,7 @@ def _num(v):
 
 def _day(v):
     s = _clean(v)[:10]
-    if not s:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return None
     try:
         return date.fromisoformat(s)
@@ -49,7 +50,7 @@ def _day(v):
 
 def _today(today=None):
     d = _day(today)
-    return d.isoformat() if d else datetime.now().date().isoformat()
+    return d.isoformat() if d else datetime.now(timezone.utc).date().isoformat()
 
 
 def _table_columns(conn, table):
@@ -168,7 +169,13 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
     """Pure price-drift scoring over catalog rows and CoPOS item rows."""
     today_iso = _today(today)
     today_d = date.fromisoformat(today_iso)
-    tol = max(0.0, float(tolerance))
+    try:
+        tol_raw = float(tolerance) if tolerance not in (None, "") else 0.005
+    except (TypeError, ValueError):
+        tol_raw = 0.005
+    if tol_raw == 0:
+        tol_raw = 0.005
+    tol = max(0.0, tol_raw)
     primary = _primary_products(catalog)
     by_raw, by_canonical = sb._build_copos_matcher(copos_items or [])
     matched_copos_codes = set()
@@ -242,7 +249,7 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
             "cost_local": lcost,
             "cost_copos": ccost,
             "cost_delta": cost_delta,
-            "margin_local": (jsnum.r1((lsrp - lcost) / lsrp * 100)
+            "margin_local": (jsnum.js_round((lsrp - lcost) / lsrp * 1000) / 10
                              if lsrp and lcost is not None and lsrp > 0 else None),
             "margin_copos": _num(item.get("margin")),
             "issues": issues,

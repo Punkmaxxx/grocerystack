@@ -4125,6 +4125,21 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertEqual(odd["rows"][0]["daily_rate"], 1.3)
         self.assertEqual(odd["rows"][0]["spoilage_risk"], 3)
         self.assertEqual(odd["rows"][0]["usable_stock"], 2)
+        # Parity with web: PLU suffix match, inactive item ignored, null-quantity normalized lot
+        plu_p = [{"upc": "000000050128", "source_slug": "produce", "title": "Scale PLU", "vendor": "V1", "category": "Produce", "qty": 5, "srp": 2.0, "cost": 1.0}]
+        plu_c = [{"code": "50128", "description": "Scale PLU", "active": "Y", "sales_30d": 30, "unit_srp": 2.0, "unit_cost": 1.0}]
+        plu = rp.build_replenishment_suggestions(plu_p, plu_c, [], params={"lead_days": 3, "safety_days": 3, "par_days": 10}, today="2026-12-20")
+        self.assertEqual(plu["rows"][0]["daily_rate"], 1.0)
+        self.assertEqual(plu["rows"][0]["match_method"], "plu_suffix")
+        self.assertEqual(plu["rows"][0]["suggested_order"], 8)
+        inert = rp.build_replenishment_suggestions(plu_p, [{"code": "000000050128", "description": "x", "active": "N", "sales_30d": 30}], [], params={"lead_days": 3, "safety_days": 3, "par_days": 10}, today="2026-12-20")
+        self.assertEqual(inert["rows"][0]["velocity_source"], "inventory_only_fallback")
+        self.assertEqual(inert["rows"][0]["suggested_order"], 0)
+        nq = rp.build_replenishment_suggestions(plu_p, [{"code": "000000050128", "description": "x", "active": "Y", "sales_30d": 30, "unit_srp": 2.0, "unit_cost": 1.0}],
+                                                [{"upc": "000000050128", "quantity": None, "remaining": 7, "expiration_date": "2026-12-22", "location": "shelf", "entry_mode": "delivery"}],
+                                                params={"lead_days": 3, "safety_days": 3, "par_days": 10}, today="2026-12-20")
+        self.assertEqual(nq["rows"][0]["expiring_units"], 7)
+        self.assertEqual(nq["rows"][0]["spoilage_risk"], 5)
         outj = rp.export_replenishment_json(result, os.path.join(self.tmp, "rep-export"))
         outc = rp.export_replenishment_csv(result, os.path.join(self.tmp, "rep-export-csv"))
         self.assertTrue(os.path.isfile(outj["file"]) and os.path.isfile(outc["file"]))

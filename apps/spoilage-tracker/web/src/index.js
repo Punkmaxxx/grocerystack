@@ -568,7 +568,7 @@ async function handleApi(request, env, url, ctx) {
       return coposSim.handleSimBackup(env, auth);
     }
     if (path === "/api/copos/bridge/catalog" && method === "GET") {
-      return coposBridge.handleBridgeCatalog(env);
+      return coposBridge.handleBridgeCatalog(env, auth);
     }
     if (path === "/api/copos/bridge/import" && method === "POST") {
       return coposBridge.handleBridgeImportItems(request, env, auth);

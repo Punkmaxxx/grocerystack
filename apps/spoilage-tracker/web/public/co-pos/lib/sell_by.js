@@ -44,7 +44,7 @@ function standardCandidates(rawCode) {
   return out;
 }
 
-function candidateKeys(rawCode, registry = null) {
+export function candidateKeys(rawCode, registry = null) {
   const raw = clean(rawCode).replace(/^'/, "");
   if (!raw) return [];
   const out = [];
@@ -62,7 +62,7 @@ function candidateKeys(rawCode, registry = null) {
   return out;
 }
 
-function buildMatcher(items) {
+export function buildMatcher(items) {
   const byRaw = new Map();
   const byCanonical = new Map();
   for (const item of items || []) {
@@ -79,7 +79,7 @@ function buildMatcher(items) {
   return { byRaw, byCanonical };
 }
 
-function matchItem(code, matcher, registry = null) {
+export function matchItem(code, matcher, registry = null) {
   const raw = clean(code).replace(/^'/, "");
   if (!raw) return { item: null, method: "" };
   const standard = new Set(standardCandidates(raw));
@@ -99,7 +99,7 @@ function matchItem(code, matcher, registry = null) {
   return { item: null, method: "" };
 }
 
-function lotsFor(code, lotsByCanonical, lotsByRaw, registry = null) {
+export function lotsFor(code, lotsByCanonical, lotsByRaw, registry = null) {
   const seen = new Set();
   const out = [];
   for (const c of candidateKeys(code, registry)) {

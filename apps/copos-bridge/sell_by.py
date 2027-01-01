@@ -20,8 +20,9 @@ No database is written.  The same pure scoring rules are mirrored in
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import mapping_registry as mr
 import normalize as nz
@@ -44,7 +45,7 @@ def _clean(value):
 
 def _parse_day(value):
     s = _clean(value)[:10]
-    if not s:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return None
     try:
         return date.fromisoformat(s)
@@ -57,7 +58,7 @@ def _today(today=None) -> str:
         d = _parse_day(today)
         if d:
             return d.isoformat()
-    return datetime.now().date().isoformat()
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 def _canonical_key(code):
@@ -314,7 +315,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
             qty = _float(r.get("qty", r.get("quantity_on_hand")))
             return (
                 1 if qty > 0 else 0,
-                1 if _clean(r.get("source_slug") or r.get("db_slug")).lower() != "default" else 0,
+                1 if _clean(r.get("db_slug") or r.get("source_slug")).lower() != "default" else 0,
                 1 if _clean(r.get("title") or r.get("description")) else 0,
                 qty,
             )
@@ -435,7 +436,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
             srp = nz.parse_number(item.get("unit_srp"))
         if cost is None and item:
             cost = nz.parse_number(item.get("unit_cost"))
-        stock_value = jsnum.r2(max(0, on_hand) * _float(cost or srp or 0))
+        stock_value = jsnum.r2(max(0, on_hand) * (cost if cost is not None else (srp if srp is not None else 0)))
         return {
             "upc": upc,
             "copos_code": _clean(item.get("code")) if item else "",

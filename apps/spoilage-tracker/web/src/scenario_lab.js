@@ -39,9 +39,9 @@ function parseJson(text) {
   try { return JSON.parse(text); } catch (_) { return {}; }
 }
 
-async function loadInputs(env) {
+async function loadInputs(env, auth = null) {
   const [catalog, registry] = await Promise.all([
-    loadBridgeCatalog(env),
+    loadBridgeCatalog(env, auth),
     loadRegistry(env).catch(() => null),
   ]);
   let coposItems = [];
@@ -111,14 +111,24 @@ function modelInfo() {
   };
 }
 
+function canSeeAllAisles(auth) {
+  return Boolean(auth && (auth.role === "admin" || auth.via === "token" || !auth.aisles_restricted));
+}
+
+function forbidRestricted(auth) {
+  if (canSeeAllAisles(auth)) return null;
+  return apiError("forbidden", "Scenario Lab is a cross-aisle planning view; restricted accounts need all-aisle access.", 403);
+}
+
 export async function handleScenarioLabGet(env, auth) {
   if (!auth) return apiError("unauthorized", "Login required.", 401);
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have Scenario Lab access.", 403);
   }
+  { const blocked = forbidRestricted(auth); if (blocked) return blocked; }
   try {
     await ensureMigrated(env);
-    const catalog = await loadBridgeCatalog(env);
+    const catalog = await loadBridgeCatalog(env, auth);
     const categoryCounts = {}, aisleCounts = {};
     for (const p of catalog.products || []) {
       const cat = clean(p.category, 120) || "Uncategorized";
@@ -152,12 +162,13 @@ export async function handleScenarioLabPreview(request, env, auth) {
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have Scenario Lab access.", 403);
   }
+  { const blocked = forbidRestricted(auth); if (blocked) return blocked; }
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
   try {
     const params = normalizeScenarioParams(body.params || body);
     const limit = Math.max(1, Math.min(500, Number.parseInt(body.limit || "150", 10) || 150));
-    const inputs = await loadInputs(env);
+    const inputs = await loadInputs(env, auth);
     const projection = buildScenarioProjection({
       products: inputs.catalog.products || [], coposItems: inputs.coposItems,
       spoilageRows: inputs.spoilageRows, registry: inputs.registry,
@@ -177,6 +188,7 @@ export async function handleScenarioLabSave(request, env, auth) {
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have Scenario Lab access.", 403);
   }
+  { const blocked = forbidRestricted(auth); if (blocked) return blocked; }
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
   try {
@@ -185,7 +197,7 @@ export async function handleScenarioLabSave(request, env, auth) {
     const fallbackName = `Scenario ${params.horizon_days}d · demand ${params.demand_change_pct >= 0 ? "+" : ""}${params.demand_change_pct}% · SRP ${params.price_change_pct >= 0 ? "+" : ""}${params.price_change_pct}%`;
     const name = clean(body.name, 120) || fallbackName;
     const note = clean(body.note, 500);
-    const inputs = await loadInputs(env);
+    const inputs = await loadInputs(env, auth);
     const projection = buildScenarioProjection({
       products: inputs.catalog.products || [], coposItems: inputs.coposItems,
       spoilageRows: inputs.spoilageRows, registry: inputs.registry,
@@ -237,6 +249,7 @@ export async function handleScenarioLabRuns(request, env, url, auth, method) {
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have Scenario Lab access.", 403);
   }
+  { const blocked = forbidRestricted(auth); if (blocked) return blocked; }
   try {
     await ensureMigrated(env);
     if (method === "GET") {

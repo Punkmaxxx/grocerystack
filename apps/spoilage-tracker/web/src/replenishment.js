@@ -34,7 +34,13 @@ export async function handleReplenishment(env, url, auth) {
     const today = /^\d{4}-\d{2}-\d{2}$/.test(todayParam) ? todayParam : todayInTZ(env.STORE_TZ || "America/New_York");
     const limit = Math.max(1, Math.min(1000, Number.parseInt(q.get("limit") || "300", 10) || 300));
 
-    const catalog = await loadBridgeCatalog(env);
+    const catalog = await loadBridgeCatalog(env, auth);
+    if (auth && auth.aisles_restricted && auth.role !== "admin" && auth.via !== "token" && params.db_slugs.length) {
+      const allowed = new Set((catalog.databases || []).map((d) => d.slug));
+      if (params.db_slugs.some((slug) => !allowed.has(slug))) {
+        return apiError("forbidden", "You do not have access to one or more requested aisle databases.", 403);
+      }
+    }
     const registry = await loadRegistry(env).catch(() => null);
     let coposItems = [];
     try {

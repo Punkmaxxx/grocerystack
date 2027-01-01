@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 
 import normalize as nz
 import sell_by as sb
@@ -38,7 +39,7 @@ def _r1(v):
 
 def _parse_day(value):
     s = _clean(value, 10)
-    if not s:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return None
     try:
         return dt.date.fromisoformat(s[:10])
@@ -219,7 +220,8 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
     cap = max(1, min(500, int(limit or 150)))
 
     copos_items = copos_items or []
-    by_raw, by_canon = sb._build_copos_matcher(copos_items)
+    active_items = [it for it in copos_items if _clean(it.get("active"), 10).upper() != "N"]
+    by_raw, by_canon = sb._build_copos_matcher(active_items)
     lots_by_canon, lots_by_raw = {}, {}
     for raw_lot in spoilage_rows or []:
         if _clean(raw_lot.get("entry_mode")).lower() == "spoilage":
@@ -249,7 +251,7 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
     primary = {}
     for prod in rows_src:
         cat = _clean(prod.get("category"), 120)
-        slug = _clean(prod.get("source_slug") or prod.get("db_slug") or prod.get("source_db"), 120).lower()
+        slug = _clean(prod.get("db_slug") or prod.get("source_slug") or prod.get("source_db"), 120).lower()
         if cat_filter and cat.lower() != cat_filter:
             continue
         if aisle_filter and slug not in aisle_filter:
@@ -258,12 +260,14 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
         if not upc:
             continue
         key = _canon(upc)
+        if not key:
+            continue
         prev = primary.get(key)
         if prev is None:
             primary[key] = prod
             continue
         rank = lambda r: (_num(r.get("qty", r.get("quantity_on_hand")), 0) > 0,
-                          _clean(r.get("source_slug") or r.get("db_slug")).lower() != "default",
+                          _clean(r.get("db_slug") or r.get("source_slug")).lower() != "default",
                           bool(_clean(r.get("title") or r.get("description"))),
                           _num(r.get("qty", r.get("quantity_on_hand")), 0))
         if rank(prod) > rank(prev):
@@ -284,12 +288,14 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
             0, jsnum.trunc_int(prod.get("qty", prod.get("quantity_on_hand")), 0))
         rate, basis = _daily_rate(item)
         scenario_rate = max(0.0, rate * demand_mul)
-        srp = _num(prod.get("srp") if prod.get("srp") is not None else prod.get("price"))
-        if not srp and item:
-            srp = _num(item.get("unit_srp"))
-        cost = _num(prod.get("cost"))
-        if not cost and item:
-            cost = _num(item.get("unit_cost"))
+        srp_raw = prod.get("srp") if prod.get("srp") is not None else prod.get("price")
+        if srp_raw is None and item:
+            srp_raw = item.get("unit_srp")
+        srp = _num(srp_raw)
+        cost_raw = prod.get("cost")
+        if cost_raw is None and item:
+            cost_raw = item.get("unit_cost")
+        cost = _num(cost_raw)
         scenario_srp = _r2(srp * price_mul)
         scenario_cost = _r2(cost * cost_mul)
         base_spoil_raw = _spoilage_at_risk(lot_pool, rate, horizon)
@@ -316,7 +322,7 @@ def build_projection(catalog: dict | None, copos_items: list[dict] | None,
         return {
             "upc": upc, "description": desc, "brand": _clean(prod.get("brand"), 80),
             "category": _clean(prod.get("category"), 120) or "Uncategorized",
-            "db_slug": _clean(prod.get("source_slug") or prod.get("db_slug") or prod.get("source_db"), 120).lower(),
+            "db_slug": _clean(prod.get("db_slug") or prod.get("source_slug") or prod.get("source_db"), 120).lower(),
             "copos_code": _clean((item or {}).get("code"), 80),
             "match_method": method or ("code" if item else ""),
             "on_hand": on_hand, "daily_rate": _r1(rate), "scenario_daily_rate": _r1(scenario_rate),
@@ -451,6 +457,14 @@ def scenario_text(projection: dict, max_rows: int = 15) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _csv_safe(v):
+    if not isinstance(v, str):
+        return v
+    if v.startswith(("=", "+", "-", "@", "\t", "\r")) and not re.fullmatch(r"-?\d+(\.\d+)?", v):
+        return "'" + v
+    return v
+
+
 def export_projection_json(projection: dict, path: str, meta: dict | None = None) -> dict:
     out = path
     if os.path.isdir(out) or not str(out).lower().endswith(".json"):
@@ -479,5 +493,5 @@ def export_rows_csv(projection: dict, path: str) -> dict:
         writer = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
         writer.writeheader()
         for row in projection.get("rows") or []:
-            writer.writerow(row)
+            writer.writerow({k: _csv_safe(v) for k, v in row.items()})
     return {"file": os.path.abspath(out), "rows": len(projection.get("rows") or [])}

@@ -65,9 +65,9 @@ async function loadLinkedTasks(env) {
   return map;
 }
 
-async function computeFindings(env, limit = 600) {
+async function computeFindings(env, limit = 600, auth = null) {
   const [catalog, registry] = await Promise.all([
-    loadBridgeCatalog(env),
+    loadBridgeCatalog(env, auth),
     loadRegistry(env).catch(() => null),
   ]);
   let coposItems = [];
@@ -89,7 +89,9 @@ async function computeFindings(env, limit = 600) {
     databases: catalog.databases || [], registry, today, limit,
   });
   const dismissed = await loadActiveDismissals(env, today);
-  const filtered = result.findings.filter((f) => !dismissed.has(f.key));
+  const restricted = Boolean(auth && auth.aisles_restricted && auth.role !== "admin" && auth.via !== "token");
+  const filtered = result.findings.filter((f) => !dismissed.has(f.key) &&
+    (!restricted || !f.db_slug || canAccessAisle(auth, f.db_slug, "read")));
   const summary = { ...(result.summary || {}) };
   summary.total = filtered.length;
   summary.dismissed = result.findings.length - filtered.length;
@@ -116,7 +118,7 @@ export async function handleDataQualityInbox(env, url, auth) {
       throw err;
     }
     const limit = Math.max(1, Math.min(1000, Number.parseInt(url.searchParams.get("limit") || "600", 10) || 600));
-    const result = await computeFindings(env, limit);
+    const result = await computeFindings(env, limit, auth);
     const linked = await loadLinkedTasks(env);
     const byKey = new Map(result.findings.map((f) => [f.key, f]));
     let openTasks = 0, doneTasks = 0, orphanTasks = 0;
@@ -163,7 +165,7 @@ export async function handleDataQualitySync(request, env, auth) {
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
   try {
-    const computed = await computeFindings(env, 1000);
+    const computed = await computeFindings(env, 1000, auth);
     const keys = Array.isArray(body.keys) ? new Set(body.keys.map((k) => clean(k, 240)).filter(Boolean)) : null;
     const kinds = Array.isArray(body.kinds) && body.kinds.length ? new Set(body.kinds.map((k) => clean(k, 80))) : null;
     const dbSlugs = Array.isArray(body.db_slugs) && body.db_slugs.length ? new Set(body.db_slugs.map((k) => clean(k, 120).toLowerCase())) : null;
@@ -261,6 +263,10 @@ export async function handleDataQualitySync(request, env, auth) {
         } catch (err) {
           const mig = friendlyMigrationError(err);
           if (mig) return mig;
+          if (/UNIQUE constraint failed/i.test(String(err?.message || err))) {
+            skippedExisting += 1;
+            continue;
+          }
           throw err;
         }
         const taskId = Number(res.meta?.last_row_id || 0);
@@ -299,6 +305,9 @@ export async function handleDataQualityDismiss(request, env, auth) {
   if (!auth) return apiError("unauthorized", "Login required.", 401);
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have workflow inbox access.", 403);
+  }
+  if (!hasPermission(auth, "canManageTasks")) {
+    return apiError("forbidden", "Manager or admin permission is required to dismiss or restore inbox findings.", 403);
   }
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);

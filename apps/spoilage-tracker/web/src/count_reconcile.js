@@ -61,7 +61,7 @@ export async function handleCountsReconcile(request, env, auth) {
   const reasons = body.reasons && typeof body.reasons === "object" ? body.reasons : {};
   try {
     const [catalog, registry] = await Promise.all([
-      loadBridgeCatalog(env),
+      loadBridgeCatalog(env, auth),
       loadRegistry(env).catch(() => null),
     ]);
     let spoilageRows = [];
@@ -86,7 +86,7 @@ export async function handleCountsExport(env, url, auth) {
   const month = parseMonth(url.searchParams.get("month") || "") || todayInTZ(env.STORE_TZ || "America/New_York").slice(0, 7).replace("-", "");
   const dbSlugs = parseDbSlugs(url);
   try {
-    const catalog = await loadBridgeCatalog(env);
+    const catalog = await loadBridgeCatalog(env, auth);
     const built = buildCountExport(catalog, { month, dbSlugs });
     return json({
       ok: true, month: built.month, filename: built.filename,

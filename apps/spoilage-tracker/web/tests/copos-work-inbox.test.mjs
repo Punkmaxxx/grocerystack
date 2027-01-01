@@ -271,6 +271,8 @@ test("work inbox API: permissions, migration guard, findings, idempotent workflo
 
   // Dismiss hides finding, restore brings it back
   const key = second.findings.find((f) => f.kind === "spoilage_parity").key;
+  assert.equal((await callDismiss(env, READONLY, { keys: [key], reason: "ro denied" })).status, 403);
+  assert.equal((await callDismiss(env, STAFF, { keys: [key], reason: "staff denied" })).status, 403);
   const dis = await callDismiss(env, ADMIN, { keys: [key], reason: "known during remodel" });
   assert.equal(dis.status, 200);
   const afterDis = await (await callGet(env, ADMIN)).json();

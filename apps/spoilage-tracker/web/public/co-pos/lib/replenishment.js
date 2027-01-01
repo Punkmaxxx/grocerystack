@@ -3,7 +3,7 @@
 // and prices (via copos bridge/simulator) and shared aliases. Falls back to
 // explicit inventory-only thresholds when no sales velocity is available.
 import { cleanText, parseNumber, canonicalCode } from "./format.js";
-import { canonicalKey } from "./sell_by.js";
+import { canonicalKey, buildMatcher as sellBuildMatcher, matchItem as sellMatchItem, lotsFor as sellLotsFor } from "./sell_by.js";
 import { aliasCandidates } from "./registry.js";
 
 const clean = (v, max = 200) => cleanText(v).slice(0, max);
@@ -59,61 +59,6 @@ function todayIso(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(clean(value, 10)) ? clean(value, 10) : new Date().toISOString().slice(0, 10);
 }
 
-function buildMatcher(items) {
-  const byRaw = new Map(), byCanonical = new Map();
-  for (const item of items || []) {
-    if (clean(item.active, 10).toUpperCase() === "N") continue;
-    for (const field of ["code", "alt_code"]) {
-      const raw = clean(item[field], 80).replace(/^'/, "");
-      if (!raw) continue;
-      byRaw.set(raw, { item, field });
-      const key = canonicalCode(raw);
-      if (key && !byCanonical.has(key)) byCanonical.set(key, item);
-    }
-  }
-  return { byRaw, byCanonical };
-}
-function matchItem(code, matcher, registry) {
-  const raw = clean(code, 80).replace(/^'/, "");
-  if (!raw) return { item: null, method: "" };
-  const standard = new Set([raw, canonicalCode(raw)]);
-  const candidates = [[raw, "code"], [canonicalCode(raw), "code"]];
-  for (const alias of aliasCandidates(raw, registry)) {
-    const a = clean(alias, 80).replace(/^'/, "");
-    if (!a) continue;
-    candidates.push([a, standard.has(a) || alias === raw ? "code" : "alias"]);
-    const k = canonicalCode(a);
-    if (k) candidates.push([k, "alias"]);
-  }
-  for (const [cand, method] of candidates) {
-    if (!cand) continue;
-    const hitRaw = matcher.byRaw.get(cand);
-    if (hitRaw) return { item: hitRaw.item, method: hitRaw.field === "alt_code" ? "alt_code" : method };
-    const hit = matcher.byCanonical.get(canonicalCode(cand)) || matcher.byCanonical.get(cand);
-    if (hit) return { item: hit, method };
-  }
-  return { item: null, method: "" };
-}
-
-function lotsFor(code, lotsByCanonical, lotsByRaw, registry) {
-  const out = [], seen = new Set();
-  const keys = [clean(code)];
-  const ck = canonicalKey(code);
-  if (ck) keys.unshift(ck);
-  for (const alias of aliasCandidates(code, registry)) {
-    keys.push(clean(alias));
-    const k = canonicalKey(alias);
-    if (k) keys.push(k);
-  }
-  for (const k of keys) {
-    for (const lot of [...(lotsByRaw.get(k) || []), ...(lotsByCanonical.get(k) || [])]) {
-      const ident = `${lot.upc}|${lot.expiration_date}|${lot.remaining}|${lot.location}`;
-      if (!seen.has(ident)) { seen.add(ident); out.push(lot); }
-    }
-  }
-  return out;
-}
-
 function spoilageAtRisk(lots, rate, horizonDays) {
   const inWindow = lots.filter((l) => l.expiry && l.expiration_date !== UNKNOWN_EXPIRY &&
     l.days_left !== null && l.days_left <= horizonDays)
@@ -159,12 +104,13 @@ export function buildReplenishmentSuggestions({
   const aisleFilter = new Set(p.db_slugs);
   const cap = clampInt(limit, 1, 1000, 300);
 
-  const matcher = buildMatcher(coposItems);
+  const activeItems = (coposItems || []).filter((it) => clean(it.active, 10).toUpperCase() !== "N");
+  const matcher = sellBuildMatcher(activeItems);
   const lotsByCanonical = new Map(), lotsByRaw = new Map();
   for (const rawLot of spoilageRows || []) {
     if (clean(rawLot.entry_mode).toLowerCase() === "spoilage") continue;
     if (Number(rawLot.deleted || 0) !== 0) continue;
-    const rem = rawLot.quantity === undefined && rawLot.remaining !== undefined
+    const rem = (rawLot.quantity === undefined || rawLot.quantity === null) && rawLot.remaining !== undefined
       ? Math.max(0, Math.trunc(num(rawLot.remaining)))
       : Math.max(0, Math.trunc(num(rawLot.quantity) - num(rawLot.thrown_away)));
     if (rem <= 0) continue;
@@ -214,8 +160,8 @@ export function buildReplenishmentSuggestions({
   for (const product of primary.values()) {
     const upc = clean(product.upc, 80);
     const key = canonicalKey(upc);
-    const { item, method } = matchItem(upc, matcher, registry);
-    const lots = lotsFor(upc, lotsByCanonical, lotsByRaw, registry);
+    const { item, method } = sellMatchItem(upc, matcher, registry);
+    const lots = sellLotsFor(upc, lotsByCanonical, lotsByRaw, registry);
     const expiringLots = lots.filter((l) => l.days_left !== null && l.days_left <= horizon);
     const expiringUnits = expiringLots.reduce((s, l) => s + l.remaining, 0);
     const known = expiringLots.map((l) => l.expiration_date).filter((d) => d && d !== UNKNOWN_EXPIRY).sort();
@@ -443,7 +389,8 @@ export function replenishmentRowsCsv(result) {
     "projected_stock_at_delivery", "suggested_order", "estimated_order_cost", "srp", "cost",
     "status", "priority", "action", "reasons"];
   const esc = (v) => {
-    const s = Array.isArray(v) ? v.join(";") : (v === null || v === undefined ? "" : String(v));
+    let s = Array.isArray(v) ? v.join(";") : (v === null || v === undefined ? "" : String(v));
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [cols.join(",")];

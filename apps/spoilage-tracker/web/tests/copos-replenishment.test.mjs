@@ -189,6 +189,30 @@ test("replenishment pure model: velocity/par/ROP/order, expiry risk, fallback, n
   assert.equal(odd.rows[0].daily_rate, 1.3);
   assert.equal(odd.rows[0].spoilage_risk, 3);
   assert.equal(odd.rows[0].usable_stock, 2);
+  // Audit parity locks: PLU suffix match, inactive item ignored, null quantity normalized lot
+  const plu = buildReplenishmentSuggestions({
+    products: [{ db_slug: "produce", source_slug: "produce", upc: "000000050128", title: "Scale PLU", vendor: "V1", category: "Produce", srp: 2, cost: 1, quantity_on_hand: 5 }],
+    coposItems: [{ code: "50128", description: "Scale PLU", active: "Y", sales_30d: 30, unit_srp: 2, unit_cost: 1 }],
+    params, today: "2026-12-20",
+  });
+  assert.equal(plu.rows[0].daily_rate, 1);
+  assert.equal(plu.rows[0].match_method, "plu_suffix");
+  assert.equal(plu.rows[0].suggested_order, 8);
+  const inactive = buildReplenishmentSuggestions({
+    products: [{ db_slug: "produce", source_slug: "produce", upc: "000000050128", title: "Scale PLU", vendor: "V1", category: "Produce", srp: 2, cost: 1, quantity_on_hand: 5 }],
+    coposItems: [{ code: "000000050128", description: "Scale PLU", active: "N", sales_30d: 30, unit_srp: 2, unit_cost: 1 }],
+    params, today: "2026-12-20",
+  });
+  assert.equal(inactive.rows[0].velocity_source, "inventory_only_fallback");
+  assert.equal(inactive.rows[0].suggested_order, 0);
+  const nullQty = buildReplenishmentSuggestions({
+    products: [{ db_slug: "produce", source_slug: "produce", upc: "000000050128", title: "Scale PLU", vendor: "V1", category: "Produce", srp: 2, cost: 1, quantity_on_hand: 5 }],
+    coposItems: [{ code: "000000050128", description: "Scale PLU", active: "Y", sales_30d: 30, unit_srp: 2, unit_cost: 1 }],
+    spoilageRows: [{ upc: "000000050128", quantity: null, remaining: 7, expiration_date: "2026-12-22", location: "shelf", entry_mode: "delivery" }],
+    params, today: "2026-12-20",
+  });
+  assert.equal(nullQty.rows[0].expiring_units, 7);
+  assert.equal(nullQty.rows[0].spoilage_risk, 5);
   // Scope filters
   const onlyV2 = buildReplenishmentSuggestions({ products, coposItems, spoilageRows, recentSales, params: { ...params, vendor: "V2" }, today: "2026-12-20" });
   assert.equal(onlyV2.rows_total, 1);
@@ -251,6 +275,14 @@ test("replenishment API: auth, recent movement velocity, expiry risk, fallback, 
   assert.equal(clamped.params.safety_days, 0);
   assert.equal(clamped.params.par_days, 1);
   assert.equal(clamped.params.fallback_par_units, 1);
+  // Aisle-restricted accounts only see their aisles and cannot request others
+  const restricted = { ...READONLY, aisles_restricted: true, aisle_accesses: { produce: "read" } };
+  const scoped = await get(restricted, "?today=2026-12-20");
+  assert.equal(scoped.status, 200);
+  const scopedData = await scoped.json();
+  assert.equal(scopedData.summary.items_in_scope, 1);
+  assert.equal(scopedData.rows[0].upc, CODE);
+  assert.equal((await get(restricted, "?db_slug=dairy&today=2026-12-20")).status, 403);
 });
 
 test("bridge web UI exposes Replenish tab and SW bumped", () => {

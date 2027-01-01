@@ -337,10 +337,20 @@ async function ensureMigrated(env) {
   }
 }
 
+function canSeeAllAisles(auth) {
+  return Boolean(auth && (auth.role === "admin" || auth.via === "token" || !auth.aisles_restricted));
+}
+
 export async function handleOpsLedgerSync(env, auth) {
   if (!auth) return apiError("unauthorized", "Login required.", 401);
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have ledger access.", 403);
+  }
+  if (!canSeeAllAisles(auth)) {
+    return apiError("forbidden", "Operations ledger is a cross-aisle view; restricted accounts need all-aisle access.", 403);
+  }
+  if (!hasPermission(auth, "canManageTasks")) {
+    return apiError("forbidden", "Manager or admin permission is required to sync the operations ledger.", 403);
   }
   try {
     await ensureMigrated(env);
@@ -399,8 +409,13 @@ function parseRow(r) {
 }
 
 function csvEscape(v) {
-  const s = v === null || v === undefined ? "" : String(v);
+  let s = v === null || v === undefined ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function escapeLike(v) {
+  return String(v ?? "").replace(/[\\%_]/g, (c) => "\\" + c);
 }
 
 function buildFilters(url) {
@@ -421,17 +436,18 @@ function buildFilters(url) {
   if (dbSlug && dbSlug !== "all") add("db_slug = ?", dbSlug);
   const actor = clean(url.searchParams.get("actor") || "", 80);
   if (actor) {
-    where.push("(actor LIKE ? OR actor_role LIKE ?)");
-    params.push(`%${actor}%`, `%${actor}%`);
+    const pat = `%${escapeLike(actor)}%`;
+    where.push("(actor LIKE ? ESCAPE '\\' OR actor_role LIKE ? ESCAPE '\\')");
+    params.push(pat, pat);
   }
   const entityKey = clean(url.searchParams.get("entity_key") || "", 200);
   if (entityKey) add("entity_key = ?", entityKey);
   const reference = clean(url.searchParams.get("reference") || "", 160);
-  if (reference) add("reference LIKE ?", `%${reference}%`);
+  if (reference) add("reference LIKE ? ESCAPE '\\'", `%${escapeLike(reference)}%`);
   const search = clean(url.searchParams.get("search") || url.searchParams.get("q") || "", 120);
   if (search) {
-    const like = `%${search}%`;
-    where.push("(detail LIKE ? OR entity_key LIKE ? OR reference LIKE ? OR action LIKE ? OR actor LIKE ? OR source_system LIKE ? OR category LIKE ?)");
+    const like = `%${escapeLike(search)}%`;
+    where.push("(detail LIKE ? ESCAPE '\\' OR entity_key LIKE ? ESCAPE '\\' OR reference LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\' OR source_system LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')");
     params.push(like, like, like, like, like, like, like);
   }
   const correlation = clean(url.searchParams.get("correlation_id") || "", 160);
@@ -443,6 +459,9 @@ export async function handleOpsLedgerGet(env, url, auth) {
   if (!auth) return apiError("unauthorized", "Login required.", 401);
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have ledger access.", 403);
+  }
+  if (!canSeeAllAisles(auth)) {
+    return apiError("forbidden", "Operations ledger is a cross-aisle view; restricted accounts need all-aisle access.", 403);
   }
   try {
     await ensureMigrated(env);
@@ -528,6 +547,12 @@ export async function handleOpsLedgerRecord(request, env, auth) {
   if (!auth) return apiError("unauthorized", "Login required.", 401);
   if (!hasPermission(auth, "canUseWorkflow")) {
     return apiError("forbidden", "Your account does not have ledger access.", 403);
+  }
+  if (!canSeeAllAisles(auth)) {
+    return apiError("forbidden", "Operations ledger is a cross-aisle view; restricted accounts need all-aisle access.", 403);
+  }
+  if (!hasPermission(auth, "canManageTasks")) {
+    return apiError("forbidden", "Manager or admin permission is required to record operations ledger events.", 403);
   }
   const body = await readJson(request);
   if (!body) return apiError("bad_request", "Invalid JSON body.", 400);

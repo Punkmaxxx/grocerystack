@@ -189,7 +189,7 @@ def build_count_export(catalog: dict, db_slugs=None, month: str | None = None) -
         upc = _clean(r.get("upc"))
         if not upc:
             continue
-        qty = int(round(_num(r.get("qty", r.get("quantity_on_hand")))))
+        qty = max(0, jsnum.js_round(_num(r.get("quantity_on_hand", r.get("qty")))))
         total_units += qty
         rows.append({
             "code": upc,
@@ -271,9 +271,9 @@ def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
                 "status": "match" if delta == 0 else "variance",
                 "current_qty": local_qty,
                 "counted_qty": counted,
-                "variance": jsnum.js_round(delta, 4),
+                "variance": jsnum.r2(delta),
                 "variance_direction": "short" if delta < 0 else ("over" if delta > 0 else "none"),
-                "current_shelf": jsnum.trunc_int(_num(local_row.get("shelf_stock"))) if local_row else max(0, jsnum.trunc_int(local_qty)),
+                "current_shelf": (jsnum.trunc_int(_num(local_row.get("shelf_stock"))) if local_row and local_row.get("shelf_stock") is not None else max(0, jsnum.trunc_int(local_qty))),
                 "current_back": jsnum.trunc_int(_num(local_row.get("back_stock"))) if local_row else 0,
                 "spoilage_tracked": tracked,
                 "spoilage_shelf": st_shelf,

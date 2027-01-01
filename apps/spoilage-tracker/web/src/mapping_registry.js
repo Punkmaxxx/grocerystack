@@ -200,8 +200,10 @@ export async function handleRegistryWrite(request, env, url, auth) {
       const body = await readJson(request);
       if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
       if (request.method === "DELETE") {
-        await upsertCategory(env, auth, body.name || url.searchParams.get("name"), { ...(body.entry || {}), active: 0 });
-        await logMappingActivity(env, auth, "delete-category", clean(body.name || url.searchParams.get("name")));
+        const catName = clean(body.name || url.searchParams.get("name"), 120);
+        if (!catName) return apiError("bad_input", "Category name is required to delete.", 400);
+        await upsertCategory(env, auth, catName, { ...(body.entry || {}), active: 0 });
+        await logMappingActivity(env, auth, "delete-category", catName);
       } else {
         await upsertCategory(env, auth, body.name, body.entry || body);
         await logMappingActivity(env, auth, "save-category", clean(body.name || ""));
@@ -211,6 +213,7 @@ export async function handleRegistryWrite(request, env, url, auth) {
       if (!body) return apiError("bad_request", "Invalid JSON body.", 400);
       if (request.method === "DELETE") {
         const slug = clean(body.db_slug || url.searchParams.get("db_slug") || body.slug, 120).toLowerCase();
+        if (!slug) return apiError("bad_input", "db_slug is required to delete a location mapping.", 400);
         const cur = await env.DB.prepare("SELECT * FROM mapping_registry_locations WHERE db_slug=?").bind(slug).first();
         await upsertLocation(env, auth, { ...(cur || { db_slug: slug }), active: 0 });
         await logMappingActivity(env, auth, "delete-location", slug);
@@ -226,13 +229,15 @@ export async function handleRegistryWrite(request, env, url, auth) {
         if (id > 0) {
           await env.DB.prepare("UPDATE mapping_registry_aliases SET active=0, updated_at=?, rev=rev+1 WHERE id=?")
             .bind(nowIso(), id).run();
+          await logMappingActivity(env, auth, "delete-alias", `id=${id}`);
         } else {
           const key = clean(body.canonical_key || url.searchParams.get("canonical_key"), 80);
           const alias = clean(body.alias_code || url.searchParams.get("alias_code"), 80);
+          if (!key || !alias) return apiError("bad_input", "Alias id or canonical_key and alias_code are required to delete.", 400);
           await env.DB.prepare("UPDATE mapping_registry_aliases SET active=0, updated_at=?, rev=rev+1 WHERE canonical_key=? AND alias_code=?")
             .bind(nowIso(), key, alias).run();
+          await logMappingActivity(env, auth, "delete-alias", `${key}->${alias}`);
         }
-        await logMappingActivity(env, auth, "delete-alias", `${clean(body.canonical_key || "")}->${clean(body.alias_code || "")}`);
       } else {
         const id = await upsertAlias(env, auth, body.entry || body);
         await logMappingActivity(env, auth, "save-alias", `${clean(body.canonical_key || body.alias_code || "")}`);
@@ -268,16 +273,36 @@ export async function handleRegistryWrite(request, env, url, auth) {
       const source = body.registry || body;
       const reg = normalizeRegistry(source);
       const mode = clean(body.mode || "merge", 20);
-      if (mode === "replace") {
-        await env.DB.prepare("UPDATE mapping_registry_categories SET active=0").run();
-        await env.DB.prepare("UPDATE mapping_registry_locations SET active=0").run();
-        await env.DB.prepare("UPDATE mapping_registry_aliases SET active=0").run();
-      }
+      // Upsert first; in replace mode only deactivate old entries missing from
+      // the import AFTER all upserts succeed (avoids wiping the live registry
+      // if an import fails midway).
       for (const [k, v] of Object.entries(reg.defaults || {})) await upsertSetting(env, auth, k, v);
+      const importedCategories = Object.keys(reg.categories || {});
       for (const [name, entry] of Object.entries(reg.categories || {})) await upsertCategory(env, auth, name, entry);
+      const importedLocations = Object.values(reg.locations || {}).map((e) => clean(e.db_slug || e.slug, 120).toLowerCase()).filter(Boolean);
       for (const entry of Object.values(reg.locations || {})) await upsertLocation(env, auth, entry);
+      const importedAliases = new Set((reg.plu_aliases || []).map((e) => `${clean(e.canonical_key || "", 80)}\u0000${clean(e.alias_code || "", 80)}`));
       for (const entry of reg.plu_aliases || []) await upsertAlias(env, auth, entry);
       for (const entry of reg.field_provenance || []) await upsertProvenance(env, auth, entry);
+      if (mode === "replace") {
+        const stamp = nowIso();
+        const catSet = new Set(importedCategories.map((n) => clean(n, 120)));
+        const locSet = new Set(importedLocations);
+        const curCats = await env.DB.prepare("SELECT name FROM mapping_registry_categories WHERE active=1").all();
+        const curLocs = await env.DB.prepare("SELECT db_slug FROM mapping_registry_locations WHERE active=1").all();
+        const curAliases = await env.DB.prepare("SELECT id, canonical_key, alias_code FROM mapping_registry_aliases WHERE active=1").all();
+        const deactivate = [];
+        for (const r of curCats.results || []) if (!catSet.has(clean(r.name, 120))) {
+          deactivate.push(env.DB.prepare("UPDATE mapping_registry_categories SET active=0, updated_at=? WHERE name=?").bind(stamp, r.name));
+        }
+        for (const r of curLocs.results || []) if (!locSet.has(clean(r.db_slug, 120).toLowerCase())) {
+          deactivate.push(env.DB.prepare("UPDATE mapping_registry_locations SET active=0, updated_at=? WHERE db_slug=?").bind(stamp, r.db_slug));
+        }
+        for (const r of curAliases.results || []) if (!importedAliases.has(`${clean(r.canonical_key, 80)}\u0000${clean(r.alias_code, 80)}`)) {
+          deactivate.push(env.DB.prepare("UPDATE mapping_registry_aliases SET active=0, updated_at=?, rev=rev+1 WHERE id=?").bind(stamp, r.id));
+        }
+        for (let i = 0; i < deactivate.length; i += 40) await env.DB.batch(deactivate.slice(i, i + 40));
+      }
       await logMappingActivity(env, auth, "import-registry",
         `mode=${mode}; categories=${Object.keys(reg.categories).length}; locations=${Object.keys(reg.locations).length}; aliases=${reg.plu_aliases.length}; provenance=${reg.field_provenance.length}`);
     } else {

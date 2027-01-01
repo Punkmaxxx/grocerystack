@@ -22,9 +22,9 @@ function parseCoposItems(rows) {
   }));
 }
 
-async function buildResult(env, { today = "", tolerance = 0.005, limit = 250 } = {}) {
+async function buildResult(env, { today = "", tolerance = 0.005, limit = 250, auth = null } = {}) {
   const [catalog, res, registry] = await Promise.all([
-    loadBridgeCatalog(env),
+    loadBridgeCatalog(env, auth),
     env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all(),
     loadRegistry(env).catch(() => null),
   ]);
@@ -51,7 +51,7 @@ export async function handleBridgePriceSync(env, url, auth) {
   const today = cleanText(url.searchParams.get("today") || "");
   try {
     const result = await buildResult(env, {
-      today, tolerance: Number.isFinite(tolerance) ? tolerance : 0.005, limit,
+      today, tolerance: Number.isFinite(tolerance) ? tolerance : 0.005, limit, auth,
     });
     return json({ ok: true, ...result });
   } catch (err) {
@@ -64,7 +64,7 @@ export async function handleBridgePriceSyncExport(env, url, auth) {
   const direction = url.searchParams.get("direction") === "copos_to_local" ? "copos_to_local" : "local_to_copos";
   const today = cleanText(url.searchParams.get("today") || "");
   try {
-    const result = await buildResult(env, { today, limit: 1000 });
+    const result = await buildResult(env, { today, limit: 1000, auth });
     const built = pricePushText(result, direction);
     return json({
       ok: true, direction, filename: built.filename, text: built.text,

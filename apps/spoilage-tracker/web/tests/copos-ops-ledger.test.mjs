@@ -265,6 +265,7 @@ test("ops ledger API: migration guard, sync ingestion, idempotency, filters, pag
 
   // Explicit record endpoint + idempotence
   assert.equal((await reqRecord(env, null, { events: [] })).status, 401);
+  assert.equal((await reqRecord(env, READONLY, { events: [{ event_key: "op:v1:record:ro:denied" }] })).status, 403);
   assert.equal((await reqRecord(env, ADMIN, {})).status, 400);
   const explicitKey = "op:v1:record:desktop:scan:abc123";
   const rec1 = await (await reqRecord(env, ADMIN, {

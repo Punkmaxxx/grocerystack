@@ -460,7 +460,7 @@ export async function handleDailyMovementPreview(request, env, auth) {
   let start, end;
   try { ({ start, end } = validPeriod(body)); }
   catch (err) { return apiError("bad_input", err.message, 400); }
-  const catalog = await loadBridgeCatalog(env);
+  const catalog = await loadBridgeCatalog(env, auth);
   let dbSlugs;
   try { dbSlugs = resolveScope(body.db_slugs, catalog); }
   catch (err) { return apiError("bad_input", err.message, 400); }
@@ -554,7 +554,7 @@ export async function handleDailyMovementApply(request, env, auth) {
   const final = body.final === true;
   const markerSet = final && Array.isArray(body.marker_set)
     ? new Set(body.marker_set.map((x) => cleanText(x)).filter(Boolean)) : null;
-  const catalog = await loadBridgeCatalog(env);
+  const catalog = await loadBridgeCatalog(env, auth);
   let dbSlugs;
   try { dbSlugs = resolveScope(body.db_slugs, catalog); }
   catch (err) { return apiError("bad_input", err.message, 400); }
