@@ -135,6 +135,13 @@ def cmd_export(args) -> int:
         elif kind == "movement":
             out = args.out or "MOVEMENT.TXT"
             _write(out, src.export_movement_text())
+        elif kind == "daily":
+            if not hasattr(src, "export_daily_movement_text"):
+                print("ERROR: daily movement export requires CoPOS database mode.")
+                return 1
+            out = args.out or "DAILYMOVEMENT.TXT"
+            _write(out, src.export_daily_movement_text(
+                getattr(args, "from_date", None) or None, getattr(args, "to_date", None) or None))
         elif kind == "counts":
             month = args.month or today_iso()[:7]
             out = args.out or f"IN{month.replace('-', '')}.TXT"
@@ -390,10 +397,12 @@ def main(argv=None) -> int:
 
     sp = sub.add_parser("export", help="export CoPOS-format files (works in both sources)")
     common(sp)
-    sp.add_argument("kind", choices=["items", "categories", "pricing", "movement", "counts", "tlog"])
+    sp.add_argument("kind", choices=["items", "categories", "pricing", "movement", "daily", "counts", "tlog"])
     sp.add_argument("out", nargs="?")
     sp.add_argument("--month", help="count month YYYY-MM")
     sp.add_argument("--date", help="transaction-log date / on-sale date YYYY-MM-DD")
+    sp.add_argument("--from-date", help="daily movement From Date YYYY-MM-DD")
+    sp.add_argument("--to-date", help="daily movement Thru Date YYYY-MM-DD")
     sp.set_defaults(func=cmd_export)
 
     sp = sub.add_parser("list-items", help="list/search items")

@@ -8,6 +8,7 @@ import {
 } from "../lib/format.js";
 import { parseItemTemplateRows } from "../lib/plan.js";
 import { parseCoposItemXlsx } from "../lib/xlsx.js";
+import { REFERENCE_SCREENS, GLOBAL_COMMANDS, referenceScreen, signedOnText, versionText, controllerStatusText } from "../lib/reference.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -25,6 +26,9 @@ const state = {
   modalOpen: false,
   currentItem: null,
   currentPriceItem: null,
+  refCode: "",
+  refBack: "main",
+  controllerBack: "main",
 };
 
 let auth;
@@ -107,6 +111,7 @@ const PARENT = {
   pricing: "main", priceeditor: "pricing", margincalc: "other", pricingfiles: "pricing",
   system: "main", constants: "system", status: "system", backup: "system", disk: "system", itemcount: "system",
   other: "main", import: "other", export: "other", ie: "other", departments: "other", help: "main",
+  reference: "main", controller: "main",
   mergeitems: "items", mergecats: "categories", replacetext: "inventory",
   receivables: "main", specialorders: "main", membership: "main", units: "database", inactivate: "inventory",
 };
@@ -126,7 +131,7 @@ const COMMANDS = {
   "9.8.3": "disk", "9.10.6": "itemcount",
   "10": "other", "10.6": "import", "10.6.1": "import", "10.6.2": "export", "10.7": "export",
   "10.8.1": "margincalc", "10.9": "departments",
-  "11": "help",
+  "11": "help", "13": "controller", "controller": "controller",
 };
 function go(screen, opts = {}) {
   if (screen === "logout") { auth.logout(); return; }
@@ -137,8 +142,21 @@ function go(screen, opts = {}) {
 }
 function back() {
   if (state.modalOpen) { closeModal(); return; }
+  if (state.current === "reference") { go(state.refBack || "main"); return; }
+  if (state.current === "controller") { go(state.controllerBack || "main"); return; }
   const parent = PARENT[state.current];
   if (parent) go(parent); else go("main");
+}
+function openReference(code, back = null) {
+  if (state.current !== "reference") state.refBack = state.current;
+  if (back) state.refBack = back;
+  state.refCode = String(code || "");
+  go("reference");
+}
+function openController(back = null) {
+  if (state.current !== "reference" && state.current !== "controller") state.controllerBack = state.current;
+  if (back) state.controllerBack = back;
+  go("controller");
 }
 
 async function renderScreen() {
@@ -153,6 +171,7 @@ async function renderScreen() {
       ["4.2", "ITEM CATEGORY — add / edit / merge / delete", "categories", "Categories organize items within departments"],
       ["4.6", "IN-STORE LOCATION — locations file", "locations", "Aisle / shelf location codes and linear feet"],
       ["4.7", "Units of Sale (EA / LBS / …)", "units", "Units of sale reference (EA, LBS, OZ)"],
+      ["4.11", "EMPLOYEES — EMPS####.TXT reference", "ref:4.11", "37-column employee import / security 1-9 reference"],
     ]);
     else if (screen === "inventory") renderSubMenu("6", "Inventory / Item", [
       ["6.1.1", "PERIODIC — ENTER MANY COUNTS", "counts", "Periodic inventory count screen"],
@@ -162,6 +181,8 @@ async function renderScreen() {
       ["6.5", "INVENTORY VALUATION / STATUS", "reports", "Stock value, item status and department summary", "valuation"],
       ["6.8", "EXPORT ITEMS (ITEMS001.TXT)", "export", "Export the ITEMS item file"],
       ["6.9", "REPLACE TEXT IN ITEMS", "replacetext", "Find and replace in descriptions, pack size or receipt description"],
+      ["6.21", "EXPORT ITEMS (ITEMS###.TXT)", "ref:6.21", "74-column item template export reference"],
+      ["6.26", "IMPORT INGREDIENTS", "ref:6.26", "Ingredient file (4 columns) reference"],
       ["6.10", "INACTIVATE ITEMS", "inactivate", "Set an item's Active field to N in 4.1 Item Edit"],
     ]);
     else if (screen === "pricing") renderSubMenu("8", "Pricing / Margin", [
@@ -171,18 +192,38 @@ async function renderScreen() {
       ["8.10.1", "INQUIRIES — ITEM PRICES", "priceeditor", "Look up item pricing and sale schedules"],
       ["8.10.2", "INQUIRIES — ITEMS ON SALE", "reports", "Items with a sale price and active date window", "on-sale"],
       ["8.10.7", "INQUIRIES — ITEMS MISSING COST", "reports", "Active items missing a unit cost", "missing-cost"],
+      ["8.8.1", "CAP / TPR SALE PRICE FILE", "ref:8.8.1", "11-column CAP/TPR template reference"],
+      ["8.8.2", "TPR — TEMPORARY PRICE REDUCTION", "ref:8.8.2", "11-column TPR template reference"],
+      ["8.9.8", "PROCESS SALE FILES (SA######.TXT)", "ref:8.9.8", "9-column sale file processing reference"],
+      ["8.9.9", "PROCESS PRICE FILES (IPTMP###.TXT)", "ref:8.9.9", "7-column price change file reference"],
     ]);
     else if (screen === "system") renderSubMenu("9", "System Maintenance", [
       ["9.1", "CONFIGURATION — EDIT CONSTANTS", "constants", "Store name, tax rate and member discount rate"],
       ["9.8.1", "DATABASE — BACKUP / RESTORE (backup)", "backup", "Download a JSON backup snapshot of the CoPOS database"],
       ["9.8.3", "DATABASE — DISK USAGE", "disk", "Row counts and approximate database size"],
       ["9.10.6", "HIDDEN OPTIONS — ITEM COUNT", "itemcount", "Item, active and category counts"],
+      ["9.4", "SERVER DEVICES — 15 stations max", "ref:9.4", "Device table: server #1, stations 100-114, N1/N2"],
+      ["9.5", "CoPOS STATIONS — 100-114", "ref:9.5", "Station numbers and CoTERM key/channel"],
+      ["9.8", "FILE TRANSFER PATHS — C: POS / D: USB", "ref:9.8", "File transfer paths and system constants #288/#328"],
+      ["9.15", "DAILY EXPORT TABLE (USB)", "ref:9.15", "Automatic Daily Startup exports to USB / EXPORTD"],
+      ["9.16", "EMAIL EXPORT TABLES (PDF/XLS)", "ref:9.16", "Prior-day email reports (requires #257)"],
+      ["9.20", "SYSTEM PATH MAP", "ref:9.20", "Logical to DOS path mapping"],
+      ["9.22", "EXPORT MEMBERS / PAYMENTS (MPMTS)", "ref:9.22", "MPMTS export / 60-column MEMBERS#.TXT"],
+      ["9.24", "CUSTOM EXPORTS / IMPORTS", "ref:9.24", "Vendor-built custom import/export templates"]
     ]);
     else if (screen === "other") renderSubMenu("10", "Other / Custom / Controller", [
       ["10.6.1", "FILE IMPORT — CoPOS exports / templates", "import", "Import CoPOS exports, templates and .xlsx snapshots"],
       ["10.6.2", "FILE EXPORT — CoPOS-compatible files", "export", "Export CoPOS-compatible files"],
       ["10.8.1", "CALCULATORS — MARGIN / MARKUP", "margincalc", "Work out margin %, markup % and implied retail"],
       ["10.9", "DEPARTMENT LIST", "departments", "Departments and item counts"],
+      ["10.10", "APP <-> CoPOS CATALOG AUDIT (clean-room)", "reports", "Compare app inventory vs CoPOS: missing items, cost/SRP/description mismatches", "reconcile"],
+      ["10.5", "CoSAT — laptop inventory/remote register", "ref:10.5", "CoSAT SOA.LZH 4.4 / ITEMSI.TXT reference"],
+      ["10.14", "REMOTE REGISTER / WEIGH STATION", "ref:10.14", "Legacy CoSAT and wireless CoTERM Remote Register reference"],
+      ["10.17", "RENAME SALES / PRICING FILES", "ref:10.17", "Rename generated sales/pricing files"],
+      ["10.20", "VIEW CONTROLLER STATUS", "ref:10.20", "Controller status from any station"],
+      ["10.28", "VIEW CONTROLLER CHANNEL STATUS", "ref:10.28", "Device #115 CoPOS <-> Controller channel"],
+      ["10.30", "VIEW LIST OF FILES ON USB", "ref:10.30", "Server USB file listing reference"],
+      ["10.31", "CoPOS COMPANION", "ref:10.31", "Server-side Companion options 10.31.1-10.31.8"]
     ]);
     else if (screen === "items") await renderItems();
     else if (screen === "categories") await renderCategories();
@@ -211,6 +252,8 @@ async function renderScreen() {
     else if (screen === "specialorders") renderScope("5) Special Orders", "Special Orders (menu 5) are not modeled by this clean-room clone.");
     else if (screen === "membership") renderScope("7) Membership", "Membership (menu 7: sales/equity/patronage reports) is not modeled by this clean-room clone.");
     else if (screen === "help") renderHelp();
+    else if (screen === "reference") renderReference();
+    else if (screen === "controller") await renderController();
     else go("main");
   } catch (err) {
     if (err.status === 401) return;
@@ -233,9 +276,9 @@ function renderMainMenu() {
   setChoices([]);
   $("screen").innerHTML = `<div class="menu-box">
     <div class="menu-title">&lt;&lt;&lt;&lt; CoPOS - Main Menu &gt;&gt;&gt;&gt;</div>
-    <div class="menu-sub">[F1] Help · 855-772-6767 · clean-room simulator on store.example.invalid/co-pos</div>
+    <div class="menu-sub">[F10] Help · 855-772-6767 · clean-room simulator on store.example.invalid/co-pos</div>
     <div class="menu-list" id="mainMenuList"></div>
-    <div class="menu-sub" style="margin-top:14px">Type an option number in Job =&gt;: or click a line. Esc goes back; 12 logs out.</div>
+    <div class="menu-sub" style="margin-top:14px">Type an option number in Job =&gt;: or click a line. Esc goes back; .Q / 12 logs out; .v version; .O export filenames; 13 Controller.</div>
   </div>`;
   const items = [
     ["*1)", "Register", () => go("register")],
@@ -249,6 +292,7 @@ function renderMainMenu() {
     ["*9)", "System Maintenance", () => go("system")],
     ["*10)", "Other/Custom/Controller", () => go("other")],
     ["*11)", "Help and Resources", () => go("help")],
+    ["13)", "Controller (server console)", () => openController("main")],
     ["12)", "LOG OUT", () => auth.logout()],
   ];
   const list = $("mainMenuList");
@@ -274,7 +318,10 @@ function renderSubMenu(id, title, entries) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "menu-item";
     b.innerHTML = `<span class="num">${esc(numText)})</span><span>${esc(label)}<br><span class="hint" style="color:var(--dim);font-size:11px">${esc(desc || "")}</span></span>`;
-    b.addEventListener("click", () => go(target, reportKind ? { reportKind } : {}));
+    b.addEventListener("click", () => {
+      if (String(target || "").startsWith("ref:")) openReference(target.slice(4));
+      else go(target, reportKind ? { reportKind } : {});
+    });
     list.appendChild(b);
   }
   setStatus(`Select an option (${id}.x).`);
@@ -1188,8 +1235,9 @@ async function renderReports() {
   const to = state.reportTo || from;
   const kinds = [
     ["recap", "3.1 Recap"], ["dept", "3.2 by Dept"], ["movement", "3.4 Movement"],
-    ["returns", "3.7 Returns"], ["top", "3.12 Top Items"], ["valuation", "6.5 Valuation"],
-    ["missing-cost", "8.10.7 Missing Cost"], ["on-sale", "8.10.2 On Sale"],
+    ["returns", "3.7 Returns"], ["top", "3.12 Top Items"], ["daily", "3.21 Daily Movement"],
+    ["valuation", "6.5 Valuation"], ["missing-cost", "8.10.7 Missing Cost"],
+    ["on-sale", "8.10.2 On Sale"], ["reconcile", "10.10 App Audit"],
   ];
   $("screen").innerHTML = `
     <div class="toolbar">
@@ -1222,6 +1270,11 @@ async function runReport() {
       out.innerHTML = `<div class="screen-note">${esc(data.message || "No sales history available.")}</div>`;
       return;
     }
+    if (state.reportKind === "reconcile") {
+      out.innerHTML = `<pre class="report-text" style="white-space:pre-wrap;margin:0">${esc(data.text || "No differences found.")}</pre>`;
+      setStatus(`App <-> CoPOS audit: ${data.summary?.matched || 0} matched, ${data.summary?.app_only || 0} app-only, ${data.summary?.copos_only || 0} CoPOS-only.`);
+      return;
+    }
     if (state.reportKind === "valuation") {
       const s = data.summary || {};
       out.innerHTML = `<div class="metrics">
@@ -1238,11 +1291,12 @@ async function runReport() {
       top: [["item_code", "Code"], ["description", "Description"], ["qty", "Qty Sold"], ["extension", "Net Sales"]],
       movement: [["item_code", "Code"], ["description", "Description"], ["department", "Dept"], ["category", "Category"], ["cost", "Cost"], ["srp", "SRP"], ["sold_6mo", "Sold 6 Mo"], ["sold_3mo", "Sold 3 Mo"], ["sold_30d", "Sold 30d"], ["achieved_margin", "Achieved %"], ["applied_margin", "Applied %"], ["date_last_sold", "Last Sold"], ["inactive", "Inactive"]],
       returns: [["sale_date", "Date"], ["txn_no", "Txn"], ["item_code", "Code"], ["description", "Description"], ["qty", "Qty Returned"], ["price_used", "Price"], ["extension", "Extension"]],
+      daily: [["item_code", "Code"], ["description", "Description"], ["department", "Dept"], ["qty_sold", "Qty Sold"], ["qty_spoiled", "Qty Spoiled"], ["unit_srp", "SRP"], ["unit_cost", "Cost"], ["total_srp", "Total SRP"], ["total_cogs", "COGS"], ["gross_profit", "Profit"], ["last_sold_on", "Last Sold"]],
       "missing-cost": [["item_code", "Code"], ["description", "Description"], ["category_code", "Category"], ["unit_srp", "SRP"]],
       "on-sale": [["item_code", "Code"], ["description", "Description"], ["unit_srp", "SRP"], ["sale_price", "Sale Price"], ["sale_starts", "Sale Starts"], ["sale_ends", "Sale Ends"], ["active_sale", "Active Sale"]],
     };
     const cols = colsByKind[state.reportKind] || colsByKind.recap;
-    const moneyKeys = ["net_sale", "sales_tax", "total_discount", "total_sale", "cogs", "gross_profit", "extension", "return_total", "return_net", "price_used", "sale_price", "cost", "srp", "unit_srp"];
+    const moneyKeys = ["net_sale", "sales_tax", "total_discount", "total_sale", "cogs", "gross_profit", "extension", "return_total", "return_net", "price_used", "sale_price", "cost", "srp", "unit_srp", "unit_cost", "total_srp", "total_cogs"];
     let html = "";
     if (data.totals && state.reportKind === "recap" && data.rows?.length) {
       const t = data.totals;
@@ -1483,26 +1537,36 @@ async function renderFileScreen(mode) {
   const ro = isReadOnly() || !canWrite();
   if (exporting) {
     $("screen").innerHTML = `
-      ${isReadOnly() ? `<div class="screen-note">APP DATABASE (READ-ONLY) — exports reflect the app catalog view. Transaction Log (TLOG) and counts need CoPOS database mode.</div>` : ""}
+      ${isReadOnly() ? `<div class="screen-note">APP DATABASE (READ-ONLY) — exports reflect the app catalog view. Transaction Log (TLOG), counts and Daily Movement need CoPOS database mode.</div>` : ""}
       <div class="panel" style="margin-top:0"><h3>Export CoPOS files</h3>
         <div class="btn-row">
           <button type="button" id="expItems" class="term-btn primary">6.8 Item Export (ITEMS001.TXT)</button>
           <button type="button" id="expCats" class="term-btn">4.2 Item Categories (ITMCAT.TXT)</button>
           <button type="button" id="expPrice" class="term-btn">8.1 Pricing File (IPTMP001.TXT)</button>
           <button type="button" id="expMovement" class="term-btn" ${isReadOnly() ? "disabled" : ""}>6.21 Item Movement Report</button>
+          <button type="button" id="expDaily" class="term-btn" ${isReadOnly() ? "disabled" : ""}>3.21 Daily Sales Movement (DAILYMOVEMENT.TXT)</button>
           <button type="button" id="expCounts" class="term-btn" ${isReadOnly() ? "disabled" : ""}>6.1.3 Inventory Count (INYYYYMM.TXT)</button>
           <button type="button" id="expTlog" class="term-btn" ${isReadOnly() ? "disabled" : ""}>Transaction Log (txMMDDYY.TXT)</button>
         </div>
         <div class="toolbar" style="margin-top:6px">
           <label for="expTlogDate">TLOG date (optional):</label>
           <input type="date" id="expTlogDate" class="term-input" value="${esc(todayIso())}">
+          <label for="expDailyFrom">Daily movement From:</label>
+          <input type="date" id="expDailyFrom" class="term-input" value="${esc(todayIso())}">
+          <label for="expDailyTo">Thru:</label>
+          <input type="date" id="expDailyTo" class="term-input" value="${esc(todayIso())}">
         </div>
-        <div class="hint">Write CoPOS-compatible files. Files are generated from the active SOURCE (CoPOS database or derived App database). Counts, movement and TLOG require CoPOS database mode.</div>
+        <div class="hint">Write CoPOS-compatible files. Files are generated from the active SOURCE (CoPOS database or derived App database). Counts, movement, daily movement and TLOG require CoPOS database mode.</div>
       </div>`;
     $("expItems").addEventListener("click", () => downloadExport("items", "ITEMS001.TXT"));
     $("expCats").addEventListener("click", () => downloadExport("categories", "ITMCAT.TXT"));
     $("expPrice").addEventListener("click", () => downloadExport("pricing", "IPTMP001.TXT"));
     $("expMovement").addEventListener("click", () => downloadExport("movement", "MOVEMENT.TXT"));
+    $("expDaily")?.addEventListener("click", () => {
+      const from = $("expDailyFrom")?.value || todayIso();
+      const to = $("expDailyTo")?.value || from;
+      downloadExport("daily", "DAILYMOVEMENT.TXT", `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    });
     $("expCounts").addEventListener("click", () => downloadExport("counts", `IN${todayIso().slice(0, 7).replace("-", "")}.TXT`));
     $("expTlog").addEventListener("click", () => {
       const d = ($("expTlogDate")?.value || todayIso()).replace(/-/g, "");
@@ -1915,6 +1979,60 @@ async function renderDepartments() {
   }
 }
 
+function referencePayload(code) {
+  if (code === ".v") return { head: ".v", title: "Version / License", body: versionText() };
+  if (code === "on") {
+    return { head: "ON", title: "Signed-on / Station Status",
+      body: signedOnText(state.info?.meta?.store_name || "CoPOS Sim Store") };
+  }
+  const r = referenceScreen(code);
+  return { head: code, title: r.title, body: r.body };
+}
+function renderReference() {
+  const code = state.refCode || "11.10";
+  const p = referencePayload(code);
+  setHeader(`[${p.head}]`, `>>> ${p.title} <<<`);
+  setPrompt(false);
+  setChoices([{ label: "Back", onClick: back }, { label: "Main Menu", onClick: () => go("main") }]);
+  $("screen").innerHTML = `<div class="panel" style="margin-top:0"><h3>${esc(p.title)}</h3>
+    <pre class="report-text" style="white-space:pre-wrap;margin:0">${esc(p.body)}</pre>
+    <div class="hint" style="margin-top:8px">CoPOS 4.4 public reference / clean-room simulator (not affiliated with CoPOS).</div></div>`;
+  setStatus(`${p.title} — type Back/Esc or another option.`);
+}
+async function renderController() {
+  setHeader("[13]", ">>> Controller (server console) <<<");
+  setPrompt(true, "Controller Option =>:");
+  await loadState();
+  const c = state.info?.counts || {};
+  const body = controllerStatusText(state.info?.meta?.store_name || "CoPOS Sim Store", c.items || 0, c.categories || 0, new Date().toLocaleString());
+  setChoices([
+    { label: "STATUS", onClick: () => openReference("13.1"), primary: true },
+    { label: "BACKUP", onClick: () => go("backup") },
+    { label: "Back", onClick: () => go(state.controllerBack || "main") },
+    { label: "Main Menu", onClick: () => go("main") },
+  ]);
+  const opts = [
+    ["13.1", "STATUS — server/CoPOS/controller/backup", () => openReference("13.1")],
+    ["13.2", "BACKUP — backup / restore screen", () => go("backup")],
+    ["13.3", "CLOUD — CoPOS Cloud (vendor support/backups)", () => openReference("13.3")],
+    ["13.4", "UPGRADE — CoPOS/Controller/Kernel", () => openReference("13.4")],
+    ["13.5", "POWER — quit/restart/reboot", () => openReference("13.5")],
+    ["13.6", "MORE — network/time/devices/terminal speed", () => openReference("13.6")],
+  ];
+  $("screen").innerHTML = `<div class="panel" style="margin-top:0"><h3>13) Controller (server console)</h3>
+    <pre class="report-text" style="white-space:pre-wrap;margin:0 0 10px">${esc(body)}</pre>
+    <div class="menu-list" id="controllerMenuList"></div>
+    <div class="hint" style="margin-top:8px">Server Option 13 / Ctrl+Alt+F2. Clean-room simulation — no live server or network is touched.</div></div>`;
+  const list = $("controllerMenuList");
+  for (const [n, label, fn] of opts) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item";
+    b.innerHTML = `<span class="num">${esc(n)})</span><span>${esc(label)}</span>`;
+    b.addEventListener("click", fn);
+    list.appendChild(b);
+  }
+  setStatus("Controller (server Option 13 / Ctrl+Alt+F2) — clean-room simulation.");
+}
 function renderScope(title, text) {
   const m = /^([0-9.]+)\)\s*(.*)$/.exec(title || "");
   const id = m ? m[1] : "";
@@ -1944,12 +2062,13 @@ function renderHelp() {
     <h3>What is modeled here</h3>
     <ul>
       <li><strong>1 Register</strong> — ring sale/return lines, active sale windows, member discount, 7% default tax (store constants editable under 9.1), cash/card, persisted sale headers + lines, receipt preview.</li>
-      <li><strong>3 Reports</strong> — 3.1 Recap, 3.2 Dept, 3.4 Movement, 3.7 Returns, 3.12 Top Items, 6.5 Valuation, 8.10.7 Missing Cost, 8.10.2 On Sale; date ranges; app mode explains sales reports and serves catalog reports.</li>
+      <li><strong>3 Reports</strong> — 3.1 Recap, 3.2 Dept, 3.4 Movement, 3.7 Returns, 3.12 Top Items, 3.21 Daily Sales Movement, 6.5 Valuation, 8.10.7 Missing Cost, 8.10.2 On Sale, 10.10 App ↔ CoPOS Audit (clean-room); date ranges; app mode explains sales reports and serves catalog reports.</li>
       <li><strong>4 Database</strong> — 4.1 Item Database (query/search, server-side clickable heading sort ▲/▼, 100-row pages, add/edit/delete/merge items 4.1.1); 4.2 Categories (add/edit/delete/merge categories); 4.6 Locations; 4.7 Units of Sale reference.</li>
       <li><strong>6 Inventory</strong> — 6.1.1/6.1.2 periodic counts, 6.1.3 count export, 6.2.1 locations, 6.5 valuation, 6.8 item export, 6.9 replace text in descriptions/pack size/receipt desc, 6.10 inactivate reference.</li>
       <li><strong>8 Pricing / Margin</strong> — 8.1/8.2 price &amp; sale editor, 8.9.8 sale-file (SA######.TXT) and 8.9.9 price-file (IPTMP###.TXT) processing, 8.10.1/8.10.2/8.10.7 inquiries.</li>
-      <li><strong>9 System</strong> — 9.1 store constants, 9.8.1 JSON database backup download, 9.8.3 disk usage, 9.10.6 item count.</li>
-      <li><strong>10 Other</strong> — 10.6.1 file import, 10.6.2 file export (ITEMS/ITMCAT/IPTMP/movement/counts/TLOG), 10.8.1 margin/markup calculator, 10.9 department list. Import supports CoPOS 4.1 <code>.xlsx</code>, ITEMS###.TXT, ITMCAT.TXT, IPTMP###.TXT, INYYYYMM.TXT, SA######.TXT sale files and in-store location files.</li>
+      <li><strong>9 System</strong> — 9.1 store constants, 9.8.1 JSON database backup download, 9.8.3 disk usage, 9.10.6 item count, and reference pages for 9.4 devices, 9.5 stations, 9.8 paths, 9.15 daily export table, 9.16 email export tables, 9.20 path map, 9.22 member/payment export, 9.24 custom templates.</li>
+      <li><strong>13 Controller</strong> — server console status, backup screen shortcut, cloud/upgrade/power/more reference pages (menu line or Ctrl+Alt+F2).</li>
+      <li><strong>10 Other</strong> — 10.6.1 file import, 10.6.2 file export (ITEMS/ITMCAT/IPTMP/movement/daily movement/counts/TLOG), 10.8.1 margin/markup calculator, 10.9 department list, 10.10 App ↔ CoPOS Audit, 10.5/10.14/10.17/10.20/10.28/10.30/10.31 reference pages (CoSAT, Remote Register, controller status/channel, USB files, Companion). Import supports CoPOS 4.1 <code>.xlsx</code>, ITEMS###.TXT, ITMCAT.TXT, IPTMP###.TXT, INYYYYMM.TXT, SA######.TXT sale files and in-store location files.</li>
     </ul>
     <h3>Limits / not modeled</h3>
     <ul>
@@ -1960,6 +2079,8 @@ function renderHelp() {
     </ul>
     <h3>Keyboard</h3>
     <p><code>Esc</code> closes a dialog or goes back one menu; type option numbers (e.g. <code>4.1</code>, <code>6.1.2</code>, <code>10.6.1</code>) in the prompt and press Enter. Date format: YYYY-MM-DD; amounts display with two decimals.</p>
+    <h3>Global key commands (same on local Qt/Tk + web)</h3>
+    <ul>${GLOBAL_COMMANDS.map(([k, v]) => `<li><code>${esc(k)}</code> — ${esc(v)}</li>`).join("")}</ul>
   </div>`;
 }
 
@@ -2022,7 +2143,23 @@ $("promptInput")?.addEventListener("keydown", (ev) => {
   const cmd = ($("promptInput").value || "").trim().toLowerCase();
   $("promptInput").value = "";
   if (!cmd) return;
-  if (cmd === "12" || cmd === "logout") { auth.logout(); return; }
+  if (state.current === "controller") {
+    const ctrl = {
+      "13.1": () => openReference("13.1"), "13.2": () => go("backup"),
+      "13.3": () => openReference("13.3"), "13.4": () => openReference("13.4"),
+      "13.5": () => openReference("13.5"), "13.6": () => openReference("13.6"),
+      "13": () => openController(), "0": () => go(state.controllerBack || "main"),
+    };
+    if (ctrl[cmd]) { ctrl[cmd](); return; }
+  }
+  if (cmd === "12" || cmd === "logout" || cmd === "exit" || cmd === "quit" || cmd === ".q") { auth.logout(); return; }
+  if (cmd === ".v") { openReference(".v"); return; }
+  if (cmd === ".o" || cmd === "o" || cmd === "11.10") { openReference("11.10"); return; }
+  if (cmd === "on") { openReference("on"); return; }
+  if (cmd === "controller" || cmd === "13") { openController(); return; }
+  if (cmd === "10.10") { go("reports", { reportKind: "reconcile" }); return; }
+  if (cmd === "3.21") { go("reports", { reportKind: "daily" }); return; }
+  if (REFERENCE_SCREENS[cmd]) { openReference(cmd); return; }
   const reportKinds = {
     "3.1": "recap", "3.2": "dept", "3.4": "movement", "3.7": "returns",
     "3.12": "top", "6.5": "valuation", "8.10.2": "on-sale", "8.10.7": "missing-cost",
@@ -2030,12 +2167,12 @@ $("promptInput")?.addEventListener("keydown", (ev) => {
   if (reportKinds[cmd]) { go("reports", { reportKind: reportKinds[cmd] }); return; }
   const target = COMMANDS[cmd];
   if (target) go(target);
-  else setStatus(`Unknown option: ${cmd}. Try 4.1, 3, 6.1.2, 10.6.1 or 11.`, true);
+  else setStatus(`Unknown option: ${cmd}. Try 4.1, 3, 6.1.2, 10.6.1, 11, .v, .o or 13.`, true);
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && auth.requireAuth()) {
-    ev.preventDefault();
-    back();
-  }
+  if (!auth.requireAuth()) return;
+  if (ev.key === "F10") { ev.preventDefault(); go("help"); return; }
+  if (ev.ctrlKey && ev.altKey && ev.key === "F2") { ev.preventDefault(); openController(); return; }
+  if (ev.key === "Escape") { ev.preventDefault(); back(); }
 });
 auth.start();

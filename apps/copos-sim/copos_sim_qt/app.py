@@ -60,6 +60,8 @@ from suiteqt.dialogs import DiagnosticsDialog, TextReportDialog
 from suiteqt.prefs import WindowState, ui_settings
 from suiteqt.shortcuts import add_shortcut, install_search_shortcuts, shortcut_help_text
 from copos_bridge import default_app_db_dir, simdb, sources
+import copos_reference as copos_ref
+import copos_reconcile as copos_recon
 from copos_models import (
     CATEGORY_SORT_KEYS,
     INVENTORY_SORT_KEYS,
@@ -175,6 +177,8 @@ REPORT_TITLES = {
     "movement": "Monthly Sales (Movement)", "returns": "Returned Items",
     "top": "Best Selling Items", "valuation": "Inventory Valuation / Status",
     "missing-cost": "Items Missing Cost", "on-sale": "Items On Sale",
+    "daily": "Daily Sales Movement By Item (3.21)",
+    "reconcile": "App <-> CoPOS Catalog Audit (clean-room)",
 }
 
 
@@ -253,6 +257,10 @@ class CoposMainWindow(QMainWindow):
             self, "Ctrl+F", self._focus_item_search, "search", allow_in_text=True))
         self._sim_shortcuts.append(add_shortcut(
             self, "F5", self._refresh_item_shortcut, "refresh", allow_in_text=True))
+        self._sim_shortcuts.append(add_shortcut(
+            self, "F10", self.show_help, "help", allow_in_text=True))
+        self._sim_shortcuts.append(add_shortcut(
+            self, "Ctrl+Alt+F2", self.show_controller, "controller", allow_in_text=True))
 
     # ------------------------------------------------------------------ shell
     def _ask_confirm(self, title: str, text: str) -> bool:
@@ -544,6 +552,8 @@ class CoposMainWindow(QMainWindow):
             "calculator": self.show_calculator,
             "replace_text": self.show_replace_text,
             "help": self.show_help,
+            "reference": lambda: self.show_reference(getattr(self, "_reference_code", "11.12")),
+            "controller": self.show_controller,
         }
         renderer = map_.get(screen, self.show_main_menu)
         renderer()
@@ -618,6 +628,19 @@ class CoposMainWindow(QMainWindow):
         c = (cmd or "").strip().lower().replace(")", "")
         if not c:
             return False
+        if c == ".v":
+            self.show_reference(".v"); return True
+        if c in (".q", "logout", "exit", "quit"):
+            self._on_close(); return True
+        if c in (".o", "o"):
+            self.show_reference("11.10"); return True
+        if c == "on":
+            self.show_reference("on"); return True
+        if c in ("controller", "13"):
+            self.show_controller(); return True
+        if c in copos_ref.REFERENCE_SCREENS:
+            self.show_reference(c, back=(self.show_controller if self.screen == "controller" else self.show_main_menu))
+            return True
         fn = self._menu_dispatch.get(c)
         if fn is not None:
             fn()
@@ -629,7 +652,13 @@ class CoposMainWindow(QMainWindow):
         if alias and alias in self._menu_dispatch:
             self._menu_dispatch[alias]()
             return True
-        self.set_status(f"*** Invalid option: {cmd} — try 4.1, 4.2, 6.1.2, 8.1, 10.6.1 ***")
+        if c == "10.10":
+            self.show_reports("reconcile"); return True
+        if c == "3.21":
+            self.show_reports("daily"); return True
+        if c == "10.20":
+            self.show_controller(); return True
+        self.set_status(f"*** Invalid option: {cmd} — try 4.1, 4.2, 6.1.2, 8.1, 10.6.1, 11 ***")
         return False
 
     # ------------------------------------------------------------------ back navigation (Esc)
@@ -637,6 +666,10 @@ class CoposMainWindow(QMainWindow):
         screen = self.screen
         if screen == "help":
             return self._scope_back or self.show_main_menu
+        if screen == "reference":
+            return getattr(self, "_reference_back", self.show_main_menu)
+        if screen == "controller":
+            return self.show_main_menu
         mapping = {
             "main_menu": None,
             "database_menu": self.show_main_menu,
@@ -731,6 +764,7 @@ class CoposMainWindow(QMainWindow):
             ("9", "*9) System Maintenance", self.show_system_menu),
             ("10", "*10) Other/Custom/Controller", self.show_other_menu),
             ("11", "*11) Help and Resources", self.show_help),
+            ("13", " 13) Controller (server console)", self.show_controller),
             ("12", " 12) LOG OUT", self._on_close),
         ]
         self._render_options(
@@ -741,6 +775,7 @@ class CoposMainWindow(QMainWindow):
         self.screen = "database_menu"
         dispatch = {
             "4.1": self.show_items, "4.2": self.show_categories, "4.6": self.show_locations,
+            "4.11": lambda: self.show_reference("4.11"),
             "4": self.show_main_menu, "0": self.show_main_menu, "back": self.show_main_menu,
         }
         options = [
@@ -752,6 +787,7 @@ class CoposMainWindow(QMainWindow):
                  "4.7) Units of Sale",
                  "CoPOS units of sale used by this simulator: EA (each), LBS (pounds), OZ.\n"
                  "Random-weight categories default to LBS; other items default to EA.")),
+            ("4.11", " 4.11) EMPLOYEES — EMPS####.TXT reference", lambda: self.show_reference("4.11")),
         ]
         self._render_options(
             "4", "Database", options, dispatch,
@@ -775,6 +811,8 @@ class CoposMainWindow(QMainWindow):
              lambda: self.show_reports("valuation")),
             ("6.8", " 6.8) EXPORT ITEMS (ITEMS001.TXT)", self.show_export),
             ("6.9", " 6.9) REPLACE TEXT IN ITEMS", self.show_replace_text),
+            ("6.21", " 6.21) EXPORT ITEMS (ITEMS###.TXT)", lambda: self.show_reference("6.21")),
+            ("6.26", " 6.26) IMPORT INGREDIENTS", lambda: self.show_reference("6.26")),
             ("6.10", " 6.10) INACTIVATE ITEMS",
              lambda: self.show_scope(
                  "6.10) Inactivate Items",
@@ -801,6 +839,10 @@ class CoposMainWindow(QMainWindow):
             ("8.10.1", " 8.10.1) INQUIRIES — ITEM PRICES", self.show_price_editor),
             ("8.10.2", " 8.10.2) INQUIRIES — ITEMS ON SALE", dispatch["8.10.2"]),
             ("8.10.7", " 8.10.7) INQUIRIES — ITEMS MISSING COST", dispatch["8.10.7"]),
+            ("8.8.1", " 8.8.1) CAP / TPR SALE PRICE FILE", lambda: self.show_reference("8.8.1")),
+            ("8.8.2", " 8.8.2) TPR / TEMPORARY PRICE REDUCTION", lambda: self.show_reference("8.8.2")),
+            ("8.9.8", " 8.9.8) PROCESS SALE FILES (SA######.TXT)", lambda: self.show_reference("8.9.8")),
+            ("8.9.9", " 8.9.9) PROCESS PRICE FILES (IPTMP###.TXT)", lambda: self.show_reference("8.9.9")),
         ]
         self._render_options(
             "8", "Pricing / Margin", options, dispatch,
@@ -820,6 +862,14 @@ class CoposMainWindow(QMainWindow):
             ("9.8.1", "*9.8.1) DATABASE — BACKUP / RESTORE (backup)", self.backup_clicked),
             ("9.8.3", " 9.8.3) DATABASE — DISK USAGE", self.show_disk_usage),
             ("9.10.6", " 9.10.6) HIDDEN OPTIONS — ITEM COUNT", self.show_item_count_info),
+            ("9.4", " 9.4) SERVER DEVICES — 15 stations max", lambda: self.show_reference("9.4")),
+            ("9.5", " 9.5) COPOS STATIONS — 100-114", lambda: self.show_reference("9.5")),
+            ("9.8", " 9.8) FILE TRANSFER PATHS — C: POS / D: USB", lambda: self.show_reference("9.8")),
+            ("9.15", " 9.15) DAILY EXPORT TABLE (USB)", lambda: self.show_reference("9.15")),
+            ("9.16", " 9.16) EMAIL EXPORT TABLES (PDF/XLS)", lambda: self.show_reference("9.16")),
+            ("9.20", " 9.20) SYSTEM PATH MAP", lambda: self.show_reference("9.20")),
+            ("9.22", " 9.22) EXPORT MEMBERS / PAYMENTS (MPMTS)", lambda: self.show_reference("9.22")),
+            ("9.24", " 9.24) CUSTOM EXPORTS / IMPORTS", lambda: self.show_reference("9.24")),
         ]
         self._render_options(
             "9", "System Maintenance", options, dispatch,
@@ -839,11 +889,84 @@ class CoposMainWindow(QMainWindow):
             ("10.6.2", "*10.6.2) FILE EXPORT — CoPOS-compatible files", self.show_export),
             ("10.8.1", "*10.8.1) CALCULATORS — MARGIN / MARKUP", self.show_calculator),
             ("10.9", "*10.9) DEPARTMENT LIST", self.show_departments),
+            ("10.10", " 10.10) APP <-> CoPOS CATALOG AUDIT (clean-room)", lambda: self.show_reports("reconcile")),
+            ("10.5", " 10.5) CoSAT — laptop inventory/remote register", lambda: self.show_reference("10.5")),
+            ("10.14", " 10.14) REMOTE REGISTER / WEIGH STATION", lambda: self.show_reference("10.14")),
+            ("10.17", " 10.17) RENAME SALES / PRICING FILES", lambda: self.show_reference("10.17")),
+            ("10.20", " 10.20) VIEW CONTROLLER STATUS", lambda: self.show_reference("10.20")),
+            ("10.28", " 10.28) VIEW CONTROLLER CHANNEL STATUS", lambda: self.show_reference("10.28")),
+            ("10.30", " 10.30) VIEW LIST OF FILES ON USB", lambda: self.show_reference("10.30")),
+            ("10.31", " 10.31) CoPOS COMPANION", lambda: self.show_reference("10.31")),
         ]
         self._render_options(
             "10", "Other / Custom / Controller", options, dispatch,
             note="CoSAT, timekeeping, hotlists, lending library, EBT, security and other modules\n"
                  "are not modeled by this clean-room clone.")
+
+    def _reference_text(self, code: str):
+        if code == ".v":
+            return "Version", "Version / License", copos_ref.version_text()
+        if code == "on":
+            return "ON", "Signed-on / Station Status", copos_ref.signed_on_text(
+                self.sim_db.get_meta("store_name", "CoPOS Sim Store"))
+        return code, copos_ref.REFERENCE_SCREENS.get(code, (code, "No reference page."))[0], \
+            copos_ref.REFERENCE_SCREENS.get(code, (code, "No reference page."))[1]
+
+    def show_reference(self, code: str, back=None):
+        self.screen = "reference"
+        self._reference_code = code
+        self._reference_back = back or self.show_main_menu
+        self._clear()
+        head, title, body = self._reference_text(code)
+        self._set_header(head, title)
+        view = text_view(wrap=True, size=10)
+        view.setPlainText(body)
+        self.content_layout.addWidget(view, 1)
+        self._set_bar([("BACK", self._reference_back), ("MAIN MENU", self.show_main_menu)])
+        self.set_status(f"{title} — CoPOS 4.4 public reference / clean-room simulator.")
+        self.refresh_store_label()
+
+    def show_controller(self):
+        self.screen = "controller"
+        self._clear()
+        self._set_header("13", "Controller (server console)")
+        body = copos_ref.controller_status_text(
+            self.sim_db.get_meta("store_name", "CoPOS Sim Store"),
+            self.sim_db.item_count(), self.sim_db.category_count())
+        self.content_layout.addWidget(label(body, FG_DIM, 10, wrap=True))
+        dispatch = {
+            "13.1": lambda: self.show_reference("13.1", back=self.show_controller),
+            "13.2": self.backup_clicked,
+            "13.3": lambda: self.show_reference("13.3", back=self.show_controller),
+            "13.4": lambda: self.show_reference("13.4", back=self.show_controller),
+            "13.5": lambda: self.show_reference("13.5", back=self.show_controller),
+            "13.6": lambda: self.show_reference("13.6", back=self.show_controller),
+            "13": self.show_main_menu, "0": self.show_main_menu,
+        }
+        options = [
+            ("13.1", " 13.1) STATUS — server/CoPOS/controller/backup", dispatch["13.1"]),
+            ("13.2", " 13.2) BACKUP — backup / restore screen", self.backup_clicked),
+            ("13.3", " 13.3) CLOUD — CoPOS Cloud (vendor support/backups)", dispatch["13.3"]),
+            ("13.4", " 13.4) UPGRADE — CoPOS/Controller/Kernel", dispatch["13.4"]),
+            ("13.5", " 13.5) POWER — quit/restart/reboot", dispatch["13.5"]),
+            ("13.6", " 13.6) MORE — network/time/devices/terminal speed", dispatch["13.6"]),
+        ]
+        for key, text, action in options:
+            self.content_layout.addWidget(menu_button(text, action))
+        prow = QHBoxLayout()
+        prow.addWidget(label("Controller Option By Number:", FG, 11))
+        self.menu_command_edit = entry(24)
+        self.menu_command_edit.returnPressed.connect(self._submit_menu_option)
+        prow.addWidget(self.menu_command_edit)
+        prow.addStretch(1)
+        self.content_layout.addLayout(prow)
+        self.menu_command_edit.setFocus()
+        self._menu_dispatch = dispatch
+        self.content_layout.addStretch(1)
+        self._set_bar([("STATUS", dispatch["13.1"]), ("BACKUP", self.backup_clicked),
+                       ("BACK", self.show_main_menu), ("MAIN MENU", self.show_main_menu)])
+        self.set_status("Controller (server Option 13 / Ctrl+Alt+F2) — clean-room simulation; no live server touched.")
+        self.refresh_store_label()
 
     def show_scope(self, title: str, text: str, back=None):
         self.screen = "help"
@@ -2242,6 +2365,7 @@ class CoposMainWindow(QMainWindow):
             ("8.1 Pricing File (IPTMP001.TXT)…", "pricing"),
             ("6.21 Item Movement Report…", "movement"),
             ("6.1.3 Inventory Count (INYYYYMM.TXT)…", "counts"),
+            ("3.21 Daily Sales Movement (DAILYMOVEMENT.TXT)…", "daily"),
             ("Transaction Log (txMMDDYY.TXT)…", "tlog"),
         ]
         for i, (text, kind) in enumerate(opts):
@@ -2267,6 +2391,8 @@ class CoposMainWindow(QMainWindow):
         if kind == "counts":
             m = (month or today_iso()[:7]).replace("-", "")
             return f"IN{m}.TXT"
+        if kind == "daily":
+            return "DAILYMOVEMENT.TXT"
         if kind == "tlog":
             d = date or self.db.latest_sale_date()
             yy, mm, dd = d.split("-")
@@ -2282,6 +2408,10 @@ class CoposMainWindow(QMainWindow):
             return self.db.export_pricing_text()
         if kind == "movement":
             return self.db.export_movement_text()
+        if kind == "daily":
+            if self.is_readonly():
+                raise ValueError("Daily Sales Movement export requires CoPOS database mode.")
+            return self.db.export_daily_movement_text(date, date) if date else self.db.export_daily_movement_text()
         if kind == "counts":
             return self.db.export_counts_text(month)
         if kind == "tlog":
@@ -2345,8 +2475,9 @@ class CoposMainWindow(QMainWindow):
         barrow = QHBoxLayout()
         barrow.setSpacing(4)
         kinds = [("recap", "3.1 Recap"), ("dept", "3.2 by Dept"), ("movement", "3.4 Movement"),
-                 ("returns", "3.7 Returns"), ("top", "3.12 Top Items"), ("valuation", "6.5 Valuation"),
-                 ("missing-cost", "8.10.7 Missing Cost"), ("on-sale", "8.10.2 On Sale")]
+                 ("returns", "3.7 Returns"), ("top", "3.12 Top Items"), ("daily", "3.21 Daily Movement"),
+                 ("valuation", "6.5 Valuation"), ("missing-cost", "8.10.7 Missing Cost"),
+                 ("on-sale", "8.10.2 On Sale"), ("reconcile", "10.10 App Audit")]
         for key, text in kinds:
             barrow.addWidget(bar_button(f"[{text}]", lambda kk=key: self.show_reports(kk),
                                         selected=(key == report)))
@@ -2391,6 +2522,13 @@ class CoposMainWindow(QMainWindow):
             text = self.db.department_sales_text(**kwargs)
         elif kind == "movement":
             text = self.db.export_movement_text(today=date_to or None)
+        elif kind == "daily":
+            if self.is_readonly():
+                text = self.db._no_sales_text("Daily Sales (Movement) By Item")
+            else:
+                text = self.db.export_daily_movement_text(date_from or None, date_to or None)
+        elif kind == "reconcile":
+            text = self.reconcile_report_text()
         elif kind == "returns":
             text = self.db.returns_report_text(**kwargs)
         elif kind == "top":
@@ -2407,6 +2545,18 @@ class CoposMainWindow(QMainWindow):
         if self.screen == "reports":
             self.report_text.setPlainText(text)
         return text
+
+    def reconcile_report_text(self) -> str:
+        try:
+            if self.app_source is None:
+                self.app_source = AppCatalogSource(self.app_db_dir)
+            else:
+                self.app_source.reload()
+        except (FileNotFoundError, OSError, ValueError) as exc:
+            return f"APP <-> CoPOS AUDIT unavailable: {exc}\n"
+        app_items = list(self.app_source.list_items())
+        copos_items = [dict(r) for r in self.sim_db.list_items()]
+        return copos_recon.reconcile_text(copos_recon.reconcile_catalogs(app_items, copos_items))
 
     # ------------------------------------------------------------------ 9.1 constants / backup
     def show_constants(self):
@@ -2582,7 +2732,10 @@ class CoposMainWindow(QMainWindow):
         extra_row.addStretch(1)
         self.content_layout.addLayout(extra_row)
         self._set_bar([("Back", self.show_main_menu), ("Main Menu", self.show_main_menu)])
-        self.set_status("11 Help and Resources — F10 on the real CoPOS console shows the same menu map.")
+        extra_lines = ["", "GLOBAL KEY COMMANDS (same on local Qt/Tk + web simulator):"]
+        extra_lines += [f"  {k:<28} {v}" for k, v in copos_ref.GLOBAL_COMMANDS]
+        self.content_layout.addWidget(label("\n".join(extra_lines), FG_DIM, 10, wrap=True))
+        self.set_status("11 Help and Resources — F10 shows help; .v version; .O export filenames; 13 Controller.")
         self.refresh_store_label()
 
     def _show_shortcuts_help(self):

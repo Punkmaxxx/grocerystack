@@ -351,6 +351,64 @@ def _load_single_products_catalog(path: str) -> dict:
             "databases": databases, "rows": rows, "categories": sorted(categories)}
 
 
+def spoilage_store_path(barcode_dir: str) -> str | None:
+    """Find the sibling/local Spoilage Tracker store for expiry-days mapping."""
+    env = os.environ.get("SPOILAGE_STORE")
+    if env:
+        return os.path.abspath(os.path.expanduser(env)) if os.path.exists(os.path.expanduser(env)) else None
+    bdir = os.path.abspath(barcode_dir)
+    app_root = os.path.dirname(bdir) if os.path.isdir(bdir) else os.path.dirname(os.path.dirname(bdir))
+    sandbox = os.path.dirname(app_root)
+    for cand in (
+        os.path.join(app_root, "spoilage.db"),
+        os.path.join(sandbox, "spoilage-tracker", "spoilage.db"),
+        os.path.join(app_root, "spoilage-tracker", "spoilage.db"),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def load_spoilage_expiry_days(barcode_dir: str) -> dict[str, int]:
+    """Expected shelf-life days per UPC from Spoilage Tracker delivery lots.
+
+    Uses expiration_date - recorded_at date for real tracked lots (excluding
+    informational CoPOS daily spoilage markers). Returns a canonical-code map
+    so zero-padded UPCs and plain GTINs resolve the same.
+    """
+    path = spoilage_store_path(barcode_dir)
+    if not path:
+        return {}
+    out: dict[str, int] = {}
+    try:
+        conn = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(expirations)").fetchall()}
+            where = "TRIM(COALESCE(upc,'')) <> '' AND COALESCE(expiration_date,'') <> '' AND COALESCE(recorded_at,'') <> ''"
+            if "entry_mode" in cols:
+                where += " AND COALESCE(entry_mode,'') <> 'spoilage'"
+            if "deleted_at" in cols:
+                where += " AND COALESCE(deleted_at,'') = ''"
+            rows = conn.execute(
+                "SELECT upc, AVG(julianday(date(expiration_date)) - julianday(date(recorded_at))) AS days, COUNT(*) AS n "
+                f"FROM expirations WHERE {where} GROUP BY upc"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    for upc, days, _n in rows:
+        if days is None:
+            continue
+        try:
+            value = int(round(float(days)))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= value <= 3650:
+            out[nz.canonical_code(str(upc))] = value
+    return out
+
+
 def load_local_catalog(barcode_dir: str) -> dict:
     """Read all labeled products DBs under ``barcode_dir``.
 
@@ -443,6 +501,12 @@ def load_local_catalog(barcode_dir: str) -> dict:
             databases.append({"label": label, "file": path, "error": str(exc), "count": 0})
             continue
         databases.append({"label": label, "file": path, "slug": stem, "count": count})
+    expiry = load_spoilage_expiry_days(barcode_dir)
+    if expiry:
+        for row in rows:
+            days = expiry.get(row.get("canonical_key") or "")
+            if days:
+                row["expiry_days"] = days
     return {"backend": "barcode_inventory", "database_files": ordered_paths,
             "databases": databases, "rows": rows, "categories": sorted(categories)}
 
@@ -589,7 +653,7 @@ def build_export_rows(mapping: MappingConfig, catalog: dict) -> dict:
             "taxable": nz.yn(mapping.data.get("default_taxable", "N"), "N"),
             "shelf_tags": nz.yn(mapping.data.get("default_shelf_tags", "Y"), "Y"),
             "receipt_desc": nz.receipt_description(desc),
-            "expiry_days": str(mapping.data.get("default_expiry_days", "") or ""),
+            "expiry_days": (str(int(r["expiry_days"])) if nz.parse_number(r.get("expiry_days")) not in (None, 0) else str(mapping.data.get("default_expiry_days", "") or "")),
             "qty_on_hand": str(int(r.get("qty", 0)) if (r.get("qty") or 0) >= 0 else 0),
             "active": "Y",
             "date_added": nz.format_date_us((r.get("created_at") or "")[:10]),

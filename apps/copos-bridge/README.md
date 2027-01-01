@@ -3,9 +3,18 @@
 A reciprocity toolkit between the product data you collect in
 [barcode-inventory](https://github.com/YOUR-ORG/barcode-inventory) /
 [spoilage-tracker](https://github.com/YOUR-ORG/spoilage-tracker) and the
-CoPOS point-of-sale system used at the store. (Product catalog conversion is
-implemented now; mapping spoilage expiration lots onto CoPOS is on the roadmap
-— CoPOS items only carry a `Default # Expiration Days` field.)
+CoPOS point-of-sale system used at the store. Spoilage Tracker delivery lots
+also feed each item's `Default # Expiration Days` on export (per-UPC
+`expiration_date - recorded_at`, mapping default as fallback); informational
+CoPOS spoilage markers are excluded.
+
+**New compatibility surface (2026-12-31):** the clean-room simulator now
+produces **3.21 Daily Sales (Movement) By Item** exports (`DAILYMOVEMENT.TXT`)
+in this bridge's 43-column movement-report layout, on desktop and web, so the
+daily movement deduction path can be exercised from the simulator; the
+simulator's **10.10 App ↔ CoPOS Catalog Audit** report highlights app-only
+items, CoPOS-only movers and cost/SRP/description mismatches using the same
+exact + PLU-alias matching as this bridge.
 
 Two directions, one app:
 

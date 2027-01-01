@@ -3,7 +3,7 @@ import { json, apiError, readJson, nowIso, slugify, nextRev } from "./util.js";
 import { logActivity, actorLabel } from "./users.js";
 import { changedUpdateFields, mergeFieldMeta } from "./fields.js";
 import {
-  cleanText, parseNumber, effectiveCategoryMapping,
+  cleanText, parseNumber, effectiveCategoryMapping, canonicalCode,
 } from "../public/co-pos/lib/format.js";
 import {
   parseCoposItemsFromRows, buildImportPlan, resolveFieldSelection,
@@ -36,6 +36,23 @@ export async function loadBridgeCatalog(env) {
     created_at: d.created_at || "", updated_at: d.updated_at || "",
   }));
   const dbLabel = new Map(databases.map((d) => [d.slug, d.label]));
+  let expiryDays = new Map();
+  try {
+    const expRes = await env.DB.prepare(
+      `SELECT upc, AVG(julianday(date(expiration_date)) - julianday(date(recorded_at))) AS days
+         FROM expirations
+        WHERE TRIM(COALESCE(upc,'')) <> '' AND COALESCE(expiration_date,'') <> ''
+          AND COALESCE(recorded_at,'') <> '' AND COALESCE(entry_mode,'') <> 'spoilage'
+        GROUP BY upc`
+    ).all();
+    for (const r of expRes.results || []) {
+      const v = Math.round(Number(r.days));
+      if (Number.isFinite(v) && v >= 1 && v <= 3650) {
+        expiryDays.set(String(r.upc), v);
+        expiryDays.set(canonicalCode(String(r.upc)), v);
+      }
+    }
+  } catch (_) { expiryDays = new Map(); }
   const products = (prodRes.results || []).map((p) => ({
     db_slug: p.db_slug, source_db: p.source_db || dbLabel.get(p.db_slug) || p.db_slug,
     upc: p.upc, title: p.title || "", brand: p.brand || "", vendor: p.vendor || "",
@@ -48,6 +65,7 @@ export async function loadBridgeCatalog(env) {
     lookup_status: p.lookup_status || "not_found", lookup_sources: p.lookup_sources || "",
     rev: Number(p.rev || 0), updated_at: p.updated_at || "", created_at: p.created_at || "",
     field_updates: p.field_updates || "{}",
+    expiry_days: expiryDays.get(p.upc) ?? expiryDays.get(canonicalCode(p.upc)) ?? null,
   }));
   const catRes = await env.DB.prepare(
     `SELECT name FROM inventory_categories WHERE deleted = 0

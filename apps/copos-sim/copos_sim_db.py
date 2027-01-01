@@ -1043,6 +1043,111 @@ class CoPOSSim:
             })
         return codec.write_table_text(codec.MOVEMENT_COLUMNS, rows, header=True)
 
+    def export_daily_movement_text(self, date_from: str | None = None,
+                                   date_to: str | None = None) -> str:
+        """Export CoPOS Option 3.21 Daily Sales (Movement) By Item text.
+
+        Clean-room simulator report: Qty Sold comes from net non-voided sales
+        lines in the period; the simulator has no markdown/waste stream so Qty
+        Spoiled is 0. The layout is intentionally parseable by
+        ``copos-bridge/copos_formats.parse_daily_movement_report`` so the
+        bridge daily stock/spoilage deduction can be exercised end to end.
+        """
+        to = parse_date_iso(date_to) or parse_date_iso(date_from) or today_iso()
+        frm = parse_date_iso(date_from) or to
+        if frm > to:
+            raise ValueError("Daily movement From Date is after Thru Date.")
+        stats_rows = self.conn.execute(
+            """SELECT l.item_code,
+                      COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS qty,
+                      COALESCE(MAX(l.sale_date), '') AS last_date
+                 FROM sales_lines l
+                 JOIN sales_headers h
+                   ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+                  AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+                WHERE l.sale_date >= ? AND l.sale_date <= ?
+                  AND COALESCE(h.void_flag,'') NOT IN ('Y','V')
+                GROUP BY l.item_code""", (frm, to)).fetchall()
+        stats = {r["item_code"]: r for r in stats_rows}
+        items = {r["code"]: r for r in self.conn.execute("SELECT * FROM items ORDER BY code").fetchall()}
+        rows = []
+        total_qty = 0.0
+        total_sales = 0.0
+        total_cogs = 0.0
+        for code in sorted(set(stats) | set(items)):
+            st = stats.get(code)
+            qty = float(st["qty"] or 0) if st else 0.0
+            if abs(qty) < 1e-9:
+                continue
+            item = items.get(code)
+            if item is None:
+                continue
+            cost = float(item["unit_cost"] or 0)
+            srp = float(item["unit_srp"] or 0)
+            revenue = qty * srp
+            cogs = qty * cost
+            gp = revenue - cogs
+            achieved = (gp / revenue * 100) if revenue else 0.0
+            applied = item["margin"]
+            if applied is None and srp:
+                applied = (srp - cost) / srp * 100
+            row = {k: "" for k, _ in codec.DAILY_MOVEMENT_COLUMNS}
+            row.update({
+                "code": code,
+                "description": item["description"] or "",
+                "brand": item["brand_code"] or "",
+                "pack_size": item["pack_size"] or "",
+                "vendor_code": item["vendor_code"] or "",
+                "vendor_sku": item["vendor_sku"] or "",
+                "category_code": item["category_code"] or "",
+                "department": item["department"] or "",
+                "item_location": item["location"] or "",
+                "current_unit_srp": _fmt_money(item["unit_srp"]),
+                "current_unit_cost": _fmt_money(item["unit_cost"]),
+                "applied_margin": _fmt_num(applied),
+                "avg_srp": _fmt_money(srp if abs(qty) > 0 else None),
+                "avg_cost": _fmt_money(cost if abs(qty) > 0 else None),
+                "qty_sold": _fmt_num(qty),
+                "qty_sold_on_sale": "",
+                "total_srp": f"{revenue:.2f}",
+                "total_cogs": f"{cogs:.2f}",
+                "gross_profit": f"{gp:.2f}",
+                "gross_profit_regular": f"{gp:.2f}",
+                "gross_profit_on_sale": "0.00",
+                "achieved_margin": f"{achieved:.1f}",
+                "member_avg_srp": "", "member_qty_sold": "", "member_total_srp": "",
+                "member_total_cogs": "", "member_gross_profit": "", "member_achieved_margin": "",
+                "non_member_avg_srp": "", "non_member_qty_sold": "", "non_member_total_srp": "",
+                "non_member_total_cogs": "", "non_member_gross_profit": "", "non_member_achieved_margin": "",
+                "last_sold_on": us_date((st["last_date"] if st else "") or ""),
+                "gen_sale_price": _fmt_money(item["sale_price"]),
+                "gen_sale_starts": us_date(item["sale_starts"] or ""),
+                "gen_sale_ends": us_date(item["sale_ends"] or ""),
+                "mo_sale_price": _fmt_money(item["member_sale_price"]),
+                "mo_sale_starts": us_date(item["member_sale_starts"] or ""),
+                "mo_sale_ends": us_date(item["member_sale_ends"] or ""),
+                "qty_low": _fmt_num(item["reorder_level"]),
+                "qty_spoiled": "0",
+                "qty_case": _fmt_num(item["qty_case"]),
+            })
+            rows.append(row)
+            total_qty += qty
+            total_sales += revenue
+            total_cogs += cogs
+        preamble = [
+            "CoPOS Option 3.21 — Daily Sales (Movement) By Item (clean-room simulator export)",
+            "Source Daily Sales (Movement) By Item",
+            f"Created On {us_date(today_iso())} 12:00:00 PM",
+            "Sorted By Item Code",
+            f"From Date {us_date(frm)}",
+            f"Thru Date {us_date(to)}",
+            "Use: Units",
+            f"#Sold {_fmt_num(total_qty)}",
+            f"$Sold {total_sales:.2f}",
+            f"$Cost {total_cogs:.2f}",
+        ]
+        return codec.write_table_text(codec.DAILY_MOVEMENT_COLUMNS, rows, preamble=preamble, header=True)
+
     def export_counts_text(self, month: str | None = None, snapshot: bool = True) -> str:
         month = month or today_iso()[:7]
         ts = now_iso()

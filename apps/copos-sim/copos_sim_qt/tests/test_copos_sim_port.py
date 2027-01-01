@@ -222,7 +222,7 @@ class MenuNavigationTests(PortTestCase):
         self.assertEqual(win.screen, "main_menu")
         self.assertIn("CoPOS - Main Menu", win.header_center.text())
         self.assertIn("Type a menu path", win.status_text)
-        self.assertEqual(len(win.menu_option_buttons), 12)
+        self.assertEqual(len(win.menu_option_buttons), 13)
         self.assertEqual(win.menu_option_buttons[0][0], "1")
         self.assertTrue(win.menu_option_buttons[0][1].text().startswith("*1) Register"))
         self.assertEqual(win.menu_option_buttons[-1][0], "12")
@@ -1241,7 +1241,7 @@ class SystemAndOtherTests(PortTestCase):
         self.assertTrue(win.go_back())
         self.assertEqual(win.screen, "system_menu")
         win.show_system_menu()
-        self.assertEqual(len(win.menu_option_buttons), 4)
+        self.assertEqual(len(win.menu_option_buttons), 12)
         win.show_main_menu()
         self.assertTrue(win.execute_menu_command("9.1"))
         self.assertEqual(win.screen, "constants")
@@ -1430,13 +1430,14 @@ class TkParityFeatureMapTests(PortTestCase):
             "*1) Register", "*2) Receivables (IOUs)", "*3) Reports/Labels/Graphs",
             "*4) Database", "*5) Special Orders", "*6) Inventory/Item", "*7) Membership",
             "*8) Pricing/Margin", "*9) System Maintenance", "*10) Other/Custom/Controller",
-            "*11) Help and Resources", " 12) LOG OUT",
+            "*11) Help and Resources", " 13) Controller (server console)", " 12) LOG OUT",
         ],
         "show_database_menu": [
             "*4.1) ITEM  — add / edit / query / merge / delete",
             "*4.2) ITEM CATEGORY  — add / edit / merge / delete",
             "*4.6) IN-STORE LOCATION  — locations file",
             " 4.7) Units of Sale (EA / LBS / …)",
+            " 4.11) EMPLOYEES — EMPS####.TXT reference",
         ],
         "show_inventory_menu": [
             "*6.1.1) PERIODIC — ENTER MANY COUNTS",
@@ -1446,6 +1447,8 @@ class TkParityFeatureMapTests(PortTestCase):
             " 6.5) INVENTORY VALUATION / STATUS",
             " 6.8) EXPORT ITEMS (ITEMS001.TXT)",
             " 6.9) REPLACE TEXT IN ITEMS",
+            " 6.21) EXPORT ITEMS (ITEMS###.TXT)",
+            " 6.26) IMPORT INGREDIENTS",
             " 6.10) INACTIVATE ITEMS",
         ],
         "show_pricing_menu": [
@@ -1455,18 +1458,38 @@ class TkParityFeatureMapTests(PortTestCase):
             " 8.10.1) INQUIRIES — ITEM PRICES",
             " 8.10.2) INQUIRIES — ITEMS ON SALE",
             " 8.10.7) INQUIRIES — ITEMS MISSING COST",
+            " 8.8.1) CAP / TPR SALE PRICE FILE",
+            " 8.8.2) TPR / TEMPORARY PRICE REDUCTION",
+            " 8.9.8) PROCESS SALE FILES (SA######.TXT)",
+            " 8.9.9) PROCESS PRICE FILES (IPTMP###.TXT)",
         ],
         "show_system_menu": [
             "*9.1) CONFIGURATION — EDIT CONSTANTS",
             "*9.8.1) DATABASE — BACKUP / RESTORE (backup)",
             " 9.8.3) DATABASE — DISK USAGE",
             " 9.10.6) HIDDEN OPTIONS — ITEM COUNT",
+            " 9.4) SERVER DEVICES — 15 stations max",
+            " 9.5) COPOS STATIONS — 100-114",
+            " 9.8) FILE TRANSFER PATHS — C: POS / D: USB",
+            " 9.15) DAILY EXPORT TABLE (USB)",
+            " 9.16) EMAIL EXPORT TABLES (PDF/XLS)",
+            " 9.20) SYSTEM PATH MAP",
+            " 9.22) EXPORT MEMBERS / PAYMENTS (MPMTS)",
+            " 9.24) CUSTOM EXPORTS / IMPORTS",
         ],
         "show_other_menu": [
             "*10.6.1) FILE IMPORT — CoPOS exports / templates",
             "*10.6.2) FILE EXPORT — CoPOS-compatible files",
             "*10.8.1) CALCULATORS — MARGIN / MARKUP",
             "*10.9) DEPARTMENT LIST",
+            " 10.10) APP <-> CoPOS CATALOG AUDIT (clean-room)",
+            " 10.5) CoSAT — laptop inventory/remote register",
+            " 10.14) REMOTE REGISTER / WEIGH STATION",
+            " 10.17) RENAME SALES / PRICING FILES",
+            " 10.20) VIEW CONTROLLER STATUS",
+            " 10.28) VIEW CONTROLLER CHANNEL STATUS",
+            " 10.30) VIEW LIST OF FILES ON USB",
+            " 10.31) CoPOS COMPANION",
         ],
     }
     UPSTREAM_SCREEN_BARS = {
@@ -1650,6 +1673,42 @@ class TkParityFeatureMapTests(PortTestCase):
             self.assertIsNone(win.backup_clicked())
             self.assertEqual(mock_dlg.call_args[0][2], "ITEMS001-backup.db")
 
+
+    def test_reference_screens_global_commands_controller_and_new_reports(self):
+        app_dir = make_app_db_dir(self.tmp)
+        win = self.make_window(app_db_dir=app_dir)
+        self.assertTrue(win.execute_menu_command(".v"))
+        self.assertEqual(win.screen, "reference")
+        self.assertEqual(win._reference_code, ".v")
+        self.assertIn("4.4", win._reference_text(".v")[2])
+        self.assertTrue(win.execute_menu_command(".o"))
+        self.assertEqual(win._reference_code, "11.10")
+        self.assertTrue(win.execute_menu_command("on"))
+        self.assertEqual(win._reference_code, "on")
+        self.assertTrue(win.execute_menu_command("9.8"))
+        self.assertEqual(win._reference_code, "9.8")
+        self.assertTrue(win.execute_menu_command("10.20"))
+        self.assertEqual(win._reference_code, "10.20")
+        self.assertTrue(win.execute_menu_command("13"))
+        self.assertEqual(win.screen, "controller")
+        self.assertIn("13.1", win._menu_dispatch)
+        self.assertIn("13.6", win._menu_dispatch)
+        self.assertTrue(win.execute_menu_command("13.1"))
+        self.assertEqual(win.screen, "reference")
+        self.assertEqual(win._reference_code, "13.1")
+        self.assertTrue(win.go_back())
+        self.assertEqual(win.screen, "controller")
+        self.assertTrue(win.execute_menu_command("10.10"))
+        self.assertEqual(win.screen, "reports")
+        self.assertEqual(win._report_kind, "reconcile")
+        self.assertIn("CLEAN-ROOM APP INVENTORY", win.report_text.toPlainText())
+        win.show_main_menu()
+        self.assertTrue(win.execute_menu_command("3.21"))
+        self.assertEqual(win.screen, "reports")
+        self.assertEqual(win._report_kind, "daily")
+        self.assertIn("Daily Sales (Movement) By Item", win.report_text.toPlainText())
+        win.show_main_menu()
+        self.assertFalse(win.execute_menu_command("bogus"))
 
 class SortingHelperTests(unittest.TestCase):
     def test_sort_helpers_toggle_blanks_and_numeric_parsing(self):

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { handleBridgeLookup } from "../src/copos_lookup.js";
+import { handleBridgeCatalog } from "../src/copos_bridge.js";
 import { coposLookupCandidate, coposApplyPlan, lookupFieldSpecs, normalizeCoposItem } from "../public/co-pos/lib/plan.js";
 import { permissionsFor } from "../src/util.js";
 
@@ -343,4 +344,24 @@ test("Bridge lookup endpoint returns CoPOS candidates + current inventory values
   const dataMany = await resMany.json();
   assert.equal(dataMany.items.length, 80);
   assert.equal(dataMany.counts.requested, 80);
+});
+
+
+test("bridge catalog attaches spoilage-derived expiry_days for CoPOS export", async () => {
+  const { env, DB } = seedEnv();
+  DB.exec(`
+    CREATE TABLE expirations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT, expiration_date TEXT, recorded_at TEXT,
+      entry_mode TEXT DEFAULT 'delivery', deleted_at TEXT DEFAULT ''
+    );
+    INSERT INTO expirations(upc,expiration_date,recorded_at,entry_mode) VALUES
+      ('012000161001','2026-01-15','2026-01-01T09:00:00Z','delivery'),
+      ('012000161001','9999-12-31','2026-12-31T09:00:00Z','spoilage');
+  `);
+  const res = await handleBridgeCatalog(env);
+  assert.equal(res.status, 200);
+  const catalog = await res.json();
+  const product = catalog.products.find((p) => p.upc === "012000161001");
+  assert.equal(product.expiry_days, 14);
+  assert.equal(catalog.products.find((p) => p.upc === "012000161002").expiry_days, null);
 });

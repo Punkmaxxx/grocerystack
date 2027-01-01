@@ -4,11 +4,12 @@ import {
   ITEM_KEYS, ITEM_DEFAULTS, cleanText, cleanDescription, parseNumber, yn,
   parseDateIso, formatDateUs, flagYes, categoryCodeFor, categoryDescription,
   guessRandomWeight, canonicalCode, displayUpc, ITEM_COLUMNS, CATEGORY_COLUMNS,
-  PRICING_COLUMNS, MOVEMENT_COLUMNS, TLOG_LAYOUTS, writeTableText,
+  PRICING_COLUMNS, MOVEMENT_COLUMNS, DAILY_MOVEMENT_COLUMNS, TLOG_LAYOUTS, writeTableText,
   sanitizeCell, ITEM_PREAMBLE, CATEGORY_PREAMBLE,
   pluCrossCheckCandidates,
 } from "../public/co-pos/lib/format.js";
 import { loadAppCatalogItems, findAppItem } from "./copos_app_source.js";
+import { reconcileCatalogs, reconcileText } from "../public/co-pos/lib/reconcile.js";
 import { logActivity, actorLabel } from "./users.js";
 
 // D1 table has every item template column except old_code (matches desktop DB).
@@ -791,6 +792,14 @@ export async function handleSimReport(env, url) {
   const today = todayInTZ(env.STORE_TZ || "America/New_York");
   const from = parseDateIso(url.searchParams.get("from") || "") || today;
   const to = parseDateIso(url.searchParams.get("to") || "") || today;
+  if (kind === "reconcile") {
+    const app = await loadAppCatalogItems(env);
+    const rs = await env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all();
+    const result = reconcileCatalogs(app.items, rs.results || []);
+    return json({ kind, source, from, to, summary: result.summary, rows: result.rows,
+      text: reconcileText(result), app_only: result.app_only, copos_only: result.copos_only,
+      movers: result.movers });
+  }
   if (source === "app" && kind !== "valuation" && kind !== "missing-cost" && kind !== "on-sale") {
     return json({ kind, source, from, to, empty: true, rows: [], totals: {},
       message: "App database mode is read-only and has no sales history." });
@@ -971,6 +980,39 @@ export async function handleSimReport(env, url) {
     }));
     return json({ kind, source, from, to, rows });
   }
+  if (kind === "daily") {
+    const res = await env.COPOS_DB.prepare(
+      `SELECT l.item_code,
+              COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS qty,
+              COALESCE(MAX(l.sale_date), '') AS last_date
+         FROM copos_sales_lines l
+         JOIN copos_sales_headers h ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+              AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+        WHERE l.sale_date >= ? AND l.sale_date <= ? AND COALESCE(h.void_flag,'') NOT IN ('V','Y')
+        GROUP BY l.item_code ORDER BY l.item_code COLLATE NOCASE`
+    ).bind(from, to).all();
+    const itemsRes = await env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all();
+    const byCode = new Map((itemsRes.results || []).map((r) => [r.code, r]));
+    const rows = [];
+    for (const st of res.results || []) {
+      const qty = Number(st.qty || 0);
+      if (Math.abs(qty) < 1e-9) continue;
+      const item = byCode.get(st.item_code);
+      if (!item) continue;
+      const cost = Number(item.unit_cost || 0), srp = Number(item.unit_srp || 0);
+      const totalSrp = qty * srp, cogs = qty * cost, gp = totalSrp - cogs;
+      rows.push({
+        item_code: item.code, description: item.description || "",
+        category_code: item.category_code || "", department: item.department || "",
+        qty_sold: round2(qty), qty_spoiled: 0,
+        unit_srp: round2(srp), unit_cost: round2(cost),
+        total_srp: round2(totalSrp), total_cogs: round2(cogs), gross_profit: round2(gp),
+        last_sold_on: st.last_date || "",
+      });
+    }
+    return json({ kind, source, from, to, rows,
+      summary: { items: rows.length, qty_sold: round2(rows.reduce((a, r) => a + r.qty_sold, 0)) } });
+  }
   if (kind === "movement") {
     const anchor = to || todayInTZ(env.STORE_TZ || "America/New_York");
     const shift = (days) => {
@@ -1099,7 +1141,7 @@ export async function handleSimExport(request, env, url, auth) {
   let itemsRows = [];
   let categoryRows = [];
   if (source === "app") {
-    if (kind === "counts" || kind === "movement" || kind === "tlog") {
+    if (kind === "counts" || kind === "movement" || kind === "daily" || kind === "tlog") {
       return apiError("read_only", "This export requires CoPOS database mode.", 403);
     }
     const app = await loadAppCatalogItems(env);
@@ -1193,6 +1235,69 @@ export async function handleSimExport(request, env, url, auth) {
       };
     });
     text = writeTableText(MOVEMENT_COLUMNS, rows, { preamble: [] });
+  } else if (kind === "daily") {
+    const today = todayInTZ(env.STORE_TZ || "America/New_York");
+    const to = parseDateIso(url.searchParams.get("to") || "") || today;
+    const from = parseDateIso(url.searchParams.get("from") || "") || to;
+    filename = "DAILYMOVEMENT.TXT";
+    const statsRes = await env.COPOS_DB.prepare(
+      `SELECT l.item_code,
+              COALESCE(SUM(CASE WHEN l.txn_type='S' THEN l.qty ELSE -l.qty END), 0) AS qty,
+              COALESCE(MAX(l.sale_date), '') AS last_date
+         FROM copos_sales_lines l
+         JOIN copos_sales_headers h ON h.txn_type=l.txn_type AND h.sale_date=l.sale_date
+              AND h.txn_no=l.txn_no AND h.register_no=l.register_no
+        WHERE l.sale_date >= ? AND l.sale_date <= ? AND COALESCE(h.void_flag,'') NOT IN ('V','Y')
+        GROUP BY l.item_code`
+    ).bind(from, to).all();
+    const stats = new Map((statsRes.results || []).map((r) => [r.item_code, r]));
+    const byCode = new Map((itemsRows || []).map((r) => [r.code, r]));
+    const rows = [];
+    let totalQty = 0, totalSales = 0, totalCogs = 0;
+    for (const code of [...new Set([...stats.keys(), ...byCode.keys()])].sort()) {
+      const st = stats.get(code);
+      const qty = Number(st?.qty || 0);
+      if (Math.abs(qty) < 1e-9) continue;
+      const item = byCode.get(code);
+      if (!item) continue;
+      const cost = Number(item.unit_cost || 0), srp = Number(item.unit_srp || 0);
+      const revenue = qty * srp, cogs = qty * cost, gp = revenue - cogs;
+      const achieved = revenue ? gp / revenue * 100 : 0;
+      let applied = item.margin;
+      if (applied === null || applied === undefined) applied = srp ? (srp - cost) / srp * 100 : 0;
+      const row = Object.fromEntries(DAILY_MOVEMENT_COLUMNS.map(([k]) => [k, ""]));
+      Object.assign(row, {
+        code, description: item.description || "", brand: item.brand_code || "",
+        pack_size: item.pack_size || "", vendor_code: item.vendor_code || "",
+        vendor_sku: item.vendor_sku || "", category_code: item.category_code || "",
+        department: item.department || "", item_location: item.location || "",
+        current_unit_srp: fmtMoney(item.unit_srp), current_unit_cost: fmtMoney(item.unit_cost),
+        applied_margin: fmtNum(applied), avg_srp: fmtMoney(srp), avg_cost: fmtMoney(cost),
+        qty_sold: fmtNum(qty), qty_sold_on_sale: "", total_srp: revenue.toFixed(2),
+        total_cogs: cogs.toFixed(2), gross_profit: gp.toFixed(2),
+        gross_profit_regular: gp.toFixed(2), gross_profit_on_sale: "0.00",
+        achieved_margin: achieved.toFixed(1), last_sold_on: formatDateUs(st?.last_date || ""),
+        gen_sale_price: fmtMoney(item.sale_price),
+        gen_sale_starts: formatDateUs(item.sale_starts || ""),
+        gen_sale_ends: formatDateUs(item.sale_ends || ""),
+        mo_sale_price: fmtMoney(item.member_sale_price),
+        mo_sale_starts: formatDateUs(item.member_sale_starts || ""),
+        mo_sale_ends: formatDateUs(item.member_sale_ends || ""),
+        qty_low: fmtNum(item.reorder_level), qty_spoiled: "0", qty_case: fmtNum(item.qty_case),
+      });
+      rows.push(row);
+      totalQty += qty; totalSales += revenue; totalCogs += cogs;
+    }
+    const preamble = [
+      "CoPOS Option 3.21 — Daily Sales (Movement) By Item (clean-room web simulator export)",
+      "Source Daily Sales (Movement) By Item",
+      `Created On ${formatDateUs(today)} 12:00:00 PM`,
+      "Sorted By Item Code",
+      `From Date ${formatDateUs(from)}`, `Thru Date ${formatDateUs(to)}`,
+      "Use: Units", `#Sold ${fmtNum(totalQty)}`, `$Sold ${totalSales.toFixed(2)}`,
+      `$Cost ${totalCogs.toFixed(2)}`,
+    ];
+    text = writeTableText(DAILY_MOVEMENT_COLUMNS, rows, { preamble });
   } else if (kind === "tlog") {
     const wanted = parseDateIso(url.searchParams.get("date") || "");
     let saleDate = wanted;

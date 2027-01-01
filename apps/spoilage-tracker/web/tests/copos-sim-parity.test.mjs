@@ -233,3 +233,39 @@ test("web simulator merge items/categories, replace text, departments and backup
   assert.equal((await handleSimMergeItems(req({ source_code: "012000161001", target_code: "099999999999" }), env, READONLY)).status, 403);
   assert.equal((await handleSimMergeCategories(req({ source_code: "CAT1", target_code: "CAT1" }), env, ADMIN)).status, 400);
 });
+
+
+test("web simulator 3.21 daily movement report/export and app-mode guard", async () => {
+  const env = setupEnv();
+  const sale = await handleSimSale(req({
+    txn_type: "S", sale_date: "2026-12-28", tender: "cash",
+    lines: [{ code: "012000161001", qty: 2 }],
+  }), env, ADMIN);
+  assert.equal(sale.status, 201);
+  const report = await (await handleSimReport(env, new URL(
+    "https://x.test/api/copos/sim/report?kind=daily&source=copos&from=2026-12-28&to=2026-12-28"))).json();
+  assert.equal(report.kind, "daily");
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.rows[0].item_code, "012000161001");
+  assert.equal(Number(report.rows[0].qty_sold), 2);
+  assert.equal(Number(report.rows[0].qty_spoiled), 0);
+
+  const exportUrl = new URL("https://x.test/api/copos/sim/export?kind=daily&source=copos&from=2026-12-28&to=2026-12-28");
+  const exportReq = new Request(exportUrl.toString());
+  const daily = await handleSimExport(exportReq, env, exportUrl, ADMIN);
+  assert.equal(daily.status, 200);
+  assert.match(daily.headers.get("content-disposition") || "", /DAILYMOVEMENT\.TXT/);
+  const text = await daily.text();
+  assert.match(text, /Daily Sales \(Movement\) By Item/);
+  assert.match(text, /From Date 12\/28\/2026/);
+  assert.match(text, /Qty Sold/);
+  assert.match(text, /Qty Spoiled/);
+  assert.match(text, /012000161001/);
+
+  const appReport = await (await handleSimReport(env, new URL(
+    "https://x.test/api/copos/sim/report?kind=daily&source=app&from=2026-12-28&to=2026-12-28"))).json();
+  assert.equal(appReport.empty, true);
+  const appExportUrl = new URL("https://x.test/api/copos/sim/export?kind=daily&source=app");
+  const blocked = await handleSimExport(new Request(appExportUrl.toString()), env, appExportUrl, ADMIN);
+  assert.equal(blocked.status, 403);
+});

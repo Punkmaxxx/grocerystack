@@ -17,6 +17,13 @@ choice bar at the bottom.
 Desktop entry point: `sim_app.py` (PySide6 by default; legacy Tk via
 `--legacy-tk` / `GROCERY_UI=tk`); CLI companion `copos_sim_cli.py`.
 
+## CoPOS 4.4 reference pages + key commands + two-system audit (2026-12-31)
+
+- **Same key commands on local Qt, local Tk and web:** `F10` Help, `.v` Version/License, `.o` export filenames, `ON` signed-on/station status, `13` / `controller` / `Ctrl+Alt+F2` Controller (server console), `.q`/`12` log out. Typing a CoPOS option path such as `9.8`, `10.20`, `13.1` opens the matching screen from any prompt.
+- **Public reference pages** (clean-room, from the CoPOS 4.4 public corpus snapshot — no vendor files bundled, no live server/network touched): 4.11 employees, 6.21 export items, 6.26 ingredients, 8.8.1/8.8.2 TPR, 8.9.8/8.9.9 sale/price file processing, 9.4 devices, 9.5 stations 100-114, 9.8 paths/USB, 9.15 daily export table, 9.16 email export tables, 9.20 path map, 9.22 MPMTS, 9.24 custom templates, 10.5 CoSAT, 10.14 remote register, 10.17 rename files, 10.20 controller status, 10.28 channel #115, 10.30 USB list, 10.31 Companion, 11.10 export filenames, 13.1-13.6 Controller.
+- **3.21 Daily Sales (Movement) By Item** export (`DAILYMOVEMENT.TXT`) on local and web, in the bridge's 43-column movement format (net Qty Sold; Qty Spoiled 0 without a waste stream). Local CLI: `export daily --from-date 2026-12-19 --to-date 2026-12-19`.
+- **10.10 App ↔ CoPOS Catalog Audit** report compares App source vs CoPOS items (exact + PLU aliases): app-only items, CoPOS-only items/movers, cost/SRP/description mismatches — each with the existing bridge/Populate next step. Works read-only in App mode.
+
 ## PySide6 desktop UI (default)
 
 `sim_app.py` launches the PySide6 (Qt 6 Widgets) port in `copos_sim_qt/` by

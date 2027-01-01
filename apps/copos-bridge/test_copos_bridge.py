@@ -3329,3 +3329,50 @@ class TestAmendGui(unittest.TestCase):
                 old_yes, old_info, old_err)
             app.destroy()
 
+
+class SpoilageExpiryExportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir)
+        make_products_db(os.path.join(self.bdir, "chips.db"), [
+            {"upc": "012000161001", "title": "Chips", "srp": 3.0, "cost": 2.0, "category": "Chips"}])
+        self.spoilage = os.path.join(self.tmp, "spoilage.db")
+        conn = sqlite3.connect(self.spoilage)
+        conn.executescript("""
+            CREATE TABLE expirations (id INTEGER PRIMARY KEY, upc TEXT, expiration_date TEXT,
+                recorded_at TEXT, entry_mode TEXT DEFAULT 'delivery', deleted_at TEXT DEFAULT '');
+        """)
+        conn.execute("INSERT INTO expirations(upc,expiration_date,recorded_at,entry_mode) VALUES(?,?,?,?)",
+                     ("012000161001", "2026-01-15", "2026-01-01T10:00:00+00:00", "delivery"))
+        conn.execute("INSERT INTO expirations(upc,expiration_date,recorded_at,entry_mode) VALUES(?,?,?,?)",
+                     ("012000161001", "9999-12-31", "2026-12-31T10:00:00+00:00", "spoilage"))
+        conn.commit(); conn.close()
+        self.old_env = os.environ.get("SPOILAGE_STORE")
+        os.environ["SPOILAGE_STORE"] = self.spoilage
+
+    def tearDown(self):
+        if self.old_env is None:
+            os.environ.pop("SPOILAGE_STORE", None)
+        else:
+            os.environ["SPOILAGE_STORE"] = self.old_env
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_spoilage_delivery_lots_fill_copos_expiry_days(self):
+        catalog = tr.load_local_catalog(self.bdir)
+        self.assertEqual(catalog["rows"][0]["expiry_days"], 14)
+        built = tr.build_export_rows(tr.MappingConfig(None), catalog)
+        self.assertEqual(built["items"][0]["expiry_days"], "14")
+        # informational CoPOS spoilage markers do not distort shelf life
+        self.assertEqual(tr.load_spoilage_expiry_days(self.bdir), {"00012000161001": 14})
+
+    def test_mapping_default_used_when_no_spoilage_lot(self):
+        os.environ.pop("SPOILAGE_STORE", None)
+        os.remove(self.spoilage)  # no sibling spoilage.db -> mapping default applies
+        catalog = tr.load_local_catalog(self.bdir)
+        self.assertNotIn("expiry_days", catalog["rows"][0])
+        mp = tr.MappingConfig(None)
+        mp.data["default_expiry_days"] = "30"
+        built = tr.build_export_rows(mp, catalog)
+        self.assertEqual(built["items"][0]["expiry_days"], "30")
+

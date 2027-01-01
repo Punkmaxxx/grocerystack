@@ -2139,5 +2139,71 @@ class AuditHardeningTests(TempDBTestCase):
         self.assertIn("idx_sales_lines_item_date", names)
         self.assertIn("idx_sales_lines_date", names)
 
+
+
+class CoPOSFidelityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="copos-fidelity-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.sim = CoPOSSim(os.path.join(self.tmp, "sim.db"))
+        self.addCleanup(self.sim.close)
+        self.sim.seed_dirty_demo(today="2026-12-19")
+
+    def test_daily_movement_export_321_contains_sold_and_spoiled_columns(self):
+        item = self.sim.list_items()[0]
+        self.sim.register_sale([(item["code"], 1.5)], tender="cash", sale_date="2026-12-19")
+        text = self.sim.export_daily_movement_text("2026-12-19", "2026-12-19")
+        self.assertIn("Daily Sales (Movement) By Item", text)
+        self.assertIn("From Date 12/19/2026", text)
+        self.assertIn("Thru Date 12/19/2026", text)
+        self.assertIn("Qty Sold", text)
+        self.assertIn("Qty Spoiled", text)
+        self.assertIn(item["code"], text)
+        with self.assertRaises(ValueError):
+            self.sim.export_daily_movement_text("2026-12-20", "2026-12-19")
+
+    def test_reference_screens_version_controller_and_signed_on(self):
+        import copos_reference as ref
+        for code in ("9.4", "9.5", "9.8", "9.15", "9.16", "9.20", "9.22", "9.24",
+                     "10.5", "10.14", "10.17", "10.20", "10.28", "10.30", "10.31",
+                     "13.1", "13.2", "13.3", "13.4", "13.5", "13.6",
+                     "4.11", "6.21", "6.26", "8.8.1", "8.8.2", "8.9.8", "8.9.9", "11.10"):
+            title, body = ref.reference_screen(code)
+            self.assertTrue(title and body, code)
+        self.assertIn("4.4", ref.version_text())
+        self.assertIn("N2", ref.controller_status_text("Test Store", 12, 3))
+        self.assertIn("100-114", ref.controller_status_text("Test Store"))
+        self.assertIn("device #115", ref.controller_status_text("Test Store"))
+        signed = ref.signed_on_text("Test Store")
+        self.assertIn("Login name: ON", signed)
+        self.assertIn("100-114", signed)
+        self.assertTrue(any(k == ".v" for k, _ in ref.GLOBAL_COMMANDS))
+        self.assertTrue(any(k == ".O" for k, _ in ref.GLOBAL_COMMANDS))
+
+    def test_reconcile_plu_alias_and_value_mismatches(self):
+        import copos_reconcile as rec
+        app = [
+            {"code": "000000506670", "description": "Apricot Preserves", "unit_cost": 1.0, "unit_srp": 2.0},
+            {"code": "111111111111", "description": "Only App", "unit_cost": 1.0, "unit_srp": 2.0},
+        ]
+        copos = [
+            {"code": "50667", "description": "Apricot Preserves", "unit_cost": 1.5, "unit_srp": 2.2,
+             "active": "Y", "sales_6mo": 5},
+            {"code": "999", "description": "Only CoPOS", "active": "Y", "sales_6mo": 12},
+        ]
+        result = rec.reconcile_catalogs(app, copos)
+        s = result["summary"]
+        self.assertEqual(s["matched"], 1)
+        self.assertEqual(s["plu_matches"], 1)
+        self.assertEqual(s["cost_mismatch"], 1)
+        self.assertEqual(s["srp_mismatch"], 1)
+        self.assertEqual(s["app_only"], 1)
+        self.assertEqual(s["copos_only"], 1)
+        self.assertEqual(s["copos_movers_only"], 1)
+        text = rec.reconcile_text(result)
+        self.assertIn("CLEAN-ROOM APP INVENTORY", text)
+        self.assertIn("APP ITEMS MISSING FROM CoPOS", text)
+        self.assertIn("CoPOS MOVERS MISSING FROM APP", text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

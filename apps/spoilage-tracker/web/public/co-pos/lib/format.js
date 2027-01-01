@@ -956,7 +956,7 @@ export function buildCoposExport(catalogInput, mappingInput = {}, options = {}) 
       ebt_eligible: yn(defaults.default_ebt, "Y"), discountable: yn(defaults.default_discountable, "Y"),
       taxable: yn(defaults.default_taxable, "N"), shelf_tags: yn(defaults.default_shelf_tags, "Y"),
       receipt_desc: receiptDescription(desc),
-      expiry_days: String(defaults.default_expiry_days ?? ""),
+      expiry_days: (Number(r.expiry_days) > 0 ? String(Math.round(Number(r.expiry_days))) : String(defaults.default_expiry_days ?? "")),
       qty_on_hand: String(Math.max(0, Math.trunc(r.qty || 0))),
       active: "Y",
       date_added: formatDateUs(String(r.created_at || "").slice(0, 10)),

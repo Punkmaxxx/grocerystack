@@ -131,13 +131,35 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s apps/barcode-
 (cd apps/spoilage-tracker/web && node --test tests/*.test.mjs)
 ```
 
-Snapshot test results (2026-12-30): data/Tk — inventory 185/185, spoilage 74/74, copos-sim
-44/44, copos-bridge 72/72 (9 skipped); PySide6 — inventory_qt 199/199 (slim 178/178),
-spoilage_qt 59/59 (slim 59/59), copos_sim_qt 39/39, copos_bridge_qt 42/42, suiteqt 54/54 per
-app (barcode-inventory 55/55); web 168/168 (slim web 120/120) (includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched — daily movement taking sold units from shelf stock first via the current spoilage shelf/back split then backstock, and movement matching preferring the proper aisle database over stale Default duplicates so every aisle database can go negative; plus mode-toggle/single-Cancel check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared light/dark/system
-theme, desktop-congruent compact headers + dropdown toolbars, quick filters,
-spoilage dashboard cards, multi-select bulk actions; web shell bumped to `spoilage-tracker-shell-v82`; duplicates UI gains multi-select delete with an aisle-first keeper default, movement Default-new checks PLU aliases across every aisle database, unknown-product scans open the Barcode Inventory quick-add handoff (choose database → confirm → qty-0 placeholder + automatic lookup → land on chosen database, no item edit dialog), and per-user permission toggles/overrides (migration 0024) are enforced across web + desktop) — all
-passing after sanitization. Snapshot refreshed to upstream spoilage-tracker `bab950a`, copos-bridge `b8be9d8`, barcode-inventory `c3689a8`, copos-sim `3b6f8e0`, and pyside6-conversion `af2d492` (quick-add handoff, granular permissions + migration 0024, alphabetical dropdowns).
+Snapshot test results (2026-12-31): data/Tk — inventory 185/185, spoilage 74/74, copos-sim
+47/47, copos-bridge 74/74 (9 skipped) + integration 1/1; PySide6 — inventory_qt 199/199
+(slim 178/178), spoilage_qt 59/59 (slim 59/59), copos_sim_qt 40/40, copos_bridge_qt 42/42,
+suiteqt 54/54 per app (barcode-inventory 55/55); web 173/173 (slim web 120/120)
+(includes the web-only **Back-stocker** mode — scan → answer **How many did you stock on
+the shelf?** → backstock drops by that amount, totals fixed, Barcode Inventory untouched —
+daily movement taking sold units from shelf stock first via the current spoilage shelf/back
+split then backstock, and movement matching preferring the proper aisle database over stale
+Default duplicates so every aisle database can go negative; plus mode-toggle/single-Cancel
+check-layout + FEFO back-stock move/undo API tests; `tests/ui-parity.test.mjs`: shared
+light/dark/system theme, desktop-congruent compact headers + dropdown toolbars, quick
+filters, spoilage dashboard cards, multi-select bulk actions; web shell bumped to
+`spoilage-tracker-shell-v83`; duplicates UI gains multi-select delete with an aisle-first
+keeper default, movement Default-new checks PLU aliases across every aisle database,
+unknown-product scans open the Barcode Inventory quick-add handoff (choose database →
+confirm → qty-0 placeholder + automatic lookup → land on chosen database, no item edit
+dialog), and per-user permission toggles/overrides (migration 0024) are enforced across web
++ desktop; **CoPOS 4.4 fidelity (+2026-12-31):** local Qt/Tk and web simulators share the
+same key commands (`F10` Help, `.v` Version, `.o` export filenames, `ON` signed-on/status,
+`13`/`controller`/`Ctrl+Alt+F2` Controller, `.q` logout), 33 clean-room public reference
+screens, **3.21 Daily Sales Movement** report/export (`DAILYMOVEMENT.TXT`, 43-column
+movement layout consumed by `parse_daily_movement_report`), and **10.10 App↔CoPOS Catalog
+Audit**; CoPOS Bridge fills `Default # Expiration Days` from Spoilage delivery lots with
+mapping fallback; all desktop/bridge CoPOS changes are in the snapshot) — all passing
+after sanitization. Snapshot refreshed to upstream spoilage-tracker `c7b92e4`,
+copos-bridge `1675195`, barcode-inventory `c3689a8`, copos-sim `bc95d64`, and
+pyside6-conversion `af2d492` (CoPOS 4.4 reference/key-command/daily-movement/audit fidelity,
+spoilage expiry-day export, quick-add handoff, granular permissions + migration 0024,
+alphabetical dropdowns).
 
 ## License
 
