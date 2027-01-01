@@ -1,5 +1,8 @@
 # CoPOS Bridge
 
+**Architecture note:** CoPOS has no working inventory; it tracks sales and spoilage movement, while Barcode Inventory provides real-world counts and Spoilage Tracker owns shelf/back lot detail. Count files/snapshots are reference checks or receive an `INYYYYMM.TXT` export from Barcode Inventory; item-import **Qty (QOH)** is reference-only and unchecked by default.
+
+
 A reciprocity toolkit between the product data you collect in
 [barcode-inventory](https://github.com/YOUR-ORG/barcode-inventory) /
 [spoilage-tracker](https://github.com/YOUR-ORG/spoilage-tracker) and the

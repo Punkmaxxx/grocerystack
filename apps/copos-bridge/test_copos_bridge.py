@@ -1594,8 +1594,10 @@ class GuiTests(unittest.TestCase):
                                    store_path=self.store)
         try:
             self._pump(app)
-            # defaults: all field checkboxes ticked => None (all fields)
-            self.assertIsNone(app.selected_import_fields())
+            # CoPOS QOH is reference only: default selects all metadata/price fields but NOT qty
+            self.assertEqual(app.selected_import_fields(),
+                             ["brand", "category", "cost", "price", "size", "title", "vendor"])
+            self.assertFalse(app.field_vars["qty_on_hand"].get())
             app.add_import_files([self.import_file])
             # choose Price only (accepts heading too)
             app.set_import_fields(["Unit SRP"])

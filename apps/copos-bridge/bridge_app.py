@@ -368,7 +368,8 @@ class BridgeApp(tk.Tk):
         field_grid.pack(side="left")
         for idx, key in enumerate(tr.ALL_IMPORT_FIELDS):
             spec = tr.FIELD_SPECS[key]
-            var = tk.BooleanVar(value=True)
+            # CoPOS has no working inventory: its QOH is reference only; Barcode Inventory owns counts.
+            var = tk.BooleanVar(value=(key != "qty_on_hand"))
             cb = ttk.Checkbutton(field_grid, text=spec.get("gui_label", spec["label"]), variable=var)
             cb.grid(row=idx // 4, column=idx % 4, sticky="w", padx=(8, 4), pady=0)
             self.field_vars[key] = var
@@ -387,7 +388,7 @@ class BridgeApp(tk.Tk):
             opts,
             text="CoPOS headings → fields:  Description → Title · Brand Code → Brand · "
                  "Vendor Code → Vendor · Item Category Code → Category · Pack Size → Size · "
-                 "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty. "
+                 "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty (reference only; CoPOS has no working inventory — Barcode Inventory owns real counts, so Qty is off by default). "
                  "Untick anything you don't want written; tick 'Overwrite existing fields' to amend differing vendor/cost/price values. "
                  "Create new items is off by default; if you turn it on, Apply asks you to confirm the number of new items.",
             bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left", wraplength=1120)
@@ -832,7 +833,7 @@ class BridgeApp(tk.Tk):
         root = self.count_tab
         cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         cfg.pack(fill="x", pady=(8, 6))
-        tk.Label(cfg, text="Count Reconciliation — CoPOS counts ↔ Barcode Inventory ↔ Spoilage Tracker. Variance rows require a reason before applying; apply aligns tracked Spoilage lots (date-preserving) and saves a backup.",
+        tk.Label(cfg, text="Count Reconciliation — Barcode Inventory is the real-world count source of truth; CoPOS has no working inventory (only sales/spoilage movement), so CoPOS count snapshots are reference checks. Variance rows require a reason before applying; apply aligns tracked Spoilage lots (date-preserving) and saves a backup.",
                  bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
             row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
         self.ct_copos_var = tk.StringVar(value=getattr(self, "copos_db", "") or dc.default_copos_db_path())

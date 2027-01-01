@@ -148,7 +148,9 @@ class ImportTab(QWidget):
         for index, key in enumerate(ql.tr.ALL_IMPORT_FIELDS):
             spec = ql.tr.FIELD_SPECS[key]
             box = QCheckBox(spec.get("gui_label", spec["label"]))
-            box.setChecked(True)
+            # CoPOS has no working inventory: its QOH is a stale reference only.
+            # Barcode Inventory owns real-world counts, so Qty stays unchecked by default.
+            box.setChecked(key != "qty_on_hand")
             field_grid.addWidget(box, index // 4, index % 4)
             self.field_checks[key] = box
         ol.addWidget(fields_host)
@@ -156,7 +158,8 @@ class ImportTab(QWidget):
         self.fields_hint = label(
             "CoPOS headings → fields:  Description → Title · Brand Code → Brand · "
             "Vendor Code → Vendor · Item Category Code → Category · Pack Size → Size · "
-            "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty. "
+            "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty (reference only; "
+            "CoPOS has no working inventory — Barcode Inventory owns real stock counts, so Qty is off by default). "
             "Untick anything you don't want written; tick 'Overwrite existing fields' to amend "
             "differing vendor/cost/price values. Create new items is off by default; if you turn "
             "it on, Apply asks you to confirm the number of new items.", "muted", wrap=True)

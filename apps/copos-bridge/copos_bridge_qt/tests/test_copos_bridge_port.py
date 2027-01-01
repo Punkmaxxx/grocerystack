@@ -893,7 +893,10 @@ class ImportTabTests(BridgeFixture):
     def test_import_field_selection_presets_and_validation(self):
         app = self.new_app()
         itab = app.import_tab
-        self.assertIsNone(itab.selected_import_fields())       # all ticked by default
+        # CoPOS QOH is reference-only and unchecked by default (BI owns real stock)
+        self.assertEqual(itab.selected_import_fields(),
+                         ["brand", "category", "cost", "price", "size", "title", "vendor"])
+        self.assertFalse(itab.field_checks["qty_on_hand"].isChecked())
         itab._select_vendors_only()
         self.assertEqual(itab.selected_import_fields(), ["vendor"])
         self.assertEqual([k for k, cb in itab.field_checks.items() if cb.isChecked()],
@@ -931,6 +934,7 @@ class ImportTabTests(BridgeFixture):
         itab = app.import_tab
         items_file = self.write_dirty_items()
         itab.add_import_files([items_file])
+        itab._select_all_fields()  # explicit all-fields parity fixture (includes reference Qty)
         before = {name: sha256(os.path.join(self.bdir, name))
                   for name in ("chips.db", "dairy.db")}
         plan = app.preview_import()
@@ -1072,7 +1076,8 @@ class ImportTabTests(BridgeFixture):
         self.assertEqual(by_upc[".1002"]["title"], "Local Honey 1lb Jar")
         self.assertEqual(by_upc[".1002"]["category"], "Grocery")
         self.assertAlmostEqual(by_upc[".1002"]["srp"], 8.99)
-        self.assertEqual(by_upc[".1002"]["quantity_on_hand"], 4)
+        # CoPOS QOH is not copied by default; Barcode Inventory counts real stock.
+        self.assertEqual(by_upc[".1002"]["quantity_on_hand"], 0)
         self.assertAlmostEqual(by_upc[".1002"]["cost"], 5.00)
         self.assertEqual(by_upc["LOCAL-777"]["quantity_on_hand"], 0)
         self.assertEqual(by_upc["LOCAL-777"]["category"], "Deli")
@@ -1396,6 +1401,7 @@ class ImportTabTests(BridgeFixture):
         app = self.new_app()
         itab = app.import_tab
         self.assertEqual(itab.add_import_files([xlsx]), 1)
+        itab._select_all_fields()  # explicit all-fields fixture (includes reference Qty)
         self.assertIn("XLSXIMPORT.xlsx  —  items", itab.file_list.item(0).text())
         before = {name: sha256(os.path.join(self.bdir, name))
                   for name in ("chips.db", "dairy.db")}

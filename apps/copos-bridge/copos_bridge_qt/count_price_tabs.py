@@ -68,9 +68,10 @@ class CountReconcileTab(QWidget):
         cl.setContentsMargins(10, 8, 10, 8)
         cl.setSpacing(4)
         cl.addWidget(label(
-            "Count Reconciliation — CoPOS counts ↔ Barcode Inventory ↔ Spoilage Tracker. "
-            "Variance rows require a reason before Apply; apply updates inventory shelf/back "
-            "and reconciles tracked Spoilage lots (date-preserving) with a BackupLedger snapshot.",
+            "Count Reconciliation — Barcode Inventory is the real-world count source of truth; "
+            "CoPOS has no working inventory (only sales/spoilage movement), so CoPOS count snapshots "
+            "are reference checks. Variance rows require a reason before Apply; apply updates inventory "
+            "shelf/back and reconciles tracked Spoilage lots (date-preserving) with a BackupLedger snapshot.",
             "muted", wrap=True))
         grid = QGridLayout()
         grid.addWidget(label("CoPOS simulator SQLite DB:", "muted"), 0, 0)

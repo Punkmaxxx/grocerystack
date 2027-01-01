@@ -1,5 +1,8 @@
 # Spoilage Tracker
 
+**Architecture note:** CoPOS has no working inventory (sales/spoilage movement and item/price data only). Barcode Inventory is the real-world count source; Spoilage Tracker owns shelf/back lots. CoPOS Qty (QOH)/count snapshots are reference-only in imports and count reconciliation; BI counts export to CoPOS as `INYYYYMM.TXT`.
+
+
 A local-first **expiration-date & incoming-stock log** for products that
 already exist in your [barcode-inventory](https://github.com/YOUR-ORG/barcode-inventory)
 databases. Built with the same modern-minimal Graphite + Teal desktop UI as
@@ -61,7 +64,7 @@ the deletion time and days left.
 The CoPOS Bridge (desktop Qt/Tk and web `/co-pos/bridge/`) now also has **Counts** and **Price Sync** tabs:
 - **Count Reconciliation** pulls the CoPOS simulator count table (`copos_counts`) or an `INYYYYMM.TXT` file, reconciles against Barcode Inventory (checked DB scope) plus Spoilage Tracker shelf/back lots, requires a reason for every variance row before applying, preserves shelf/back split and aligns tracked Spoilage lots (date-preserving) with a backup, and exports `INYYYYMM.TXT` from local inventory back to CoPOS. Web endpoints `GET /api/copos/bridge/counts/source`, `POST /api/copos/bridge/counts/reconcile`, `GET /api/copos/bridge/counts/export` + existing counts apply (now enforces reasons, reconciles Spoilage lots, logs reasons); desktop/CLI `count-reconcile`, `export-counts`.
 - **Price Sync / Drift Audit** compares inventory SRP/Cost with CoPOS item pricing and sale windows (matched/clean/mismatch, SRP/cost/missing prices, expired/active sales, local-only/CoPOS-only); web creates a **draft price batch** from CoPOS → inventory differences via the existing staged price-batch workflow and downloads `IPTMP001.TXT` for local → CoPOS differences; desktop pulls prices into local inventory with a backup or exports `IPTMP001.TXT`. Web `GET /api/copos/bridge/price-sync`, `GET /api/copos/bridge/price-sync/export`; desktop/CLI `price-sync`.
-- Web tests **183/183**, copos-bridge **82/82** + integration 1 + Qt **46/46**, shell **`spoilage-tracker-shell-v85`**. No D1 migration.
+- Web tests **183/183**, copos-bridge **82/82** + integration 1 + Qt **46/46**, shell **`spoilage-tracker-shell-v86`**. No D1 migration.
 
 ## Daily Close + Sell-By Risk in CoPOS Bridge (2026-12-31 — latest)
 

@@ -142,7 +142,7 @@
           <label class="check-label"><input type="checkbox" data-field="size" checked> Size</label>
           <label class="check-label"><input type="checkbox" data-field="price" checked> Price (SRP)</label>
           <label class="check-label"><input type="checkbox" data-field="cost" checked> Cost (Unit Cost)</label>
-          <label class="check-label"><input type="checkbox" data-field="qty_on_hand" checked> Qty (QOH)</label>
+          <label class="check-label"><input type="checkbox" data-field="qty_on_hand"> Qty (CoPOS QOH — reference only)</label>
           <button id="fieldsAllBtn" class="btn small" type="button">All fields</button>
           <button id="fieldsVendorsBtn" class="btn small" type="button">Vendors only</button>
           <button id="fieldsCostsBtn" class="btn small" type="button">Costs only</button>
@@ -263,14 +263,14 @@
     <section id="countsReconcilePanel" class="tab-panel hidden">
       <div class="card panel-card">
         <div class="panel-title"><h2>Count Reconciliation — CoPOS counts ↔ Barcode Inventory ↔ Spoilage Tracker</h2></div>
-        <p class="hint">Load the simulator's periodic count table (<code>copos_counts</code>) or an <code>INYYYYMM.TXT</code> file, then reconcile counted quantities against cloud inventory (checked database scope), matching shelf/back stock rows and Spoilage Tracker lots. Every variance row needs a reason before applying. Apply updates inventory rows, preserves shelf/back split, aligns tracked Spoilage lots date-preserving, and logs activity; backup safety is provided by the normal activity trail. <strong>Export count file</strong> builds <code>INYYYYMM.TXT</code> from cloud inventory to send back to CoPOS.</p>
+        <p class="hint"><strong>Barcode Inventory is the real-world count source of truth.</strong> CoPOS has no working inventory — it only supplies sales and spoilage movement — so CoPOS count snapshots (<code>copos_counts</code>/<code>INYYYYMM.TXT</code>) are reference checks, never authoritative stock. Load a snapshot or file, then reconcile it against Barcode Inventory (checked database scope) and Spoilage Tracker shelf/back lots. Every variance row needs a reason before applying; Apply updates inventory rows preserving shelf/back, aligns tracked Spoilage lots date-preserving, and logs activity. <strong>Export BI counts → CoPOS</strong> builds <code>INYYYYMM.TXT</code> from your real cloud inventory counts to send to CoPOS.</p>
         <div class="options-row">
           <label>Month <input id="countMonth" class="input" placeholder="YYYYMM" style="width:92px"></label>
           <button id="countSourceBtn" class="btn" type="button">Load CoPOS counts</button>
           <label class="file-label">or file <input id="countFileInput" type="file" accept=".txt,.tsv,text/plain"></label>
           <button id="previewCountReconcileBtn" class="btn primary" type="button">Reconcile</button>
           <button id="applyCountReconcileBtn" class="btn primary" type="button" disabled>Apply reconciled counts</button>
-          <button id="exportCountsBtn" class="btn" type="button">Export INYYYYMM.TXT</button>
+          <button id="exportCountsBtn" class="btn" type="button">Export BI counts → CoPOS</button>
           <span id="countsReconcileMeta" class="hint"></span>
         </div>
         <p class="hint">Scope: uses databases checked in the Export/Import scope bar. Export creates the file for the current cloud inventory counts (selected scope); application is read/write-gated by Inventory write permission.</p>

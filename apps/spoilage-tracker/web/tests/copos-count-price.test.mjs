@@ -250,3 +250,15 @@ test("bridge web UI exposes Counts + Price Sync tabs and SW cache bump", async (
   }
   assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v8[0-9]"/);
 });
+
+
+test("architecture guardrail: CoPOS QOH is reference only, not checked by default in import UI", () => {
+  const root = path.join(HERE, "..");
+  const html = fs.readFileSync(path.join(root, "public/co-pos/bridge/index.html"), "utf8");
+  const qtyLine = html.split("\n").find((l) => l.includes('data-field="qty_on_hand"'));
+  assert.ok(qtyLine);
+  assert.ok(!/data-field="qty_on_hand"\s+checked/.test(qtyLine), "Qty (CoPOS QOH) must be unchecked by default");
+  assert.match(qtyLine, /reference only/i);
+  assert.match(html, /Barcode Inventory is the real-world count source of truth/);
+  assert.match(html, /CoPOS has no working inventory/);
+});
