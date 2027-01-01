@@ -30,6 +30,8 @@ const state = {
   tab: "export",
   importData: null, importPlan: null, countsPreview: null,
   dailyPreview: null, dailyDbSlugs: null,
+  dailyCloseSource: null, dailyClosePreview: null, dailyCloseDbSlugs: null,
+  sellByRisk: null,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -259,11 +261,20 @@ function setTab(tab) {
   state.tab = tab;
   $("tabExport").classList.toggle("active", tab === "export");
   $("tabImport").classList.toggle("active", tab === "import");
+  $("tabDailyClose").classList.toggle("active", tab === "dailyclose");
+  $("tabSellBy").classList.toggle("active", tab === "sellby");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
+  $("dailyClosePanel").classList.toggle("hidden", tab !== "dailyclose");
+  $("sellByRiskPanel").classList.toggle("hidden", tab !== "sellby");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
+  if (tab === "dailyclose") {
+    renderDailyCloseScopeHint();
+    loadDailyCloseHistory().catch(() => {});
+  }
+  if (tab === "sellby" && !state.sellByRisk) refreshSellByRisk().catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -679,6 +690,242 @@ async function applyPlan() {
   }
 }
 
+function isoDateOffset(days = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function initDailyCloseDates() {
+  if ($("dailyCloseFrom") && !$("dailyCloseFrom").value) $("dailyCloseFrom").value = isoDateOffset(-1);
+  if ($("dailyCloseTo") && !$("dailyCloseTo").value) $("dailyCloseTo").value = isoDateOffset(-1);
+  renderDailyCloseScopeHint();
+}
+function dcLog(line) {
+  const el = $("dailyCloseLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function selectedScopeSlugs() {
+  const valid = new Set((state.catalog?.databases || []).map((d) => d.slug));
+  return [...state.selectedDbs].filter((s) => valid.has(s));
+}
+function renderDailyCloseScopeHint() {
+  const el = $("dailyCloseScopeHint");
+  if (!el) return;
+  const scope = selectedScopeSlugs();
+  const labels = scope.map((s) => state.catalog?.databases?.find((d) => d.slug === s)?.label || s);
+  el.textContent = scope.length
+    ? `Database scope (from Export/Import checked databases): ${labels.join(", ")}`
+    : "No inventory databases are checked — check databases in Export → CoPOS or Import ← CoPOS scope first.";
+}
+function statusCard(label, value) {
+  return `<div class="summary-card"><div class="k">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
+}
+function renderReconciliationHtml(rec) {
+  if (!rec || !rec.summary || !(rec.summary.items > 0)) {
+    return `<div class="hint" style="margin-top:10px">Qty Spoiled reconciliation: no CoPOS spoilage or manual Spoilage Tracker throw-aways in this period${rec && rec.available === false ? " (Spoilage Tracker unavailable)" : ""}.</div>`;
+  }
+  const s = rec.summary;
+  const cards = [
+    ["CoPOS Qty Spoiled (units)", s.copos_units || 0],
+    ["ST manual throw-aways", s.spoilage_tracker_units || 0],
+    ["Matched", s.matched || 0],
+    ["CoPOS higher", s.copos_higher || 0],
+    ["ST higher", s.spoilage_tracker_higher || 0],
+    ["Difference units", s.difference_units || 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const rows = (rec.rows || []).slice().sort((a, b) => Math.abs(b.difference || 0) - Math.abs(a.difference || 0)).slice(0, 200);
+  const table = rows.length ? `<table class="counts-table"><thead><tr><th>Code</th><th>Description</th><th>CoPOS Qty Spoiled</th><th>ST manual thrown away</th><th>Diff</th><th>Status</th></tr></thead><tbody>${rows.map((r) => {
+    const cls = r.status === "matched" ? "status-matched" : (r.status === "copos_higher" ? "status-conflict" : "status-new");
+    return `<tr><td class="mono">${esc(r.code)}</td><td title="${esc(r.description || "")}">${esc((r.description || "").slice(0, 70))}</td><td>${esc(r.copos_units)}</td><td>${esc(r.spoilage_tracker_spoiled)}</td><td>${Number(r.difference) > 0 ? "+" : ""}${esc(r.difference)}</td><td><span class="status-pill ${cls}">${esc(r.status.replace("_", " "))}</span></td></tr>`;
+  }).join("")}</tbody></table>` : "";
+  const note = rec.available === false ? `<div class="warn-item">Spoilage Tracker database unavailable — manual throw-away reconciliation could not be checked.</div>` : "";
+  return `<div class="panel-title" style="margin-top:12px"><h2 style="font-size:15px">Qty Spoiled reconciliation · ${esc(rec.period_start || "")} → ${esc(rec.period_end || "")}</h2></div>
+    ${note}<div class="summary-grid">${cards}</div>${table}`;
+}
+function renderDailyEntriesTable(res) {
+  const shown = (res.entries || []).slice(0, 300);
+  if (!shown.length) return `<div class="wrap-more">No daily movement rows.</div>`;
+  return `<table class="counts-table"><thead><tr><th>Code</th><th>Status</th><th>Local product</th><th>Current</th><th>Target</th><th>Sold</th><th>Spoiled</th><th>DB</th></tr></thead><tbody>${shown.map((e) => {
+    const status = e.status === "not_found"
+      ? (e.default_new ? `<span class="status-pill status-conflict">add to Default</span>` : `<span class="status-pill status-unchanged">not found</span>`)
+      : e.status === "unchanged" ? `<span class="status-pill status-matched">unchanged</span>`
+        : `<span class="status-pill status-conflict">update</span>`;
+    return `<tr><td class="mono">${esc(e.code)}</td><td>${status}</td>
+      <td title="${esc(e.title || e.description || "")}">${e.local ? `${esc(e.local.db)} · ${esc(e.local.upc)} — ${esc(e.title || "")}` : (e.default_new ? "— new Default item" : "—")}</td>
+      <td>${e.local ? esc(e.current_qty) : "—"}</td><td>${e.local ? esc(e.target_qty) : "—"}</td>
+      <td>${esc(e.sold_units)}</td><td>${esc(e.spoiled_units)}</td>
+      <td>${e.local ? esc(e.local.db) : (e.default_new ? "Default (new)" : "—")}</td></tr>`;
+  }).join("")}</tbody></table>${res.entries_total > shown.length ? `<div class="wrap-more">Showing first ${shown.length} of ${res.entries_total} rows.</div>` : ""}`;
+}
+function renderDailyClosePreview(res, source, scope) {
+  const t = res.totals || {};
+  const markerCount = (res.markers || []).filter((m) => Number(m.spoiled_units) > 0).length;
+  const rec = res.spoilage_reconciliation || {};
+  const rs = rec.summary || {};
+  $("dailyCloseSummary").innerHTML = [
+    ["Source", res.source === "copos-db" ? "CoPOS simulator DB" : "3.21 file"],
+    ["Period", `${res.period_start} → ${res.period_end}`],
+    ["Rows", t.rows], ["Matched", t.matched], ["Not found", t.not_found],
+    ["New items → Default", t.default_new || 0],
+    ["Rows to change", t.updates], ["Already applied", t.unchanged],
+    ["Qty Sold", t.qty_sold], ["Qty Spoiled", t.qty_spoiled],
+    ["Stock sales −", t.stock_sales_units], ["Stock spoilage −", t.stock_spoiled_units],
+    ["Units before → after", `${t.stock_units_before} → ${t.stock_units_after}`],
+    ["Negative rows", t.negative_rows || 0], ["Spoilage markers", markerCount],
+    ["Spoil reconcile review", rs.needs_review || 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const labels = scope.map((s) => state.catalog?.databases?.find((x) => x.slug === s)?.label || s).join(", ");
+  const defaultTxt = (t.default_new || 0) ? ` · ${t.default_new} new UPC(s) → Default` : "";
+  const recTxt = rs.needs_review ? ` · ${rs.needs_review} spoilage difference(s) need review` : "";
+  $("dailyCloseMeta").textContent = `${t.rows} row(s) · ${res.period_start} → ${res.period_end} · databases: ${labels} · ${t.updates} update(s) · ${t.negative_rows || 0} negative row(s)${defaultTxt}${recTxt}`;
+  $("dailyCloseTopWrap").innerHTML = renderMovementTopTable(res.top_products || [], "daily");
+  $("dailyCloseReconcileWrap").innerHTML = renderReconciliationHtml(rec);
+  $("dailyCloseTableWrap").innerHTML = renderDailyEntriesTable(res);
+  $("applyDailyCloseBtn").disabled = !canWrite() || (!t.updates && !markerCount && !(t.default_new || 0));
+}
+async function previewDailyClose() {
+  if (!canWrite()) { notice("Preview/apply daily close requires inventory write permission.", true); return; }
+  if (state.busy) return;
+  const scope = selectedScopeSlugs();
+  if (!scope.length) { notice("Check at least one database in Export/Import scope before previewing daily close.", true); return; }
+  const from = $("dailyCloseFrom")?.value || "";
+  const to = $("dailyCloseTo")?.value || "";
+  if (!from || !to) { notice("Choose From and Thru dates for daily close.", true); return; }
+  state.busy = true;
+  $("applyDailyCloseBtn").disabled = true;
+  try {
+    dcLog(`Pulling CoPOS simulator sales ${from} → ${to}…`);
+    const source = await auth.api(`/api/copos/bridge/daily-close/source?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    state.dailyCloseSource = source;
+    dcLog(`Source rows: ${source.rows.length} · Qty Sold ${(source.totals || {}).qty_sold || 0} · period ${source.from_date} → ${source.to_date}`);
+    const res = await auth.api("/api/copos/bridge/import/daily-movement/preview", {
+      method: "POST",
+      body: {
+        period_start: source.from_date, period_end: source.to_date,
+        metadata: source.metadata, totals: source.totals, source_file: source.source_file,
+        rows: source.rows, db_slugs: scope, source: "copos-db",
+        add_new_default: $("dailyCloseAddDefault") ? Boolean($("dailyCloseAddDefault").checked) : true,
+      },
+    });
+    state.dailyClosePreview = res;
+    state.dailyCloseDbSlugs = scope;
+    renderDailyClosePreview(res, source, scope);
+    const t = res.totals || {};
+    const rec = (res.spoilage_reconciliation || {}).summary || {};
+    notice("Daily close previewed — review stock, spoil reconciliation and rows before applying.");
+    dcLog(`Preview: matched ${t.matched}, not found ${t.not_found}, updates ${t.updates}, unchanged ${t.unchanged}, default new ${t.default_new || 0}, spoil reconcile review ${rec.needs_review || 0}.`);
+  } catch (err) {
+    notice(err.message || "Could not preview daily close.", true);
+    dcLog(`ERROR: ${err.message || err}`);
+  } finally {
+    state.busy = false;
+  }
+}
+async function applyDailyClose() {
+  const source = state.dailyCloseSource;
+  const preview = state.dailyClosePreview;
+  if (!source || !preview || !canWrite() || state.busy) return;
+  const t = preview.totals || {};
+  const rec = (preview.spoilage_reconciliation || {}).summary || {};
+  if (!confirm(`Apply daily close ${preview.period_start} → ${preview.period_end}?\n\nSubtract ${t.stock_sales_units || 0} sold units and ${t.stock_spoiled_units || 0} spoiled units from ${t.updates || 0} inventory row(s), add ${t.default_new || 0} unmatched UPC(s) to Default, save spoilage markers and reconcile tracked lots.\n\nSpoil reconciliation review items: ${rec.needs_review || 0}.\n\nBackground activity/backups are saved; re-applying the same period only applies changed quantities.`)) return;
+  state.busy = true;
+  $("applyDailyCloseBtn").disabled = true;
+  const markerSet = (preview.markers || []).map((m) => m.upc);
+  const addNewDefault = $("dailyCloseAddDefault") ? Boolean($("dailyCloseAddDefault").checked) : true;
+  let updated = 0, added = 0, markers = 0, reconciled = 0, negative = 0;
+  try {
+    const rows = source.rows || [];
+    dcLog(`Applying daily close ${preview.period_start} → ${preview.period_end} in batches…`);
+    for (let i = 0; i < rows.length; i += 100) {
+      const chunk = rows.slice(i, i + 100);
+      const final = i + 100 >= rows.length;
+      const res = await auth.api("/api/copos/bridge/import/daily-movement", {
+        method: "POST",
+        body: {
+          period_start: source.from_date, period_end: source.to_date,
+          metadata: source.metadata, totals: source.totals, source_file: source.source_file,
+          rows: chunk, db_slugs: state.dailyCloseDbSlugs || selectedScopeSlugs(),
+          add_new_default: addNewDefault, source: "copos-db",
+          final, ...(final ? { marker_set: markerSet } : {}),
+        },
+      });
+      updated += res.updated || 0; added += res.default_added || 0;
+      markers += res.spoilage_markers || 0; reconciled += res.spoilage_reconciled || 0;
+      negative += res.negative || 0;
+      dcLog(`  ${Math.min(i + 100, rows.length)}/${rows.length} — updated ${updated}, Default added ${added}, negative ${negative}, markers ${markers}`);
+    }
+    dcLog(`DONE — updated ${updated}, Default added ${added}, spoilage markers changed ${markers}, lots reconciled ${reconciled}, negative ${negative}.`);
+    notice(`Daily close applied: ${updated} inventory row(s) updated, ${added} new Default item(s), ${markers} spoilage marker change(s), ${reconciled} lot set(s) reconciled, ${negative} negative row(s).`);
+    state.dailyClosePreview = null;
+    $("applyDailyCloseBtn").disabled = true;
+    await loadCatalog(true);
+    await loadDailyCloseHistory();
+  } catch (err) {
+    dcLog(`ERROR: ${err.message || err}`);
+    notice(err.message || "Daily close apply failed.", true);
+  } finally {
+    state.busy = false;
+  }
+}
+async function loadDailyCloseHistory() {
+  if (!auth.requireAuth()) return;
+  const res = await auth.api("/api/copos/bridge/daily-movement?limit=25");
+  const reports = res.reports || [];
+  const wrap = $("dailyCloseHistoryWrap");
+  if (!wrap) return;
+  if (!reports.length) {
+    wrap.innerHTML = `<div class="wrap-more">No daily movement/close report staged yet.</div>`;
+    return;
+  }
+  wrap.innerHTML = `<table class="counts-table"><thead><tr><th>Period</th><th>Source</th><th>Items</th><th>Qty Sold</th><th>Qty Spoiled</th><th>Imported</th></tr></thead><tbody>${reports.map((r) => {
+    const meta = r.metadata || {};
+    const totals = r.totals || {};
+    const summary = meta.summary || {};
+    const itemsN = summary.items ?? summary.rows ?? totals.rows ?? "";
+    const sold = summary.qty_sold ?? totals.qty_sold ?? "";
+    const spoiled = summary.qty_spoiled ?? totals.qty_spoiled ?? "";
+    return `<tr><td>${esc(r.period_start)} → ${esc(r.period_end)}</td><td title="${esc(r.source_file || "")}">${esc(r.source_file || meta.source_file || meta.source || "—")}</td><td>${esc(itemsN)}</td><td>${esc(sold)}</td><td>${esc(spoiled)}</td><td>${esc((r.imported_at || "").replace("T", " ").slice(0, 19))}</td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+function renderSellByRisk(result) {
+  const s = result.summary || {};
+  const counts = s.risk_counts || {};
+  $("sellBySummary").innerHTML = [
+    ["Evaluated", s.items_evaluated ?? 0], ["Critical / expired", counts.critical || 0],
+    ["High risk", counts.high || 0], ["Medium", counts.medium || 0],
+    ["Expiring in window", s.expiring_items || 0], ["At-risk units", s.at_risk_units || 0],
+    ["Value at risk", `$${Number(s.stock_value_at_risk || 0).toFixed(2)}`],
+    ["Reorder items", s.reorder_items || 0], ["No-sales stock", s.no_sales_stock_items || 0],
+    ["Window days", s.window_days || 14],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  $("sellByMeta").textContent = `As of ${s.today || ""} · CoPOS items ${result.sources?.copos_items ?? s.copos_items ?? 0} · spoilage lots ${result.sources?.spoilage_lots ?? s.spoilage_lots ?? 0} · recent daily-sales products ${result.sources?.recent_daily_products ?? 0}`;
+  const rows = result.rows || [];
+  $("sellByTableWrap").innerHTML = rows.length ? `<table class="counts-table sellby-table"><thead><tr><th>Risk</th><th>Action</th><th>Code</th><th>Description</th><th>Aisle</th><th>On hand</th><th>Shelf/Back</th><th>Lots remaining</th><th>Earliest expiry</th><th>Days left</th><th>Sales/day</th><th>Days supply</th><th>At-risk units</th><th>Value</th></tr></thead><tbody>${rows.map((r) => {
+    const risk = String(r.risk || "low");
+    const exp = r.expired ? "EXPIRED" : (r.days_left === null || r.days_left === undefined ? "—" : `${r.days_left}d`);
+    const supply = r.days_of_supply === null || r.days_of_supply === undefined ? "—" : Number(r.days_of_supply).toFixed(1);
+    return `<tr><td><span class="status-pill risk-${esc(risk)}">${esc(risk)}</span></td><td title="${esc(r.action)}">${esc(r.action)}</td><td class="mono">${esc(r.upc)}</td><td title="${esc(r.description || "")}">${esc((r.description || "").slice(0, 60))}</td><td>${esc(r.db || "—")}</td><td>${esc(r.on_hand)}</td><td>${esc(r.shelf_stock)}/${esc(r.back_stock)}</td><td>${esc(r.spoilage_remaining)}${r.spoilage_only ? " (lot only)" : ""}</td><td>${esc(r.earliest_expiry || "—")}</td><td>${esc(exp)}</td><td>${esc(Number(r.daily_rate || 0).toFixed(2))}/d (${esc(r.sales_basis)})</td><td>${esc(supply)}</td><td>${esc(r.risk_units)}</td><td>$${Number(r.stock_value || 0).toFixed(2)}</td></tr>`;
+  }).join("")}</tbody></table>${result.summary?.rows > rows.length ? `<div class="wrap-more">Showing ${rows.length} of ${result.summary.rows} risk rows.</div>` : ""}` : `<div class="wrap-more">No sell-by risks found for this window.</div>`;
+}
+async function refreshSellByRisk() {
+  if (!auth.requireAuth() || state.busy) return;
+  const days = Math.max(1, Math.min(90, Number.parseInt($("sellByDays")?.value || "14", 10) || 14));
+  const limit = Math.max(1, Math.min(500, Number.parseInt($("sellByLimit")?.value || "200", 10) || 200));
+  state.busy = true;
+  try {
+    const res = await auth.api(`/api/copos/bridge/sell-by-risk?days=${days}&limit=${limit}`);
+    state.sellByRisk = res;
+    renderSellByRisk(res);
+    notice(`Sell-by risk refreshed: ${res.summary?.rows || 0} risk row(s) for a ${days}-day expiry window.`);
+  } catch (err) {
+    notice(err.message || "Could not refresh sell-by risk.", true);
+  } finally {
+    state.busy = false;
+  }
+}
+
 async function previewDailyMovement() {
   const d = state.importData;
   if (!d || d.kind !== "daily_movement") return;
@@ -716,6 +963,7 @@ async function previewDailyMovement() {
       ? ` · ${t.default_new} new UPC(s) will be added to Default database for manual sorting` : "";
     $("dailyMeta").textContent = `${t.rows} row(s) · ${res.period_start} → ${res.period_end} · databases: ${scopeLabels} · ${t.updates} inventory row(s) to change · ${t.negative_rows || 0} negative row(s) exposed${defaultTxt} · ${markerCount} spoilage thrown-away marker(s)`;
     if ($("dailyTopWrap")) $("dailyTopWrap").innerHTML = renderMovementTopTable(res.top_products || [], "daily");
+    if ($("dailyReconcileWrap")) $("dailyReconcileWrap").innerHTML = renderReconciliationHtml(res.spoilage_reconciliation);
     const shown = res.entries.slice(0, 300);
     $("dailyTableWrap").innerHTML = shown.length ? `<table class="counts-table">
       <thead><tr><th>Code</th><th>Status</th><th>Local product</th><th>Current</th><th>Target</th><th>Sold</th><th>Spoiled</th><th>DB</th></tr></thead>
@@ -1249,6 +1497,8 @@ function bindEventsOnce() {
   eventsBound = true;
   $("tabExport").addEventListener("click", () => setTab("export"));
   $("tabImport").addEventListener("click", () => setTab("import"));
+  $("tabDailyClose").addEventListener("click", () => setTab("dailyclose"));
+  $("tabSellBy").addEventListener("click", () => setTab("sellby"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -1319,6 +1569,21 @@ function bindEventsOnce() {
   $("applyCountsBtn").addEventListener("click", applyCounts);
   if ($("previewDailyBtn")) $("previewDailyBtn").addEventListener("click", previewDailyMovement);
   if ($("applyDailyBtn")) $("applyDailyBtn").addEventListener("click", applyDailyMovement);
+  if ($("previewDailyCloseBtn")) $("previewDailyCloseBtn").addEventListener("click", previewDailyClose);
+  if ($("applyDailyCloseBtn")) $("applyDailyCloseBtn").addEventListener("click", applyDailyClose);
+  if ($("dailyCloseHistoryBtn")) $("dailyCloseHistoryBtn").addEventListener("click", () => loadDailyCloseHistory().catch((err) => notice(err.message || "Could not load history.", true)));
+  if ($("dailyCloseAddDefault")) $("dailyCloseAddDefault").addEventListener("change", () => {
+    state.dailyClosePreview = null;
+    if ($("applyDailyCloseBtn")) $("applyDailyCloseBtn").disabled = true;
+    if ($("dailyCloseMeta")) $("dailyCloseMeta").textContent = "Add new UPCs to Default changed — Preview daily close again.";
+  });
+  for (const id of ["dailyCloseFrom", "dailyCloseTo"]) {
+    if ($(id)) $(id).addEventListener("change", () => {
+      state.dailyClosePreview = null;
+      if ($("applyDailyCloseBtn")) $("applyDailyCloseBtn").disabled = true;
+    });
+  }
+  if ($("refreshSellByBtn")) $("refreshSellByBtn").addEventListener("click", refreshSellByRisk);
   if ($("dailyAddDefault")) $("dailyAddDefault").addEventListener("change", () => {
     state.dailyPreview = null;
     if ($("applyDailyBtn")) $("applyDailyBtn").disabled = true;
@@ -1350,6 +1615,7 @@ async function boot(session) {
   state.session = session;
   state.mapping = loadSavedMapping();
   bindEventsOnce();
+  initDailyCloseDates();
   try {
     await loadCatalog();
     notice("");

@@ -3376,3 +3376,235 @@ class SpoilageExpiryExportTests(unittest.TestCase):
         built = tr.build_export_rows(mp, catalog)
         self.assertEqual(built["items"][0]["expiry_days"], "30")
 
+
+class DailyCloseSellByTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="daily-close-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir)
+        self.sim = os.path.join(self.tmp, "copos-sim.db")
+        self.spoilage = os.path.join(self.tmp, "spoilage.db")
+        self.code = nz.make_gtin("999000111")
+        self._make_sim()
+        self._make_inventory()
+        self._make_spoilage()
+        self.store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+        self.catalog = tr.load_local_catalog(self.bdir)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _make_sim(self):
+        conn = sqlite3.connect(self.sim)
+        conn.executescript("""
+            CREATE TABLE items (
+                code TEXT PRIMARY KEY, description TEXT, brand_code TEXT, vendor_code TEXT,
+                vendor_sku TEXT, category_code TEXT, department TEXT, location TEXT,
+                pack_size TEXT, unit_cost REAL, margin REAL, unit_srp REAL, sale_price REAL,
+                member_sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+                member_sale_starts TEXT, member_sale_ends TEXT, reorder_level REAL,
+                qty_case REAL, qty_on_hand REAL, active TEXT, sales_6mo REAL,
+                date_last_sold TEXT, alt_code TEXT
+            );
+            CREATE TABLE sales_headers (
+                txn_type TEXT, sale_date TEXT, txn_no INTEGER, register_no TEXT,
+                void_flag TEXT DEFAULT '', tender TEXT DEFAULT 'cash'
+            );
+            CREATE TABLE sales_lines (
+                txn_type TEXT, sale_date TEXT, txn_no INTEGER, line_no INTEGER,
+                register_no TEXT, item_code TEXT, qty REAL, price_used REAL
+            );
+        """)
+        conn.execute("""INSERT INTO items(code,description,brand_code,vendor_code,vendor_sku,
+            category_code,department,location,pack_size,unit_cost,margin,unit_srp,sale_price,
+            sale_starts,sale_ends,reorder_level,qty_case,qty_on_hand,active,sales_6mo,date_last_sold)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (self.code, "Test Apples", "BR", "V1", "SKU1", "PROD", "1", "A1", "1 LB",
+             1.0, 60.0, 2.5, "", "", "", 2.0, 12.0, 10.0, "Y", 12.0, "2026-12-18"))
+        conn.execute("INSERT INTO sales_headers(txn_type,sale_date,txn_no,register_no,void_flag) VALUES('S','2026-12-19',1,'1','')")
+        conn.execute("INSERT INTO sales_lines(txn_type,sale_date,txn_no,line_no,register_no,item_code,qty,price_used) VALUES('S','2026-12-19',1,1,'1',?,2,2.5)", (self.code,))
+        conn.commit(); conn.close()
+
+    def _make_inventory(self):
+        path = os.path.join(self.bdir, "produce.db")
+        conn = sqlite3.connect(path)
+        conn.executescript("""
+            CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT, brand TEXT, vendor TEXT, description TEXT,
+                category TEXT, size TEXT, srp REAL, cost REAL,
+                shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+                quantity_on_hand INTEGER DEFAULT 0, lookup_status TEXT DEFAULT 'found',
+                lookup_sources TEXT DEFAULT '', rev INTEGER DEFAULT 0,
+                created_at TEXT DEFAULT '', updated_at TEXT DEFAULT ''
+            );
+        """)
+        conn.execute("""INSERT INTO products(upc,title,brand,vendor,category,size,srp,cost,
+            shelf_stock,back_stock,quantity_on_hand,lookup_status,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (self.code, "Test Apples", "Brand", "V1", "Produce", "1 LB", 2.5, 1.0,
+             4, 6, 10, "found", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"))
+        conn.commit(); conn.close()
+
+    def _make_spoilage(self):
+        conn = sqlite3.connect(self.spoilage)
+        conn.executescript("""
+            CREATE TABLE expirations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT NOT NULL,
+                expiration_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
+                source_db TEXT DEFAULT '', recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT 'backstock', entry_mode TEXT NOT NULL DEFAULT 'delivery',
+                thrown_away INTEGER NOT NULL DEFAULT 0, note TEXT DEFAULT '', client_key TEXT,
+                deleted INTEGER DEFAULT 0
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        """)
+        conn.execute("""INSERT INTO expirations(upc,expiration_date,quantity,location,entry_mode,
+            thrown_away,recorded_at,updated_at,deleted) VALUES(?,?,?,?,?,?,?,?,0)""",
+            (self.code, "2026-12-25", 10, "shelf", "delivery", 1,
+             "2026-12-18T00:00:00Z", "2026-12-19T12:00:00Z"))
+        conn.commit(); conn.close()
+
+    def _preview(self):
+        import daily_close as dc
+        return dc.build_daily_close_preview(
+            self.store, self.catalog, self.sim, "2026-12-19", "2026-12-19",
+            spoilage_path=self.spoilage, add_new_default=True)
+
+    def test_build_from_copos_db_rows_and_stage(self):
+        import daily_close as dc
+        built = dc.build_daily_movement_from_copos_db(self.sim, "2026-12-19", "2026-12-19")
+        self.assertEqual(len(built["rows"]), 1)
+        row = built["rows"][0]
+        self.assertEqual(row["code"], self.code)
+        self.assertEqual(float(row["qty_sold"]), 2.0)
+        self.assertEqual(float(row["qty_spoiled"]), 0.0)
+        self.assertEqual(row["current_unit_srp"], "2.50")
+        self.assertEqual(built["metadata"]["from_date"], "2026-12-19")
+        self.assertIn("copos-sim.db:2026-12-19", built["source_file"])
+        with self.assertRaises(ValueError):
+            dc.build_daily_movement_from_copos_db(self.sim, "2026-12-20", "2026-12-19")
+        staged = dc.stage_daily_close_from_copos_db(self.store, self.sim, "2026-12-19", "2026-12-19")
+        self.assertEqual(staged["parsed"], 1)
+        self.assertEqual(staged["qty_sold"], 2.0)
+        self.assertEqual(self.store.daily_movement_rows("2026-12-19")[0]["item_code"], self.code)
+
+    def test_daily_close_preview_apply_reconciliation_and_idempotency(self):
+        preview = self._preview()
+        self.assertEqual(preview["source"], "copos-db")
+        t = preview["totals"]
+        self.assertEqual((t["rows"], t["matched"], t["updates"]), (1, 1, 1))
+        entry = preview["entries"][0]
+        self.assertEqual((entry["current_qty"], entry["target_qty"]), (10, 8))
+        self.assertEqual((entry["current_shelf"], entry["current_back"]), (4, 6))
+        self.assertEqual((entry["target_shelf"], entry["target_back"]), (2, 6))
+        rec = preview["spoilage_reconciliation"]
+        self.assertTrue(rec["available"])
+        self.assertEqual(rec["summary"]["spoilage_tracker_units"], 1)
+        self.assertEqual(rec["summary"]["spoilage_tracker_higher"], 1)
+        import daily_close as dc
+        res = dc.apply_daily_close(preview, self.store, self.bdir, spoilage_path=self.spoilage)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["spoilage_reconciled"], 1)
+        self.assertTrue(os.path.isdir(res["backup_dir"]))
+        conn = sqlite3.connect(os.path.join(self.bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT quantity_on_hand, shelf_stock, back_stock FROM products WHERE upc=?", (self.code,)).fetchone(), (8, 2, 6))
+        conn.close()
+        # Re-preview same period is idempotent (unchanged, no update).
+        self.catalog = tr.load_local_catalog(self.bdir)
+        again = self._preview()
+        self.assertEqual(again["totals"]["updates"], 0)
+        self.assertEqual(again["totals"]["unchanged"], 1)
+        self.assertEqual(again["entries"][0]["target_qty"], 8)
+
+    def test_sell_by_risk_combines_sources_and_reports_risk(self):
+        import sell_by as sbr
+        result = sbr.build_sell_by_risk(self.catalog, self.sim, self.spoilage,
+                                        today="2026-12-19", window_days=14, limit=100,
+                                        store=self.store)
+        s = result["summary"]
+        self.assertEqual(s["window_days"], 14)
+        self.assertEqual(s["items_evaluated"], 1)
+        self.assertEqual(s["expiring_items"], 1)
+        self.assertEqual(s["risk_counts"]["high"], 1)
+        row = result["rows"][0]
+        self.assertEqual(row["upc"], self.code)
+        self.assertEqual(row["risk"], "high")
+        self.assertEqual(row["days_left"], 6)
+        self.assertEqual(row["earliest_expiry"], "2026-12-25")
+        self.assertEqual(row["spoilage_remaining"], 9)  # 10 lot - 1 manually thrown away
+        self.assertEqual(row["on_hand"], 10)
+        self.assertEqual(row["shelf_stock"], 4)
+        self.assertEqual(row["back_stock"], 6)
+        self.assertEqual(row["match_method"], "code")
+        self.assertEqual(row["risk_units"], 9)  # store has no recent daily rows yet => 6mo=12 over 180d -> 0.067/d -> 0.4 sold over 6d
+        self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_daily_close_and_sell_by_tk_tabs(self):
+        from bridge_app import BridgeApp
+        app = BridgeApp(
+            barcode_dir=self.bdir,
+            store_path=os.path.join(self.tmp, "bridge-gui.db"),
+            copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Daily Close" in t for t in tabs))
+            self.assertTrue(any("Sell-By Risk" in t for t in tabs))
+            app.dc_copos_var.set(self.sim)
+            app.dc_spoilage_var.set(self.spoilage)
+            app.dc_from_var.set("2026-12-19")
+            app.dc_to_var.set("2026-12-19")
+            preview = app.preview_daily_close()
+            self.assertNotIn("error", preview)
+            self.assertEqual(preview["totals"]["matched"], 1)
+            self.assertEqual(preview["totals"]["updates"], 1)
+            self.assertEqual(len(app.dc_entries_tree.get_children()), 1)
+            self.assertEqual(len(app.dc_reconcile_tree.get_children()), 1)
+            res = app.apply_daily_close_import(confirm=False)
+            self.assertEqual(res["updated"], 1)
+            self.assertEqual(res["spoilage_reconciled"], 1)
+            app.sb_copos_var.set(self.sim)
+            app.sb_spoilage_var.set(self.spoilage)
+            app.sb_days_var.set("14")
+            result = app.refresh_sell_by_risk()
+            self.assertNotIn("error", result)
+            self.assertEqual(result["rows"][0]["upc"], self.code)
+            self.assertIn(result["rows"][0]["risk"], ("critical", "high"))
+            self.assertEqual(len(app.sb_tree.get_children()), result["summary"]["rows"])
+            self.assertIn("sell-by risk", app.sb_status.cget("text").lower())
+        finally:
+            app.destroy()
+
+    def test_sell_by_risk_pure_expired_plu_and_reorder(self):
+        import sell_by as sbr
+        products = [
+            {"upc": "000000506670", "title": "Apricot Preserves", "source_slug": "grocery",
+             "quantity_on_hand": 10, "shelf_stock": 10, "back_stock": 0, "srp": 2, "cost": 1},
+            {"upc": "111111111111", "title": "Dead Stock", "source_slug": "grocery",
+             "quantity_on_hand": 5, "shelf_stock": 5, "back_stock": 0},
+            {"upc": "222222222222", "title": "Empty Milk", "source_slug": "dairy",
+             "quantity_on_hand": 0, "shelf_stock": 0, "back_stock": 0},
+        ]
+        spoilage = [
+            {"upc": "000000506670", "expiration_date": "2026-12-29", "remaining": 10, "location": "shelf"},
+            {"upc": "111111111111", "expiration_date": "2026-12-10", "remaining": 5, "location": "shelf"},
+        ]
+        copos = [
+            {"code": "50667", "description": "Apricot Preserves", "sales_6mo": 18,
+             "unit_cost": 1, "unit_srp": 2, "active": "Y"},
+            {"code": "222222222222", "description": "Empty Milk", "sales_6mo": 180, "active": "Y"},
+        ]
+        result = sbr.score_sell_by_risk(products, copos, spoilage, today="2026-12-19",
+                                        window_days=14, limit=100)
+        rows = {r["upc"]: r for r in result["rows"]}
+        self.assertEqual(rows["000000506670"]["match_method"], "plu_suffix")
+        self.assertEqual(rows["000000506670"]["risk"], "high")
+        self.assertEqual(rows["111111111111"]["risk"], "critical")
+        self.assertEqual(rows["111111111111"]["days_left"], -9)
+        self.assertTrue(rows["222222222222"]["reorder_needed"])
+        self.assertEqual(rows["222222222222"]["action"], "Out of stock — reorder")
+        self.assertEqual(result["summary"]["risk_counts"]["critical"], 1)
+        self.assertEqual(result["summary"]["expired_items"], 1)
+

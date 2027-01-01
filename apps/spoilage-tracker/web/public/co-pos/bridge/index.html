@@ -53,6 +53,8 @@
     <div class="tabs" role="tablist">
       <button id="tabExport" class="tab-btn active" type="button" role="tab">Export → CoPOS</button>
       <button id="tabImport" class="tab-btn" type="button" role="tab">Import ← CoPOS</button>
+      <button id="tabDailyClose" class="tab-btn" type="button" role="tab">Daily Close</button>
+      <button id="tabSellBy" class="tab-btn" type="button" role="tab">Sell-By Risk</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -190,6 +192,7 @@
         <div id="dailySummary" class="summary-grid"></div>
         <div id="dailyTopWrap" class="table-scroll"></div>
         <div class="table-scroll" id="dailyTableWrap"></div>
+        <div id="dailyReconcileWrap" class="reconcile-wrap"></div>
       </div>
 
       <div id="passiveImportInfo" class="card panel-card hidden">
@@ -200,6 +203,57 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Import log</h2></div>
         <pre id="importLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Daily Close: CoPOS simulator sales -> inventory + spoilage -->
+    <section id="dailyClosePanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Daily Close — pull CoPOS sales into inventory + spoilage</h2>
+          <button id="dailyCloseHistoryBtn" class="btn small" type="button">↻ Refresh history</button>
+        </div>
+        <p class="hint">Pulls the selected period's net sales from the cloud CoPOS simulator database (<code>copos_*</code> tables) and prepares the same <strong>Option 3.21 Daily Sales (Movement) By Item</strong> preview used by file imports. <strong>Qty Sold</strong> is subtracted shelf-first then backstock from matched inventory rows; <strong>Qty Spoiled</strong> is reconciled against Spoilage Tracker manual throw-aways for the period and written as thrown-away markers on apply. Only databases checked in the Import/Export scope are changed; defaults to yesterday. Applying is idempotent per period and saves the normal activity/background trails. You can also upload a 3.21 report file in <strong>Import ← CoPOS</strong>.</p>
+        <div class="options-row">
+          <label>From <input id="dailyCloseFrom" type="date" class="input"></label>
+          <label>Thru <input id="dailyCloseTo" type="date" class="input"></label>
+          <button id="previewDailyCloseBtn" class="btn primary" type="button">Preview daily close</button>
+          <button id="applyDailyCloseBtn" class="btn primary" type="button" disabled>Apply daily close</button>
+          <label class="check-label" title="Automatically add unmatched UPCs/PLUs from the period's sales to the Default database for manual sorting.">
+            <input type="checkbox" id="dailyCloseAddDefault" checked> Add new UPCs to Default
+          </label>
+          <span id="dailyCloseMeta" class="hint"></span>
+        </div>
+        <p class="hint" id="dailyCloseScopeHint"></p>
+        <div id="dailyCloseSummary" class="summary-grid"></div>
+        <div id="dailyCloseTopWrap" class="table-scroll"></div>
+        <div class="reconcile-wrap" id="dailyCloseReconcileWrap"></div>
+        <div class="table-scroll" id="dailyCloseTableWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Daily Close history</h2></div>
+        <p class="hint">Recent staged movement/close reports from main D1 (<code>copos_daily_movement_reports</code>) and their source. A report row count is applied idempotently per period; re-previewing a refreshed period only applies changed quantities.</p>
+        <div class="table-scroll" id="dailyCloseHistoryWrap"><div class="wrap-more">Loading history…</div></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Daily Close log</h2></div>
+        <pre id="dailyCloseLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Sell-By Risk -->
+    <section id="sellByRiskPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Sell-By Risk &amp; Replenishment</h2>
+          <button id="refreshSellByBtn" class="btn primary" type="button">↻ Refresh risk list</button>
+        </div>
+        <p class="hint">Combines <strong>CoPOS sales velocity</strong> (recent daily movement / 6-month sales), <strong>Barcode Inventory stock</strong> (on-hand, shelf/back, aisle) and <strong>Spoilage Tracker lots</strong> (remaining units and expiration dates). Flags expired lots, stock unlikely to sell before expiry (<em>at-risk units</em>), expiring-soon items, overstock vs velocity, and out-of-stock items needing replenishment. Read-only: no stock is changed.</p>
+        <div class="options-row">
+          <label>Expiry risk window <input id="sellByDays" type="number" class="input" min="1" max="90" step="1" value="14" style="width:72px"> days</label>
+          <label>Max rows <input id="sellByLimit" type="number" class="input" min="1" max="500" step="10" value="200" style="width:82px"></label>
+          <span id="sellByMeta" class="hint"></span>
+        </div>
+        <div id="sellBySummary" class="summary-grid"></div>
+        <div class="table-scroll" id="sellByTableWrap"></div>
       </div>
     </section>
 

@@ -50,6 +50,12 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Daily Close & Sell-By Risk (2026-12-31)
+
+- **Daily Close** pulls the selected day's net sales straight from the clean-room CoPOS simulator database (or an Option 3.21 file) into the existing idempotent daily-movement path: Qty Sold is subtracted shelf-first then backstock from matched inventory rows (negatives stay visible), Qty Spoiled is recorded as Spoilage Tracker thrown-away markers, tracked lots are reconciled, unmatched numeric items go to Default for manual sorting, and a BackupLedger snapshot is saved before writes. A **Qty Spoiled reconciliation** compares CoPOS Qty Spoiled with manual Spoilage Tracker throw-aways for the period and highlights differences. Desktop Qt/Tk tabs (`Daily Close`, `Sell-By Risk`) and CLI `daily-close` / `sell-by` match the web bridge panels.
+- **Sell-By Risk** combines CoPOS sales velocity (recent daily movement + 6-month sales), Barcode Inventory on-hand/shelf/back by aisle, and Spoilage Tracker lot remaining/expiry dates. It flags expired stock (`critical`), stock unlikely to sell before expiry (`high`), expiring soon / no-sales overstock / slow overstock (`medium`) and out-of-stock reorder items; output includes at-risk units, days left, days of supply, daily rate basis, stock value and suggested action. Read-only — no stock is changed.
+- CLI examples: `python3 copos_bridge_cli.py daily-close --from 2026-12-19 --to 2026-12-19` (add `--apply` to write, `--source file FILE...` for a 3.21 report), `python3 copos_bridge_cli.py sell-by --days 14`.
+
 ## PySide6 desktop UI (default)
 
 `bridge_app.py` launches the PySide6 (Qt 6 Widgets) port in `copos_bridge_qt/`

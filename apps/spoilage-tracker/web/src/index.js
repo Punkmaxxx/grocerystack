@@ -17,6 +17,8 @@ import * as dataQuality from "./data_quality.js";
 import * as coposSim from "./copos_sim.js";
 import * as coposBridge from "./copos_bridge.js";
 import * as coposDailyMovement from "./copos_daily_movement.js";
+import * as coposDailyClose from "./copos_daily_close.js";
+import * as coposSellByRisk from "./sell_by_risk.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -520,6 +522,12 @@ async function handleApi(request, env, url, ctx) {
     }
     if (path === "/api/copos/bridge/daily-movement" && method === "GET") {
       return coposDailyMovement.handleDailyMovementList(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/daily-close/source" && method === "GET") {
+      return coposDailyClose.handleDailyCloseSource(env, url, auth);
+    }
+    if (path === "/api/copos/bridge/sell-by-risk" && method === "GET") {
+      return coposSellByRisk.handleBridgeSellByRisk(env, url, auth);
     }
     if (path === "/api/copos/bridge/amend/preview" && method === "POST") {
       return coposAmend.handleBridgeAmendPreview(request, env, auth);

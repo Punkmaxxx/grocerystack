@@ -25,6 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backups as bk
 import copos_formats as fmt
 import daily_movement as dm
+import daily_close as dc
+import sell_by as sbr
 import translator as tr
 from store import BridgeStore
 
@@ -127,6 +129,135 @@ def cmd_import_daily_movement(args) -> int:
         if args.json:
             _print_json({"imported": imported, "preview": preview,
                          **({"applied": result} if result is not None else {})})
+        return 0
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    finally:
+        store.close()
+
+
+def _copos_db(args) -> str:
+    return dc.resolve_copos_db_path(getattr(args, "copos_db", None))
+
+
+def cmd_daily_close(args) -> int:
+    """Daily Close: pull CoPOS sales/report -> preview/apply + spoil reconciliation."""
+    store = _store(args)
+    try:
+        bdir = _barcode_dir(args)
+        catalog = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(catalog, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        spoilage_path = _spoilage_db(args)
+        date_from = getattr(args, "from_date", None) or getattr(args, "date", None)
+        date_to = getattr(args, "to_date", None) or getattr(args, "date", None)
+        source = "file" if (getattr(args, "files", None) or getattr(args, "source", None) == "file") else "copos-db"
+        if source == "file":
+            files = list(getattr(args, "files", None) or [])
+            if not files:
+                print("ERROR: --source file needs one or more Option 3.21 report files.")
+                return 2
+            imported = []
+            for path in files:
+                res = tr.import_daily_movement_file(path, store)
+                imported.append(res)
+                print(f"{os.path.basename(path)} → daily movement {res['period_start']} → "
+                      f"{res['period_end']}: {res['parsed']} row(s), "
+                      f"Qty Sold {res['qty_sold']:g}, Qty Spoiled {res['qty_spoiled']:g}")
+            preview = dm.build_daily_movement_preview(
+                store, catalog, db_slugs=scope, period_end=date_to or date_from,
+                spoilage_path=spoilage_path,
+                add_new_default=not getattr(args, "no_default_new", False),
+                catalog_all=catalog)
+            preview["source"] = "file"
+            dc.attach_reconciliation(preview, spoilage_path, store)
+            source_files = files
+        else:
+            imported = []
+            preview = dc.build_daily_close_preview(
+                store, catalog, _copos_db(args),
+                period_start=date_from, period_end=date_to, db_slugs=scope,
+                spoilage_path=spoilage_path,
+                add_new_default=not getattr(args, "no_default_new", False),
+                catalog_all=catalog)
+            source_files = [preview.get("source_file") or "copos-db"]
+        t = preview["totals"]
+        print(f"Daily close [{preview.get('source', source)}] "
+              f"{preview['period_start']} → {preview['period_end']}: "
+              f"rows {t['rows']} · matched {t['matched']} · not found {t['not_found']}")
+        print(f"  Qty Sold {t['qty_sold']:g} (matched {t['matched_qty_sold']:g}) · "
+              f"Qty Spoiled {t['qty_spoiled']:g} (matched {t['matched_qty_spoiled']:g})")
+        print(f"  Inventory: {t['updates']} row(s) to change, {t['unchanged']} already applied · "
+              f"{t['stock_units_before']} → {t['stock_units_after']} units "
+              f"(−{t['stock_sales_units']} sales, −{t['stock_spoiled_units']} spoilage)")
+        if t.get("default_new"):
+            print(f"  New items → Default database: {t['default_new']} UPC(s) will be added "
+                  f"automatically for manual sorting")
+        if t.get("negative_rows"):
+            print(f"  Negative stock exposed: {t['negative_rows']} row(s), "
+                  f"{t['negative_units']} units (not clamped to 0)")
+        rec = preview.get("spoilage_reconciliation") or {}
+        if rec:
+            print(dc.reconciliation_text(rec).rstrip())
+        top = preview.get("top_products") or []
+        if top:
+            print("  Top 10 products by Qty Sold:")
+            for item in top:
+                stock_txt = ""
+                if item.get("matched") and item.get("target_qty") is not None:
+                    stock_txt = f" · stock {item.get('current_qty')} → {item.get('target_qty')}"
+                print(f"   {item['rank']:>2}. {item['code']:<16} "
+                      f"{str(item.get('description') or '')[:44]:<44} "
+                      f"sold {item.get('qty_sold', 0):g}, spoiled {item.get('qty_spoiled', 0):g}"
+                      f"{stock_txt}{'' if item.get('matched') else '  [not found]'}")
+        if getattr(args, "verbose", False) or not args.apply:
+            for e in preview["entries"][:80]:
+                if e["status"] == "not_found":
+                    continue
+                loc = e.get("local") or {}
+                print(f"  {e['code']:<16} {loc.get('db', ''):<22} "
+                      f"qty {e['current_qty']} → {e['target_qty']} "
+                      f"(sold {e['delta_sold_units']:+d}, spoiled {e['delta_spoiled_units']:+d})"
+                      f"{'  [unchanged]' if e['status'] == 'unchanged' else ''}")
+        result = None
+        if args.apply:
+            result = dc.apply_daily_close(
+                preview, store, bdir, spoilage_path=spoilage_path,
+                actor="copos-bridge CLI Daily Close")
+            print(f"Applied daily close: {result['updated']} inventory row(s) updated, "
+                  f"{result.get('default_added', 0)} new item(s) added to Default, "
+                  f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+                  f"{result['spoilage_markers']} marker change(s); "
+                  f"{result.get('negative', 0)} negative stock row(s); backup {result['backup_dir']}")
+        if args.json:
+            _print_json({"source": preview.get("source"), "imported": imported,
+                         "preview": preview,
+                         **({"applied": result} if result is not None else {})})
+        return 0
+    except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    finally:
+        store.close()
+
+
+def cmd_sell_by(args) -> int:
+    """Read-only sell-by risk / replenishment report across the three systems."""
+    store = _store(args)
+    try:
+        catalog = tr.load_local_catalog(_barcode_dir(args))
+        result = sbr.build_sell_by_risk(
+            catalog, _copos_db(args), _spoilage_db(args),
+            today=getattr(args, "today", None), window_days=getattr(args, "days", 14),
+            limit=getattr(args, "limit", 100), store=store)
+        if args.json:
+            _print_json(result)
+        else:
+            print(sbr.sell_by_risk_text(result, max_rows=min(int(getattr(args, "limit", 40) or 40), 80)))
         return 0
     except (ValueError, FileNotFoundError, sqlite3.Error) as exc:
         print(f"ERROR: {exc}")
@@ -625,6 +756,35 @@ def main(argv=None) -> int:
     sp.add_argument("--no-default-new", action="store_true",
                     help="do not auto-add unmatched UPCs to the Default database (default: add them)")
     sp.set_defaults(func=cmd_import_daily_movement)
+
+    sp = sub.add_parser("daily-close",
+                        help="Daily Close: pull CoPOS simulator sales (or 3.21 files) -> preview/apply + spoil reconciliation")
+    common(sp)
+    sp.add_argument("files", nargs="*", help="optional CoPOS 3.21 report files (implies --source file)")
+    sp.add_argument("--source", choices=["copos-db", "file"], default="copos-db",
+                    help="source: built CoPOS simulator DB (default) or Option 3.21 files")
+    sp.add_argument("--copos-db", help="local CoPOS simulator SQLite DB (default COPOS_SIM_DB/COPOS_DB_PATH or sibling ../copos-sim/copos-sim.db)")
+    sp.add_argument("--from", dest="from_date", help="From Date YYYY-MM-DD (default yesterday)")
+    sp.add_argument("--to", dest="to_date", help="Thru Date YYYY-MM-DD")
+    sp.add_argument("--date", help="single report date YYYY-MM-DD")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path (default SPOILAGE_STORE or sibling)")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only match/update these inventory database labels or slugs (default all)")
+    sp.add_argument("--no-default-new", action="store_true",
+                    help="do not auto-add unmatched UPCs to the Default database")
+    sp.add_argument("--apply", action="store_true",
+                    help="write changes to inventory/spoilage (backed up; idempotent per period)")
+    sp.set_defaults(func=cmd_daily_close)
+
+    sp = sub.add_parser("sell-by",
+                        help="sell-by risk / replenishment report (CoPOS velocity + inventory + spoilage)")
+    common(sp)
+    sp.add_argument("--copos-db", help="local CoPOS simulator SQLite DB")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--days", type=int, default=14, help="expiry risk window in days (default 14)")
+    sp.add_argument("--limit", type=int, default=100, help="max rows to output (default 100)")
+    sp.add_argument("--today", help="override today YYYY-MM-DD (for tests/reproducibility)")
+    sp.set_defaults(func=cmd_sell_by)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

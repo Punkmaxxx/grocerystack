@@ -82,3 +82,12 @@
 .status-pending { background: #fff2df; color: #8c5300; }
 .status-applied { background: #e7f6ec; color: #1e6b36; }
 .backup-actions .btn { padding: 3px 7px; font-size: 11px; }
+
+/* Daily Close / Sell-By Risk */
+.reconcile-wrap { margin-top: 12px; }
+.reconcile-wrap:empty { display: none; }
+.sellby-table td:nth-child(2) { max-width: 260px; white-space: normal; }
+.risk-critical { background: #fde2e1; color: #8a1c1c; }
+.risk-high { background: #ffedd0; color: #8a4b00; }
+.risk-medium { background: #fff8d6; color: #6c5a00; }
+.risk-low { background: #eef2f7; color: #475569; }

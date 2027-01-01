@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import date, timedelta
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
@@ -29,6 +30,8 @@ import backups as bk
 import copos_amend as amend
 import copos_formats as fmt
 import daily_movement as dm
+import daily_close as dc
+import sell_by as sbr
 import translator as tr
 from store import BridgeStore
 
@@ -51,7 +54,7 @@ def _pick_family(root, candidates):
 
 class BridgeApp(tk.Tk):
     def __init__(self, barcode_dir=None, mapping_path=None, store_path=None,
-                 catalog_cache=False):
+                 catalog_cache=False, copos_db=None):
         super().__init__()
         self.title("CoPOS Bridge — Data Table Converter")
         self.geometry("1200x780")
@@ -62,7 +65,10 @@ class BridgeApp(tk.Tk):
         self.barcode_dir = barcode_dir or tr.default_barcode_dir()
         self.mapping_path = mapping_path or tr.default_mapping_path()
         self.store_path = store_path or tr.default_store_path()
+        self.copos_db = copos_db or dc.default_copos_db_path()
         self.mapping = tr.MappingConfig(self.mapping_path)
+        self.daily_close_preview = None
+        self.sell_by_result = None
         self.catalog = None
         self.built = None
         self.plan = None
@@ -131,12 +137,18 @@ class BridgeApp(tk.Tk):
         self.notebook.pack(fill="both", expand=True)
         self.export_tab = ttk.Frame(self.notebook)
         self.import_tab = ttk.Frame(self.notebook)
+        self.daily_close_tab = ttk.Frame(self.notebook)
+        self.sell_by_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
         self.notebook.add(self.import_tab, text="  Import ← CoPOS  ")
+        self.notebook.add(self.daily_close_tab, text="  Daily Close  ")
+        self.notebook.add(self.sell_by_tab, text="  Sell-By Risk  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
         self._build_import_tab()
+        self._build_daily_close_tab()
+        self._build_sell_by_tab()
         self._build_amend_tab()
 
         log_frame = tk.Frame(self, bg=BG)
@@ -468,6 +480,344 @@ class BridgeApp(tk.Tk):
         self.import_log_status = tk.Label(root, text="", bg=BG, fg=MUTED,
                                           font=(self.ui_font, 10), anchor="w")
         self.import_log_status.pack(fill="x", padx=2)
+
+    # ------------------------------------------------------------------ daily close / sell-by risk
+    def _build_daily_close_tab(self):
+        root = self.daily_close_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Daily Close — pull CoPOS simulator sales into inventory + Spoilage Tracker (same idempotent daily movement pipeline, backed up first).",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        self.dc_copos_var = tk.StringVar(value=getattr(self, "copos_db", "") or dc.default_copos_db_path())
+        self.dc_spoilage_var = tk.StringVar(value=self._spoilage_db_path())
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        self.dc_from_var = tk.StringVar(value=yesterday)
+        self.dc_to_var = tk.StringVar(value=yesterday)
+        rows = [
+            ("CoPOS simulator SQLite DB:", self.dc_copos_var, self._browse_dc_copos_db),
+            ("Spoilage Tracker DB:", self.dc_spoilage_var, self._browse_dc_spoilage_db),
+        ]
+        for i, (lab, var, cmd) in enumerate(rows, start=1):
+            tk.Label(cfg, text=lab, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).grid(
+                row=i, column=0, sticky="w", padx=10, pady=2)
+            ttk.Entry(cfg, textvariable=var, width=68, font=(self.ui_font, 9)).grid(
+                row=i, column=1, sticky="we", padx=4, pady=2)
+            ttk.Button(cfg, text="DB file…", command=cmd).grid(row=i, column=2, padx=4, pady=2)
+        date_row = tk.Frame(cfg, bg=PANEL)
+        date_row.grid(row=3, column=0, columnspan=3, sticky="w", padx=10, pady=(2, 4))
+        tk.Label(date_row, text="From:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        ttk.Entry(date_row, textvariable=self.dc_from_var, width=12, font=(self.ui_font, 9)).pack(side="left", padx=(4, 12))
+        tk.Label(date_row, text="Thru:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        ttk.Entry(date_row, textvariable=self.dc_to_var, width=12, font=(self.ui_font, 9)).pack(side="left", padx=(4, 12))
+        action_row = tk.Frame(cfg, bg=PANEL)
+        action_row.grid(row=4, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 6))
+        ttk.Button(action_row, text="Preview daily close", command=self.preview_daily_close).pack(side="left")
+        self.dc_apply_btn = ttk.Button(action_row, text="Apply daily close", style="Accent.TButton",
+                                       command=self._apply_daily_close_clicked, state="disabled")
+        self.dc_apply_btn.pack(side="left", padx=6)
+        self.dc_add_default_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(action_row, text="Add new UPCs to Default", variable=self.dc_add_default_var,
+                        command=self._invalidate_daily_close_preview).pack(side="left", padx=(0, 8))
+        tk.Label(action_row, text="Uses databases checked in Export/Import scope.", bg=PANEL, fg=MUTED,
+                 font=(self.ui_font, 9)).pack(side="left", padx=8)
+        cfg.columnconfigure(1, weight=1)
+        self.dc_status = tk.Label(root, text="Daily Close: choose a date range then Preview daily close.",
+                                  bg=BG, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left",
+                                  wraplength=1120)
+        self.dc_status.pack(fill="x", padx=14, pady=(0, 4))
+        self.dc_reconcile_label = tk.Label(root, text="", bg=BG, fg=INK, font=(self.ui_font, 9),
+                                           anchor="w", justify="left", wraplength=1120)
+        self.dc_reconcile_label.pack(fill="x", padx=14, pady=(0, 4))
+        entries_wrap = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        entries_wrap.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        tk.Label(entries_wrap, text="Movement preview — entries", bg=PANEL, fg=INK,
+                 font=(self.ui_font, 10, "bold")).pack(anchor="w", padx=8, pady=(4, 2))
+        cols = ("code", "status", "db", "upc", "title", "current", "target", "sold", "spoiled", "default_new")
+        self.dc_entries_tree = ttk.Treeview(entries_wrap, columns=cols, show="headings", height=8)
+        for c, (heading, width) in zip(cols, [
+                ("Code", 110), ("Status", 80), ("DB", 120), ("Local UPC", 120), ("Title", 230),
+                ("Current", 70), ("Target", 70), ("Sold", 60), ("Spoiled", 60), ("Default new", 80)]):
+            self.dc_entries_tree.heading(c, text=heading)
+            self.dc_entries_tree.column(c, width=width, anchor="w")
+        self.dc_entries_tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=(0, 6))
+        yb = ttk.Scrollbar(entries_wrap, orient="vertical", command=self.dc_entries_tree.yview)
+        self.dc_entries_tree.configure(yscrollcommand=yb.set)
+        yb.pack(side="right", fill="y", pady=(0, 6))
+        rec_wrap = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        rec_wrap.pack(fill="both", expand=False, padx=14, pady=(0, 8))
+        tk.Label(rec_wrap, text="Qty Spoiled reconciliation (CoPOS vs Spoilage Tracker manual throw-aways)",
+                 bg=PANEL, fg=INK, font=(self.ui_font, 10, "bold")).pack(anchor="w", padx=8, pady=(4, 2))
+        rcols = ("code", "description", "copos", "st", "diff", "status")
+        self.dc_reconcile_tree = ttk.Treeview(rec_wrap, columns=rcols, show="headings", height=5)
+        for c, (heading, width) in zip(rcols, [
+                ("Code", 110), ("Description", 260), ("CoPOS Qty Spoiled", 120),
+                ("ST manual thrown away", 140), ("Diff", 70), ("Status", 140)]):
+            self.dc_reconcile_tree.heading(c, text=heading)
+            self.dc_reconcile_tree.column(c, width=width, anchor="w")
+        self.dc_reconcile_tree.pack(fill="x", padx=8, pady=(0, 6))
+        for var in (self.dc_copos_var, self.dc_spoilage_var, self.dc_from_var, self.dc_to_var):
+            var.trace_add("write", lambda *_: self._invalidate_daily_close_preview())
+
+    def _build_sell_by_tab(self):
+        root = self.sell_by_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Sell-By Risk & Replenishment — CoPOS velocity + Barcode Inventory stock + Spoilage Tracker lots (read-only).",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        self.sb_copos_var = tk.StringVar(value=getattr(self, "copos_db", "") or dc.default_copos_db_path())
+        self.sb_spoilage_var = tk.StringVar(value=self._spoilage_db_path())
+        self.sb_days_var = tk.StringVar(value="14")
+        self.sb_limit_var = tk.StringVar(value="200")
+        rows = [
+            ("CoPOS simulator SQLite DB:", self.sb_copos_var, self._browse_sb_copos_db),
+            ("Spoilage Tracker DB:", self.sb_spoilage_var, self._browse_sb_spoilage_db),
+        ]
+        for i, (lab, var, cmd) in enumerate(rows, start=1):
+            tk.Label(cfg, text=lab, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).grid(
+                row=i, column=0, sticky="w", padx=10, pady=2)
+            ttk.Entry(cfg, textvariable=var, width=68, font=(self.ui_font, 9)).grid(
+                row=i, column=1, sticky="we", padx=4, pady=2)
+            ttk.Button(cfg, text="DB file…", command=cmd).grid(row=i, column=2, padx=4, pady=2)
+        opts = tk.Frame(cfg, bg=PANEL)
+        opts.grid(row=3, column=0, columnspan=3, sticky="w", padx=10, pady=(2, 6))
+        tk.Label(opts, text="Expiry risk window (days):", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        ttk.Entry(opts, textvariable=self.sb_days_var, width=6, font=(self.ui_font, 9)).pack(side="left", padx=(4, 12))
+        tk.Label(opts, text="Max rows:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        ttk.Entry(opts, textvariable=self.sb_limit_var, width=7, font=(self.ui_font, 9)).pack(side="left", padx=(4, 12))
+        ttk.Button(opts, text="Refresh risk list", style="Accent.TButton",
+                   command=self.refresh_sell_by_risk).pack(side="left", padx=4)
+        cfg.columnconfigure(1, weight=1)
+        self.sb_status = tk.Label(root, text="Sell-By Risk: click Refresh risk list.",
+                                  bg=BG, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left",
+                                  wraplength=1120)
+        self.sb_status.pack(fill="x", padx=14, pady=(0, 4))
+        wrap = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("risk", "action", "upc", "description", "db", "on_hand", "shelf_back",
+                "lots", "expiry", "days_left", "rate", "supply", "at_risk", "value")
+        self.sb_tree = ttk.Treeview(wrap, columns=cols, show="headings", height=16)
+        for c, (heading, width) in zip(cols, [
+                ("Risk", 80), ("Action", 230), ("Code/UPC", 120), ("Description", 230),
+                ("Aisle", 110), ("On hand", 65), ("Shelf/Back", 85), ("Lots remaining", 95),
+                ("Earliest expiry", 95), ("Days left", 70), ("Sales/day (basis)", 120),
+                ("Days supply", 80), ("At-risk units", 80), ("Value", 70)]):
+            self.sb_tree.heading(c, text=heading)
+            self.sb_tree.column(c, width=width, anchor="w")
+        self.sb_tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=6)
+        yb = ttk.Scrollbar(wrap, orient="vertical", command=self.sb_tree.yview)
+        self.sb_tree.configure(yscrollcommand=yb.set)
+        yb.pack(side="right", fill="y", pady=6)
+
+    def _browse_dc_copos_db(self):
+        path = filedialog.askopenfilename(title="Choose CoPOS simulator SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path:
+            self.dc_copos_var.set(path)
+
+    def _browse_dc_spoilage_db(self):
+        path = filedialog.askopenfilename(title="Choose Spoilage Tracker SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path:
+            self.dc_spoilage_var.set(path)
+
+    def _browse_sb_copos_db(self):
+        path = filedialog.askopenfilename(title="Choose CoPOS simulator SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path:
+            self.sb_copos_var.set(path)
+
+    def _browse_sb_spoilage_db(self):
+        path = filedialog.askopenfilename(title="Choose Spoilage Tracker SQLite database",
+                                          filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if path:
+            self.sb_spoilage_var.set(path)
+
+    def _invalidate_daily_close_preview(self, *_args):
+        self.daily_close_preview = None
+        if hasattr(self, "dc_apply_btn"):
+            self.dc_apply_btn.configure(state="disabled")
+        if hasattr(self, "dc_status"):
+            self.dc_status.configure(text="Daily Close: inputs changed — Preview daily close again.")
+
+    def _dc_catalog_scope(self):
+        self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
+        catalog = tr.load_local_catalog(self.barcode_dir)
+        self.catalog = catalog
+        self._rebuild_db_scope()
+        scope = self.selected_database_slugs()
+        if scope == []:
+            raise ValueError("Select at least one database in the Export/Import scope bar.")
+        return catalog, scope
+
+    def preview_daily_close(self):
+        store = BridgeStore(self.store_path)
+        try:
+            try:
+                catalog, scope = self._dc_catalog_scope()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR loading local databases: {exc}")
+                self.dc_status.configure(text=str(exc))
+                self.dc_apply_btn.configure(state="disabled")
+                return {"error": str(exc)}
+            try:
+                preview = dc.build_daily_close_preview(
+                    store, catalog, self.dc_copos_var.get().strip(),
+                    period_start=self.dc_from_var.get().strip() or None,
+                    period_end=self.dc_to_var.get().strip() or None,
+                    db_slugs=scope, spoilage_path=self.dc_spoilage_var.get().strip(),
+                    add_new_default=bool(self.dc_add_default_var.get()),
+                    catalog_all=catalog)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR previewing daily close: {exc}")
+                self.dc_status.configure(text=str(exc))
+                self.dc_apply_btn.configure(state="disabled")
+                return {"error": str(exc)}
+            self.daily_close_preview = preview
+            t = preview["totals"]
+            rec = preview.get("spoilage_reconciliation") or {}
+            rs = rec.get("summary") or {}
+            msg = (
+                f"Daily close [{preview.get('source', 'copos-db')}] "
+                f"{preview['period_start']} → {preview['period_end']}: "
+                f"rows {t['rows']}, matched {t['matched']}, not found {t['not_found']}, "
+                f"{t['updates']} row(s) to change, {t['unchanged']} already applied · "
+                f"sales −{t['stock_sales_units']}, spoilage −{t['stock_spoiled_units']}, "
+                f"{len(preview.get('markers') or [])} spoilage marker(s), "
+                f"Qty Spoiled reconcile review {rs.get('needs_review', 0)}")
+            self.log(msg)
+            self.dc_status.configure(text=msg)
+            self.dc_reconcile_label.configure(
+                text=dc.reconciliation_text(rec).strip() if rec else "Qty Spoiled reconciliation unavailable.")
+            self.dc_entries_tree.delete(*self.dc_entries_tree.get_children())
+            for e in (preview.get("entries") or [])[:300]:
+                loc = e.get("local") or {}
+                self.dc_entries_tree.insert("", "end", values=(
+                    e.get("code", ""), e.get("status", ""),
+                    loc.get("db", "") if loc else ("Default (new)" if e.get("default_new") else ""),
+                    loc.get("upc", "") if loc else "",
+                    e.get("title") or e.get("description") or "",
+                    e.get("current_qty", ""), e.get("target_qty", ""),
+                    e.get("sold_units", ""), e.get("spoiled_units", ""),
+                    "yes" if e.get("default_new") else ""))
+            self.dc_reconcile_tree.delete(*self.dc_reconcile_tree.get_children())
+            for r in (rec.get("rows") or [])[:300]:
+                self.dc_reconcile_tree.insert("", "end", values=(
+                    r.get("code", ""), r.get("description", ""),
+                    r.get("copos_units", r.get("copos_spoiled", 0)),
+                    r.get("spoilage_tracker_spoiled", 0),
+                    f"{r.get('difference', 0):+d}", r.get("status", "")))
+            self.dc_apply_btn.configure(state="normal" if (
+                t["updates"] or preview.get("markers") or preview.get("default_new_items")) else "disabled")
+            return preview
+        finally:
+            store.close()
+
+    def apply_daily_close_import(self, confirm: bool = True):
+        preview = self.daily_close_preview or self.preview_daily_close()
+        if not preview or preview.get("error"):
+            return preview or {"error": "no daily close preview"}
+        t = preview["totals"]
+        rec = (preview.get("spoilage_reconciliation") or {}).get("summary") or {}
+        if confirm and not messagebox.askyesno(
+            "Confirm daily close",
+            f"Apply daily close {preview['period_start']} → {preview['period_end']}?\n\n"
+            f"Subtract {t['stock_sales_units']} sold units and {t['stock_spoiled_units']} "
+            f"spoiled units from {t['updates']} inventory row(s).\n"
+            f"Add {t.get('default_new', 0)} unmatched UPC(s) to the Default database.\n"
+            f"Record {len(preview.get('markers') or [])} item(s) with Qty Spoiled in Spoilage Tracker.\n\n"
+            f"Qty Spoiled reconciliation items needing review: {rec.get('needs_review', 0)}.\n\n"
+            "A backup of touched databases is saved first; re-applying the same period is idempotent."):
+            self.log("Daily close apply cancelled.")
+            return {"error": "cancelled"}
+        store = BridgeStore(self.store_path)
+        try:
+            res = dc.apply_daily_close(
+                preview, store, self.barcode_dir,
+                spoilage_path=self.dc_spoilage_var.get().strip() or None,
+                actor="CoPOS Bridge Daily Close")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR applying daily close: {exc}")
+            self.dc_status.configure(text=str(exc))
+            return {"error": str(exc)}
+        finally:
+            store.close()
+        msg = (f"Applied daily close: {res['updated']} inventory row(s) updated, "
+               f"{res.get('default_added', 0)} new item(s) added to Default, "
+               f"{res['spoilage_reconciled']} spoilage lot set(s) reconciled, "
+               f"{res['spoilage_markers']} marker change(s), {res.get('negative', 0)} negative row(s)")
+        self.log(msg)
+        self.dc_status.configure(text=msg)
+        self.daily_close_preview = None
+        self.dc_apply_btn.configure(state="disabled")
+        self.reload_export_preview()
+        return res
+
+    def _apply_daily_close_clicked(self):
+        try:
+            res = self.apply_daily_close_import(confirm=True)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR applying daily close: {exc}")
+            messagebox.showerror("Daily close failed", str(exc))
+            return
+        if res and "error" not in res:
+            messagebox.showinfo(
+                "Daily close applied",
+                f"Inventory rows updated: {res['updated']}\n"
+                f"Spoilage lots reconciled: {res['spoilage_reconciled']}\n"
+                f"Spoilage markers changed: {res['spoilage_markers']}\n"
+                f"Backup: {res['backup_dir']}")
+
+    def refresh_sell_by_risk(self):
+        self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
+        store = BridgeStore(self.store_path)
+        try:
+            try:
+                catalog = tr.load_local_catalog(self.barcode_dir)
+                self.catalog = catalog
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR loading local databases: {exc}")
+                self.sb_status.configure(text=str(exc))
+                return {"error": str(exc)}
+            try:
+                days = int(str(self.sb_days_var.get()).strip() or "14")
+                limit = int(str(self.sb_limit_var.get()).strip() or "200")
+            except ValueError:
+                self.sb_status.configure(text="Days and max rows must be numbers.")
+                return {"error": "days and max rows must be numbers"}
+            try:
+                result = sbr.build_sell_by_risk(
+                    catalog, self.sb_copos_var.get().strip(), self.sb_spoilage_var.get().strip(),
+                    today=None, window_days=max(1, min(90, days)), limit=max(1, min(500, limit)),
+                    store=store)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR building sell-by risk: {exc}")
+                self.sb_status.configure(text=str(exc))
+                return {"error": str(exc)}
+            self.sell_by_result = result
+            s = result["summary"]
+            msg = (f"Sell-by risk as of {s['today']} · window {s['window_days']}d · "
+                   f"evaluated {s['items_evaluated']} item(s): critical {s['risk_counts']['critical']}, "
+                   f"high {s['risk_counts']['high']}, medium {s['risk_counts']['medium']}, "
+                   f"reorder {s['reorder_items']}, at-risk units {s['at_risk_units']}, "
+                   f"value at risk ${s['stock_value_at_risk']:.2f}")
+            self.log(msg)
+            self.sb_status.configure(text=msg)
+            self.sb_tree.delete(*self.sb_tree.get_children())
+            for r in result.get("rows") or []:
+                self.sb_tree.insert("", "end", values=(
+                    r.get("risk", ""), r.get("action", ""), r.get("upc", ""),
+                    r.get("description", ""), r.get("db", ""), r.get("on_hand", 0),
+                    f"{r.get('shelf_stock', 0)}/{r.get('back_stock', 0)}",
+                    r.get("spoilage_remaining", 0), r.get("earliest_expiry", "") or "—",
+                    "EXPIRED" if r.get("expired") else (r.get("days_left") if r.get("days_left") is not None else "—"),
+                    f"{r.get('daily_rate', 0):g}/d ({r.get('sales_basis', '')})",
+                    "—" if r.get("days_of_supply") is None else f"{r['days_of_supply']:.1f}",
+                    r.get("risk_units", 0), f"${float(r.get('stock_value', 0) or 0):.2f}"))
+            return result
+        finally:
+            store.close()
 
     # ------------------------------------------------------------------ amend tab
     def _build_amend_tab(self):

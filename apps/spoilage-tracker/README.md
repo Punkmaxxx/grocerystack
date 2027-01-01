@@ -56,6 +56,13 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Daily Close + Sell-By Risk in CoPOS Bridge (2026-12-31 — latest)
+
+The CoPOS Bridge (desktop Qt/Tk and web `/co-pos/bridge/`) now has **Daily Close** and **Sell-By Risk** tabs that connect the three systems:
+- **Daily Close** pulls the selected day's net sales from the clean-room CoPOS simulator database (or a 3.21 file), previews/applies the existing idempotent daily movement path (Qty Sold deducted shelf-first then backstock; Qty Spoiled markers/lot reconciliation; Default staging; backups), and shows a **Qty Spoiled reconciliation** against Spoilage Tracker manual throw-aways for the period. Web endpoints `GET /api/copos/bridge/daily-close/source` + existing daily-movement preview/apply; CLI `copos_bridge_cli.py daily-close`.
+- **Sell-By Risk** joins CoPOS sales velocity (recent daily movement + 6-month sales), Barcode Inventory on-hand/shelf/back by aisle, and Spoilage Tracker lot expiry/remaining quantities to rank expired, high sell-by risk, overstock/expiring-soon and reorder items with at-risk units and suggested action. Web `GET /api/copos/bridge/sell-by-risk`; CLI `sell-by`.
+- Web tests **179/179**, copos-bridge **79/79** + integration 1 + Qt **44/44**, shell **`spoilage-tracker-shell-v84`**. No D1 migration.
+
 ## Unknown-product handoff quick add (2026-12-30 — latest)
 
 - **One-step add from the unknown-product dialog:** **Open Barcode Inventory** (`/inventory/?add=UPC` web, `--add-upc` desktop) now opens a minimal quick-add flow instead of the item edit/add dialog: a database dropdown starts at **Select database…** and **Add product** stays disabled until an aisle/database is chosen; clicking it shows a confirmation (`Add product <UPC> to database "<label>"?`, qty 0, no details, online lookup runs automatically); confirming adds the placeholder, queues the online lookup, switches to that database, and leaves you in Barcode Inventory on that database with the new row visible (revealed even while/if not found) so you can see whether it was automatically found.

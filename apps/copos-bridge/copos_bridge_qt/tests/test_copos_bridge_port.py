@@ -468,10 +468,12 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 3)
+        self.assertEqual(app.tabs.count(), 5)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
+        self.assertTrue(any("Daily Close" in t for t in labels))
+        self.assertTrue(any("Sell-By Risk" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
         tab = app.export_tab
@@ -2367,3 +2369,99 @@ class UiEnhancementTests(BridgeFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyCloseSellByTabTests(BridgeFixture):
+    def _make_sources(self):
+        from datetime import date, timedelta
+        self.daily_bdir = os.path.join(self.tmp, "daily-dbs")
+        make_products_db(os.path.join(self.daily_bdir, "produce.db"), [
+            {"upc": A_CODE, "title": "Test Apples", "brand": "Brand", "vendor": "V1",
+             "category": "Produce", "size": "1 LB", "srp": 2.50, "cost": 1.00,
+             "shelf_stock": 4, "back_stock": 6, "quantity_on_hand": 10},
+        ])
+        sim_path = os.path.join(self.tmp, "daily-sim.db")
+        conn = sqlite3.connect(sim_path)
+        conn.executescript("""
+            CREATE TABLE items (code TEXT PRIMARY KEY, description TEXT, brand_code TEXT,
+                vendor_code TEXT, vendor_sku TEXT, category_code TEXT, department TEXT,
+                location TEXT, pack_size TEXT, unit_cost REAL, margin REAL, unit_srp REAL,
+                sale_price REAL, member_sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+                member_sale_starts TEXT, member_sale_ends TEXT, reorder_level REAL,
+                qty_case REAL, qty_on_hand REAL, active TEXT, sales_6mo REAL,
+                date_last_sold TEXT, alt_code TEXT);
+            CREATE TABLE sales_headers (txn_type TEXT, sale_date TEXT, txn_no INTEGER,
+                register_no TEXT, void_flag TEXT DEFAULT '', tender TEXT DEFAULT 'cash');
+            CREATE TABLE sales_lines (txn_type TEXT, sale_date TEXT, txn_no INTEGER,
+                line_no INTEGER, register_no TEXT, item_code TEXT, qty REAL, price_used REAL);
+        """)
+        conn.execute("""INSERT INTO items(code,description,brand_code,vendor_code,vendor_sku,
+            category_code,department,location,pack_size,unit_cost,margin,unit_srp,sale_price,
+            sale_starts,sale_ends,reorder_level,qty_case,qty_on_hand,active,sales_6mo,date_last_sold)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (A_CODE, "Test Apples", "BR", "V1", "SKU1", "PROD", "1", "A1", "1 LB",
+             1.0, 60.0, 2.5, "", "", "", 2.0, 12.0, 10.0, "Y", 180.0, "2026-12-18"))
+        conn.execute("INSERT INTO sales_headers(txn_type,sale_date,txn_no,register_no,void_flag) VALUES('S','2026-12-19',1,'1','')")
+        conn.execute("INSERT INTO sales_lines(txn_type,sale_date,txn_no,line_no,register_no,item_code,qty,price_used) VALUES('S','2026-12-19',1,1,'1',?,2,2.5)", (A_CODE,))
+        conn.commit(); conn.close()
+        sp = os.path.join(self.tmp, "daily-spoilage.db")
+        expiry = (date.today() + timedelta(days=5)).isoformat()
+        conn = sqlite3.connect(sp)
+        conn.executescript("""
+            CREATE TABLE expirations (id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT NOT NULL,
+                expiration_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
+                source_db TEXT DEFAULT '', recorded_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT 'backstock', entry_mode TEXT NOT NULL DEFAULT 'delivery',
+                thrown_away INTEGER NOT NULL DEFAULT 0, note TEXT DEFAULT '', client_key TEXT,
+                deleted INTEGER DEFAULT 0);
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        """)
+        conn.execute("""INSERT INTO expirations(upc,expiration_date,quantity,location,entry_mode,
+            thrown_away,recorded_at,updated_at,deleted) VALUES(?,?,10,'shelf','delivery',1,
+            '2026-12-18T00:00:00Z','2026-12-19T12:00:00Z',0)""", (A_CODE, expiry))
+        conn.commit(); conn.close()
+        self.sim_path = sim_path
+        self.spoilage_path = sp
+
+    def test_daily_close_tab_preview_reconcile_and_apply(self):
+        self._make_sources()
+        app = self.new_app(barcode_dir=self.daily_bdir, copos_db=self.sim_path)
+        tab = app.daily_close_tab
+        tab.copos_edit.setText(self.sim_path)
+        tab.spoilage_edit.setText(self.spoilage_path)
+        tab.from_edit.setText("2026-12-19")
+        tab.to_edit.setText("2026-12-19")
+        preview = tab.preview_daily_close()
+        self.assertNotIn("error", preview)
+        self.assertEqual(preview["source"], "copos-db")
+        self.assertEqual(preview["totals"]["matched"], 1)
+        self.assertEqual(preview["totals"]["updates"], 1)
+        self.assertEqual(preview["entries"][0]["target_qty"], 8)
+        self.assertEqual(tab.reconcile_table.rowCount(), 1)
+        self.assertEqual(tab.entries_table.rowCount(), 1)
+        self.assertTrue(tab.apply_btn.isEnabled())
+        self.assertTrue(self.log_text().lower().find("daily close") >= 0)
+        res = tab.apply_daily_close(confirm=False)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["spoilage_reconciled"], 1)
+        conn = sqlite3.connect(os.path.join(self.daily_bdir, "produce.db"))
+        self.assertEqual(conn.execute("SELECT quantity_on_hand,shelf_stock,back_stock FROM products WHERE upc=?", (A_CODE,)).fetchone(), (8, 2, 6))
+        conn.close()
+        again = tab.preview_daily_close()
+        self.assertEqual(again["totals"]["updates"], 0)
+        self.assertEqual(again["totals"]["unchanged"], 1)
+
+    def test_sell_by_risk_tab_refreshes_and_sorts_rows(self):
+        self._make_sources()
+        app = self.new_app(barcode_dir=self.daily_bdir, copos_db=self.sim_path)
+        tab = app.sell_by_risk_tab
+        tab.copos_edit.setText(self.sim_path)
+        tab.spoilage_edit.setText(self.spoilage_path)
+        tab.days_spin.setValue(14)
+        result = tab.refresh_sell_by_risk()
+        self.assertNotIn("error", result)
+        self.assertEqual(result["summary"]["items_evaluated"], 1)
+        self.assertEqual(result["rows"][0]["upc"], A_CODE)
+        self.assertIn(result["rows"][0]["risk"], ("critical", "high"))
+        self.assertEqual(tab.table.rowCount(), result["summary"]["rows"])
+        self.assertIn("sell-by risk", self.log_text().lower())

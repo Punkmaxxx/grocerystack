@@ -366,6 +366,86 @@ function reportMeta(body, start, end, rows) {
   return { metadata, totals, rows };
 }
 
+export async function buildSpoilageReconciliation(env, rows, start, end) {
+  const copos = new Map();
+  for (const row of rows || []) {
+    const code = codeOf(row);
+    if (!code) continue;
+    const rawSpoiled = rowNum(row, "qty_spoiled");
+    if (!(rawSpoiled > 0)) continue;
+    const units = roundUnits(rawSpoiled);
+    const key = canonicalFor(code);
+    const rec = copos.get(key) || {
+      code, description: cleanText(row.description || ""),
+      copos_spoiled: 0, spoiled_units: 0,
+    };
+    rec.copos_spoiled += rawSpoiled;
+    rec.spoiled_units += units;
+    copos.set(key, rec);
+  }
+  const st = new Map();
+  let available = true;
+  try {
+    const res = await env.DB.prepare(
+      `SELECT upc, SUM(COALESCE(thrown_away, 0)) AS st_spoiled, COUNT(*) AS lots,
+              MAX(COALESCE(note, '')) AS note
+         FROM expirations
+        WHERE COALESCE(deleted, 0) = 0 AND COALESCE(thrown_away, 0) > 0
+          AND LOWER(COALESCE(entry_mode, 'delivery')) != 'spoilage'
+          AND substr(COALESCE(updated_at, recorded_at, ''), 1, 10) >= ?
+          AND substr(COALESCE(updated_at, recorded_at, ''), 1, 10) <= ?
+        GROUP BY upc`
+    ).bind(start, end).all();
+    for (const r of res.results || []) {
+      const upc = cleanText(r.upc);
+      if (!upc) continue;
+      const key = canonicalFor(upc);
+      const rec = st.get(key) || { upc, st_spoiled: 0, lots: 0, description: "" };
+      rec.st_spoiled += Math.trunc(Number(r.st_spoiled || 0));
+      rec.lots += Number(r.lots || 0);
+      if (!rec.description) rec.description = cleanText(r.note || "");
+      st.set(key, rec);
+    }
+  } catch (_) {
+    available = false;
+  }
+  const outRows = [];
+  const keys = [...new Set([...copos.keys(), ...st.keys()])].sort();
+  for (const key of keys) {
+    const c = copos.get(key) || {};
+    const sr = st.get(key) || {};
+    const coposUnits = Math.trunc(Number(c.spoiled_units || 0));
+    const stUnits = Number(sr.st_spoiled || 0);
+    const diff = coposUnits - stUnits;
+    const status = diff === 0 ? "matched" : (diff > 0 ? "copos_higher" : "spoilage_tracker_higher");
+    outRows.push({
+      canonical_key: key,
+      code: cleanText(c.code || sr.upc || ""),
+      description: cleanText(c.description || sr.description || ""),
+      copos_spoiled: Number(c.copos_spoiled || 0),
+      copos_units: coposUnits,
+      spoilage_tracker_spoiled: stUnits,
+      difference: diff,
+      status,
+      lot_count: Number(sr.lots || 0),
+    });
+  }
+  const matched = outRows.filter((r) => r.status === "matched").length;
+  const coposHigher = outRows.filter((r) => r.status === "copos_higher").length;
+  const stHigher = outRows.filter((r) => r.status === "spoilage_tracker_higher").length;
+  return {
+    available, period_start: start, period_end: end, rows: outRows,
+    summary: {
+      items: outRows.length, matched, copos_higher: coposHigher,
+      spoilage_tracker_higher: stHigher,
+      copos_units: outRows.reduce((s, r) => s + r.copos_units, 0),
+      spoilage_tracker_units: outRows.reduce((s, r) => s + r.spoilage_tracker_spoiled, 0),
+      difference_units: outRows.reduce((s, r) => s + r.difference, 0),
+      needs_review: coposHigher + stHigher, spoilage_available: available,
+    },
+  };
+}
+
 export async function handleDailyMovementPreview(request, env, auth) {
   if (!canWrite(auth)) {
     return apiError("forbidden", "Your account cannot apply daily movement.", 403);
@@ -413,6 +493,10 @@ export async function handleDailyMovementPreview(request, env, auth) {
     upc: it.upc, title: it.title, brand: it.brand, vendor: it.vendor,
     size: it.size, srp: it.srp, cost: it.cost,
   }));
+  let spoilageReconciliation = { available: false, rows: [], summary: {} };
+  try {
+    spoilageReconciliation = await buildSpoilageReconciliation(env, body.rows, start, end);
+  } catch (_) { /* preview still works without spoilage reconciliation */ }
   return json({
     ok: true, period_start: start, period_end: end,
     metadata: (body.metadata && typeof body.metadata === "object") ? body.metadata : {},
@@ -421,6 +505,8 @@ export async function handleDailyMovementPreview(request, env, auth) {
     default_new_items: defaultItemsOut,
     top_products, markers,
     spoilage_marker_count: markers.filter((m) => Number(m.spoiled_units) > 0).length,
+    spoilage_reconciliation: spoilageReconciliation,
+    source: cleanText(body.source || ""),
   });
 }
 
