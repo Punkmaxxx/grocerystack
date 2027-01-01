@@ -30,6 +30,7 @@ import sell_by as sbr
 import count_reconcile as cr
 import price_sync as ps
 import mapping_registry as mr
+import dq_inbox as dq
 import translator as tr
 from store import BridgeStore
 
@@ -511,6 +512,27 @@ def cmd_registry(args) -> int:
         return 0
     print("ERROR: unknown registry action: " + str(action))
     return 2
+
+
+def cmd_data_quality(args) -> int:
+    bdir = _barcode_dir(args)
+    catalog = tr.load_local_catalog(bdir)
+    mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
+    result = dq.build_from_sources(
+        catalog, _copos_db(args), _spoilage_db(args),
+        today=getattr(args, "today", None) or getattr(args, "date", None),
+        limit=int(getattr(args, "limit", 500) or 500), mapping=mapping)
+    if getattr(args, "out", None):
+        exported = dq.export_findings_json(result, args.out)
+        print(f"Wrote work inbox JSON {exported['file']} ({exported['findings']} finding(s))")
+    if getattr(args, "csv", None):
+        exported = dq.export_findings_csv(result, args.csv)
+        print(f"Wrote work inbox CSV {exported['file']} ({exported['findings']} finding(s))")
+    if getattr(args, "json", False):
+        _print_json(result)
+    elif not getattr(args, "out", None) and not getattr(args, "csv", None):
+        print(dq.data_quality_text(result, max_rows=int(getattr(args, "rows", 40) or 40)))
+    return 0
 
 
 def cmd_daily_movement(args) -> int:
@@ -1104,6 +1126,17 @@ def main(argv=None) -> int:
     sp.add_argument("--confidence", type=float, default=1.0, help="provenance confidence 0..1")
     sp.add_argument("--key", help="settings key")
     sp.set_defaults(func=cmd_registry)
+
+    sp = sub.add_parser("data-quality", help="data-quality work inbox findings (catalog audit, inventory quality, spoilage/expiry, registry gaps)")
+    common(sp)
+    sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--today", help="as-of date YYYY-MM-DD (default today)")
+    sp.add_argument("--limit", type=int, default=500, help="max findings (default 500)")
+    sp.add_argument("--rows", type=int, default=40, help="text rows to print")
+    sp.add_argument("--out", help="write findings JSON to path/file")
+    sp.add_argument("--csv", help="write findings CSV to path/file")
+    sp.set_defaults(func=cmd_data_quality)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

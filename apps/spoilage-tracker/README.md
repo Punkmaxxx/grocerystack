@@ -59,6 +59,15 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Data-Quality Work Inbox (2026-12-31 — latest)
+
+Data-quality issues now flow into the existing shared workflow inbox instead of living in another silo (D1 migration `0026_data_quality_inbox.sql`, applied in production):
+- Findings are computed from the **10.10 App↔CoPOS catalog audit**, **Barcode Inventory** data quality (negative stock, incomplete metadata, duplicates), **Spoilage Tracker** parity/orphan/expired lots, **Sell-By Risk**, expired CoPOS sale windows, and **mapping registry** gaps (missing aisle/location/category map).
+- Each finding has a stable key (`dq:v1:kind:aisle:code`), so **Push to workflow inbox** in the CoPOS Bridge **Work Inbox** tab creates/updates shared `workflow_tasks` idempotently with source metadata; completed tasks are never auto-reopened and assignees receive an in-app notification (email handled per workflow preferences).
+- Findings can be **dismissed** (with reason/optional expiry) or restored; permissions: view/dismiss requires workflow access, push requires manager/admin task permission, and aisle access is enforced.
+- Desktop CoPOS Bridge Qt/Tk has a matching **Work Inbox** local preview + JSON/CSV export; CLI `data-quality`.
+- Invariant unchanged: Barcode Inventory owns real-world counts; CoPOS has no working inventory (catalog/sales/movement only).
+
 ## Shared Mapping Registry (2026-12-31 — latest)
 
 A single shared registry now spans the suite (D1 migration `0025_mapping_registry.sql`, applied in production):

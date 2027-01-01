@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 8)
+        self.assertEqual(app.tabs.count(), 9)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -476,6 +476,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Sell-By Risk" in t for t in labels))
         self.assertTrue(any("Counts" in t for t in labels))
         self.assertTrue(any("Price Sync" in t for t in labels))
+        self.assertTrue(any("Work Inbox" in t for t in labels))
         self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
@@ -2573,3 +2574,48 @@ class RegistryTabTests(BridgeFixture):
         # export from the imported registry carries the location on the CoPOS item
         built = ql.tr.build_export_rows(app2.mapping, ql.tr.load_local_catalog(self.bdir))
         self.assertTrue(any(i.get("location") == "COOL1" for i in built["items"]))
+
+
+class WorkInboxTabTests(BridgeFixture):
+    def _make_sim_db(self):
+        import sqlite3
+        conn = sqlite3.connect(self.copos_db)
+        conn.executescript("""
+            CREATE TABLE items (code TEXT PRIMARY KEY, alt_code TEXT, description TEXT,
+              category_code TEXT, department TEXT, location TEXT, unit_cost REAL,
+              unit_srp REAL, sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+              member_sale_price REAL, member_sale_starts TEXT, member_sale_ends TEXT,
+              qty_on_hand REAL, reorder_level REAL, expiry_days REAL, active TEXT,
+              sales_6mo REAL, sales_3mo REAL, sales_30d REAL, date_last_sold TEXT);
+        """)
+        conn.commit()
+        conn.close()
+
+    def test_work_inbox_tab_findings_filters_and_exports(self):
+        self._make_sim_db()
+        app = self.new_app()
+        tab = app.work_inbox_tab
+        result = tab.refresh(copos_db=self.copos_db, spoilage_path="", mapping=app.mapping,
+                             today="2026-12-20")
+        self.assertIsNotNone(result)
+        self.assertGreater(result["summary"]["total"], 0)
+        self.assertEqual(tab.table.rowCount(), len(tab.filtered_findings()))
+        self.assertGreater(tab.table.rowCount(), 0)
+        kinds = {f["kind"] for f in result["findings"]}
+        self.assertIn("copos_missing_item", kinds)
+        self.assertTrue(any(f["key"].startswith("dq:v1:") for f in result["findings"]))
+        # filter by severity
+        tab.severity_combo.setCurrentText("high")
+        rows_high = tab.render()
+        self.assertTrue(all(f["severity"] == "high" for f in rows_high))
+        self.assertEqual(tab.table.rowCount(), len(rows_high))
+        tab.severity_combo.setCurrentText("all")
+        outj = tab.export_json(os.path.join(self.tmp, "wi-export"))
+        outc = tab.export_csv(os.path.join(self.tmp, "wi-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertEqual(outj["findings"], tab.result["summary"]["total"])
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("copos_missing_item", content)
+        self.assertIn("source_ref", content.splitlines()[0])

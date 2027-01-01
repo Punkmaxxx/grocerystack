@@ -45,6 +45,7 @@ try:  # upstream copies the flat module layout in one folder
     import count_reconcile as cr
     import price_sync as ps
     import mapping_registry as mr
+    import dq_inbox as dq
     import normalize as nz
     import translator as tr
     from store import BridgeStore

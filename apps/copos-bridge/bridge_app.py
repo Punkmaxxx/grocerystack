@@ -35,6 +35,7 @@ import sell_by as sbr
 import count_reconcile as cr
 import price_sync as ps
 import mapping_registry as mr
+import dq_inbox as dq
 import translator as tr
 from store import BridgeStore
 
@@ -144,6 +145,7 @@ class BridgeApp(tk.Tk):
         self.sell_by_tab = ttk.Frame(self.notebook)
         self.count_tab = ttk.Frame(self.notebook)
         self.price_tab = ttk.Frame(self.notebook)
+        self.work_inbox_tab = ttk.Frame(self.notebook)
         self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
@@ -152,6 +154,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.sell_by_tab, text="  Sell-By Risk  ")
         self.notebook.add(self.count_tab, text="  Counts  ")
         self.notebook.add(self.price_tab, text="  Price Sync  ")
+        self.notebook.add(self.work_inbox_tab, text="  Work Inbox  ")
         self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
@@ -160,6 +163,7 @@ class BridgeApp(tk.Tk):
         self._build_sell_by_tab()
         self._build_count_reconcile_tab()
         self._build_price_sync_tab()
+        self._build_work_inbox_tab()
         self._build_registry_tab()
         self._build_amend_tab()
 
@@ -1292,6 +1296,109 @@ class BridgeApp(tk.Tk):
                                             filetypes=[("CoPOS pricing files", "IPTMP*.TXT"), ("All files", "*")])
         if path:
             return self.export_price_file(path)
+
+    # ------------------------------------------------------------------ data-quality work inbox
+    def _build_work_inbox_tab(self):
+        root = self.work_inbox_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Data-Quality Work Inbox — findings from the 10.10 App ↔ CoPOS catalog audit, Barcode Inventory metadata/duplicates/negative stock, Spoilage Tracker parity/expired lots, Sell-By Risk, expired CoPOS sale windows and shared mapping-registry gaps. Local preview/export here; push findings as idempotent tasks into the shared workflow inbox from the web CoPOS Bridge Work Inbox tab. Barcode Inventory owns real-world counts; CoPOS has no working inventory.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        paths = tk.Frame(cfg, bg=PANEL); paths.grid(row=1, column=0, columnspan=4, sticky="ew", padx=10, pady=2)
+        tk.Label(paths, text="CoPOS SQLite:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.wi_copos_var = tk.StringVar(value=str(getattr(self, "copos_db", "") or dc.default_copos_db_path()))
+        ttk.Entry(paths, textvariable=self.wi_copos_var).pack(side="left", fill="x", expand=True, padx=(4, 10))
+        tk.Label(paths, text="Spoilage DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.wi_spoilage_var = tk.StringVar(value=str(dm.default_spoilage_store_path()))
+        ttk.Entry(paths, textvariable=self.wi_spoilage_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        btns = tk.Frame(cfg, bg=PANEL); btns.grid(row=2, column=0, columnspan=4, sticky="w", padx=10, pady=(2, 4))
+        ttk.Button(btns, text="Refresh findings", command=self._refresh_work_inbox_clicked).pack(side="left", padx=2)
+        ttk.Button(btns, text="Export JSON…", command=self._export_work_inbox_json_dialog).pack(side="left", padx=2)
+        ttk.Button(btns, text="Export CSV…", command=self._export_work_inbox_csv_dialog).pack(side="left", padx=2)
+        self.wi_status = tk.Label(btns, text="Work Inbox: not refreshed yet.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.wi_status.pack(side="left", padx=10)
+        self.wi_summary = tk.Label(cfg, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.wi_summary.grid(row=3, column=0, columnspan=4, sticky="w", padx=10, pady=(0, 4))
+
+        card = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("severity", "kind", "title", "detail", "suggestion", "aisle", "code", "task_type", "source")
+        self.wi_tree = ttk.Treeview(card, columns=cols, show="headings", height=16)
+        for c, w, txt in (("severity", 70, "Severity"), ("kind", 150, "Kind"), ("title", 240, "Title"),
+                          ("detail", 420, "Detail"), ("suggestion", 260, "Suggestion"), ("aisle", 90, "Aisle"),
+                          ("code", 120, "Code"), ("task_type", 90, "Task type"), ("source", 170, "Source")):
+            self.wi_tree.heading(c, text=txt); self.wi_tree.column(c, width=w, anchor="w")
+        ysb = ttk.Scrollbar(card, orient="vertical", command=self.wi_tree.yview)
+        self.wi_tree.configure(yscrollcommand=ysb.set)
+        self.wi_tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        self.wi_result = None
+
+    def refresh_work_inbox(self, catalog=None, copos_db=None, spoilage_path=None, mapping=None, today=None):
+        catalog = catalog if catalog is not None else tr.load_local_catalog(self.barcode_dir)
+        copos_db = copos_db or self.wi_copos_var.get().strip() or getattr(self, "copos_db", "")
+        spoilage_path = spoilage_path if spoilage_path is not None else self.wi_spoilage_var.get().strip()
+        mapping = mapping if mapping is not None else getattr(self, "mapping", None)
+        self.wi_result = dq.build_from_sources(
+            catalog, copos_db, spoilage_path or None, today=today, limit=500, mapping=mapping)
+        self.render_work_inbox()
+        self.wi_status.configure(text=f"Local preview only — {len(self.wi_result.get('findings') or [])} finding(s); push tasks in the web Work Inbox.")
+        self.log(f"Work Inbox findings refreshed: {self.wi_result.get('summary', {}).get('total', 0)} finding(s)")
+        return self.wi_result
+
+    def render_work_inbox(self):
+        result = self.wi_result or {"findings": [], "summary": {}}
+        s = result.get("summary") or {}
+        sev = s.get("by_severity") or {}
+        self.wi_summary.configure(
+            text=f"{s.get('total', 0)} finding(s)" + (f" (truncated from {s.get('total_before_limit')})" if s.get("truncated") else "") +
+            f" · urgent {sev.get('urgent', 0)} · high {sev.get('high', 0)} · medium {sev.get('medium', 0)} · low {sev.get('low', 0)}"
+            f" · generated {result.get('generated_at', '')}")
+        self.wi_tree.delete(*self.wi_tree.get_children())
+        for f in result.get("findings") or []:
+            self.wi_tree.insert("", "end", values=(
+                f.get("severity"), f.get("kind"), f.get("title"), f.get("detail"), f.get("suggestion"),
+                f.get("db_slug"), f.get("upc") or f.get("item_code"), f.get("task_type"),
+                f"{f.get('source_system', '')} / {f.get('source_ref', '')}"))
+        return result.get("findings") or []
+
+    def _refresh_work_inbox_clicked(self):
+        try:
+            self.refresh_work_inbox()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR refreshing Work Inbox: {exc}")
+            self.wi_status.configure(text=str(exc))
+
+    def export_work_inbox_json(self, path=None):
+        if self.wi_result is None:
+            self.refresh_work_inbox()
+        out = path or os.path.join(os.getcwd(), "data-quality-work-inbox.json")
+        info = dq.export_findings_json(self.wi_result, out)
+        self.wi_status.configure(text=f"Wrote work inbox JSON {info['file']} ({info['findings']} finding(s))")
+        self.log(self.wi_status.cget("text"))
+        return info
+
+    def _export_work_inbox_json_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export work inbox JSON", initialfile="data-quality-work-inbox.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            return self.export_work_inbox_json(path)
+
+    def export_work_inbox_csv(self, path=None):
+        if self.wi_result is None:
+            self.refresh_work_inbox()
+        out = path or os.path.join(os.getcwd(), "data-quality-work-inbox.csv")
+        info = dq.export_findings_csv(self.wi_result, out)
+        self.wi_status.configure(text=f"Wrote work inbox CSV {info['file']} ({info['findings']} finding(s))")
+        self.log(self.wi_status.cget("text"))
+        return info
+
+    def _export_work_inbox_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export work inbox CSV", initialfile="data-quality-work-inbox.csv",
+                                            defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_work_inbox_csv(path)
 
     # ------------------------------------------------------------------ shared mapping registry
     def _build_registry_tab(self):

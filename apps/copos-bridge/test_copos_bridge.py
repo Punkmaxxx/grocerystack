@@ -3549,6 +3549,30 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_work_inbox_tk_tab(self):
+        from bridge_app import BridgeApp
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "tk-wi-mapping.json"),
+                        store_path=os.path.join(self.tmp, "tk-wi-store.db"),
+                        copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Work Inbox" in t for t in tabs))
+            result = app.refresh_work_inbox(copos_db=self.sim, spoilage_path=self.spoilage,
+                                            today="2026-12-20")
+            self.assertGreater(result["summary"]["total"], 0)
+            self.assertGreater(len(app.render_work_inbox()), 0)
+            self.assertIn("Work Inbox", app.wi_status.cget("text"))
+            outj = app.export_work_inbox_json(os.path.join(self.tmp, "tk-wi-export"))
+            outc = app.export_work_inbox_csv(os.path.join(self.tmp, "tk-wi-export-csv"))
+            self.assertTrue(os.path.isfile(outj["file"]))
+            self.assertTrue(os.path.isfile(outc["file"]))
+            self.assertEqual(outj["findings"], result["summary"]["total"])
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_registry_tk_tab(self):
         from bridge_app import BridgeApp
         mapping_path = os.path.join(self.tmp, "tk-registry-mapping.json")
@@ -3788,6 +3812,69 @@ class DailyCloseSellByTests(unittest.TestCase):
         active = ps.build_price_sync(self.catalog, self.sim, today="2026-12-05")
         self.assertEqual(active["summary"]["sale_expired_rows"], 0)
         self.assertEqual(active["summary"]["sale_active_rows"], 1)
+
+    def test_data_quality_work_inbox_findings_sources_exports_and_cli(self):
+        import dq_inbox as dq
+        # Inject representative data-quality problems without touching any production data.
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET unit_cost=2.0, sale_price=2.0, sale_ends='2026-12-01' WHERE code=?", (self.code,))
+        conn.execute("INSERT INTO items(code,description,unit_cost,unit_srp,active,sales_6mo) VALUES(?,?,?,?,?,?)",
+                     ("888000111", "Mover Item", 1.0, 2.5, "Y", 90.0))
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(os.path.join(self.bdir, "produce.db"))
+        conn.execute("""INSERT INTO products(upc,title,brand,vendor,category,size,srp,cost,
+            shelf_stock,back_stock,quantity_on_hand,lookup_status,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     ("999000222001", "", "", "", "", "", None, None, -1, -1, -2, "not_found",
+                      "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"))
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(self.spoilage)
+        conn.execute("""INSERT INTO expirations(upc,expiration_date,quantity,location,entry_mode,
+            thrown_away,recorded_at,updated_at,deleted) VALUES(?,?,?,?,?,?,?,?,0)""",
+                     ("999000333001", "2026-12-10", 2, "backstock", "delivery", 0,
+                      "2026-12-18T00:00:00Z", "2026-12-19T12:00:00Z"))
+        conn.commit(); conn.close()
+        catalog = tr.load_local_catalog(self.bdir)
+        mapping = tr.MappingConfig(os.path.join(self.tmp, "dq-mapping.json"))
+        result = dq.build_from_sources(catalog, self.sim, self.spoilage, today="2026-12-20",
+                                       limit=500, mapping=mapping)
+        kinds = {f["kind"] for f in result["findings"]}
+        for expected in ("negative_stock", "missing_metadata", "spoilage_parity", "spoilage_orphan",
+                         "expired_lot", "expired_sale_window", "copos_mover_unmapped",
+                         "copos_missing_item", "cost_mismatch", "missing_location_map"):
+            self.assertIn(expected, kinds, f"missing kind {expected}; got {sorted(kinds)}")
+        neg = next(f for f in result["findings"] if f["kind"] == "negative_stock")
+        self.assertEqual(neg["key"], "dq:v1:negative_stock:produce:999000222001")
+        self.assertEqual(neg["priority"], "high")
+        self.assertEqual(len({f["key"] for f in result["findings"]}), len(result["findings"]))
+        self.assertTrue(all(f["key"].startswith("dq:v1:") for f in result["findings"]))
+        self.assertGreater(result["summary"]["total"], 5)
+        text = dq.data_quality_text(result, 10)
+        self.assertIn("DATA-QUALITY WORK INBOX", text)
+        self.assertIn("negative_stock", text)
+        outj = dq.export_findings_json(result, os.path.join(self.tmp, "dq-export"))
+        outc = dq.export_findings_csv(result, os.path.join(self.tmp, "dq-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertEqual(outj["findings"], result["summary"]["total"])
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            header = fh.readline()
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            self.assertIn("negative_stock", fh.read())
+        self.assertIn("source_ref", header)
+        # CLI JSON/export path
+        import copos_bridge_cli as cli
+        cli_out = os.path.join(self.tmp, "cli-dq.json")
+        rc = cli.main([
+            "data-quality", "--barcode-dir", self.bdir, "--copos-db", self.sim,
+            "--spoilage-db", self.spoilage, "--mapping", mapping.path,
+            "--today", "2026-12-20", "--out", cli_out,
+        ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(cli_out))
+        with open(cli_out, "r", encoding="utf-8") as fh:
+            cli_data = json.load(fh)
+        self.assertIn("negative_stock", {f["kind"] for f in cli_data["findings"]})
 
     def test_shared_mapping_registry_core_export_aliases_location_and_provenance(self):
         import mapping_registry as mr

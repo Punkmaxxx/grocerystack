@@ -53,6 +53,16 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Data-Quality Work Inbox (2026-12-31)
+
+A single **Work Inbox** surface gathers cross-system data-quality issues without duplicating workflow logic:
+
+- **Sources:** 10.10 App ↔ CoPOS catalog audit (missing items, CoPOS-only movers, SRP/cost/description drift), Barcode Inventory data quality (negative stock, incomplete metadata, duplicate UPCs), Spoilage Tracker parity/orphan/expired lots, Sell-By Risk high items, expired CoPOS sale windows, and mapping-registry gaps (unmapped aisle locations/categories).
+- **Idempotent keys:** each finding has a stable key (`dq:v1:<kind>:<db_slug>:<code>`) so pushing to the shared workflow inbox updates the same task instead of creating duplicates; tasks already marked **done** are respected and never reopened automatically.
+- **Web:** new **Work Inbox** tab in `/co-pos/bridge/` shows summaries, severity/kind filters, hide-tasked toggle, refresh, select/all push to shared workflow tasks (optional assignee username), dismiss/restore findings; API `/api/data-quality/inbox` (GET), `/api/data-quality/inbox/sync` (POST), `/api/data-quality/inbox/dismiss` (POST/DELETE). Pushed tasks carry `source_system='data-quality'`, source refs, finding kind and last-seen timestamps and appear in the existing Work Inbox/Tasks UI with notes/@mentions.
+- **Desktop:** Qt/Tk **Work Inbox** tab previews local findings with severity/kind filters (Qt) and **Export JSON/CSV**; CLI `python3 copos_bridge_cli.py data-quality` prints the same text/JSON/CSV for offline review or handoff.
+- **Migration:** workflow task linkage uses `source_system`, `source_ref`, `source_key`, `finding_kind`, `last_seen_at` and `data_quality_dismissals` (D1 migration `0026_data_quality_inbox.sql` applied in production; local `copos-mapping.json` registry feeds registry-gap findings).
+
 ## Shared Mapping Registry (2026-12-31)
 
 The suite now keeps one shared mapping registry instead of fragile browser-local mappings:

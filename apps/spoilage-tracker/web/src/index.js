@@ -22,6 +22,7 @@ import * as coposSellByRisk from "./sell_by_risk.js";
 import * as coposCountReconcile from "./count_reconcile.js";
 import * as coposPriceSync from "./price_sync.js";
 import * as mappingRegistry from "./mapping_registry.js";
+import * as dataQualityInbox from "./data_quality_inbox.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -412,6 +413,17 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/sync/inventory/lookup" && method === "POST") {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryLookup(request, env, auth);
+  }
+
+  // --- data-quality work inbox (/api/data-quality/inbox) ----------------------
+  if (path === "/api/data-quality/inbox" && method === "GET") {
+    return dataQualityInbox.handleDataQualityInbox(env, url, auth);
+  }
+  if (path === "/api/data-quality/inbox/sync" && method === "POST") {
+    return dataQualityInbox.handleDataQualitySync(request, env, auth);
+  }
+  if (path === "/api/data-quality/inbox/dismiss" && (method === "POST" || method === "DELETE")) {
+    return dataQualityInbox.handleDataQualityDismiss(request, env, auth);
   }
 
   // --- shared mapping registry (/api/mapping-registry) ------------------------

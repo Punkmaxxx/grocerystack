@@ -58,6 +58,7 @@
       <button id="tabCounts" class="tab-btn" type="button" role="tab">Counts</button>
       <button id="tabPriceSync" class="tab-btn" type="button" role="tab">Price Sync</button>
       <button id="tabRegistry" class="tab-btn" type="button" role="tab">Registry</button>
+      <button id="tabDqInbox" class="tab-btn" type="button" role="tab">Work Inbox</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -372,6 +373,35 @@
         <div class="table-scroll"><table class="counts-table"><thead><tr>
           <th>Updated</th><th>Entity</th><th>Key</th><th>Field</th><th>Value</th><th>Source</th><th>Ref</th><th>Conf.</th><th>By</th><th></th>
         </tr></thead><tbody id="registryProvenanceBody"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- Data-Quality Work Inbox -->
+    <section id="dqInboxPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Data-Quality Work Inbox</h2>
+          <span>
+            <button id="dqRefreshBtn" class="btn" type="button">↻ Refresh findings</button>
+            <input id="dqAssignee" class="input" placeholder="assignee username (optional)" style="width:190px">
+            <button id="dqSyncAllBtn" class="btn primary" type="button">Push all to workflow inbox</button>
+            <button id="dqSyncSelectedBtn" class="btn primary" type="button" disabled>Push selected</button>
+            <input id="dqDismissReason" class="input" placeholder="dismiss reason (optional)" style="width:160px">
+            <button id="dqDismissSelectedBtn" class="btn" type="button" disabled>Dismiss selected</button>
+          </span>
+        </div>
+        <p class="hint">Cross-system data-quality findings from <strong>10.10 App ↔ CoPOS catalog audit</strong>, Barcode Inventory metadata/duplicates/negative stock, Spoilage Tracker parity/expired lots, Sell-By Risk, expired CoPOS sale windows and shared mapping-registry gaps. Pushing creates idempotent shared workflow tasks (matched by finding source key; done tasks are not reopened) in the existing Work Inbox/Tasks UI, optionally assigned to a signed-in user; notes/@mentions and status updates happen there. Dismissed findings stay hidden unless restored. CoPOS has no working inventory — Barcode Inventory owns real-world counts.</p>
+        <div class="options-row">
+          <label>Severity <select id="dqSeverity" class="input"><option value="">all</option><option value="urgent">urgent</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option></select></label>
+          <label>Kind <select id="dqKind" class="input"><option value="">all</option></select></label>
+          <label class="check-label"><input type="checkbox" id="dqHideTasked"> Hide already tasked</label>
+          <span id="dqMeta" class="hint"></span>
+        </div>
+        <div id="dqSummary" class="summary-grid"></div>
+        <div class="table-scroll" id="dqTableWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Work inbox log</h2></div>
+        <pre id="dqLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
 

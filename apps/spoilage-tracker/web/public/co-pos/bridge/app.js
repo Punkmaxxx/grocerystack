@@ -39,6 +39,7 @@ const state = {
   priceSyncResult: null,
   registry: null, registryLoaded: false, registryError: "", registryFilter: "",
   legacyBrowserMapping: { categories: {} },
+  dqResult: null, dqSelected: new Set(), dqSeverity: "", dqKind: "", dqHideTasked: false,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -436,6 +437,7 @@ function setTab(tab) {
   $("tabCounts").classList.toggle("active", tab === "counts");
   $("tabPriceSync").classList.toggle("active", tab === "pricesync");
   $("tabRegistry").classList.toggle("active", tab === "registry");
+  $("tabDqInbox").classList.toggle("active", tab === "dqinbox");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -444,6 +446,7 @@ function setTab(tab) {
   $("countsReconcilePanel").classList.toggle("hidden", tab !== "counts");
   $("priceSyncPanel").classList.toggle("hidden", tab !== "pricesync");
   $("registryPanel").classList.toggle("hidden", tab !== "registry");
+  $("dqInboxPanel").classList.toggle("hidden", tab !== "dqinbox");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -453,6 +456,10 @@ function setTab(tab) {
   if (tab === "sellby" && !state.sellByRisk) refreshSellByRisk().catch(() => {});
   if (tab === "counts" && !$("countMonth").value) $("countMonth").value = currentMonthIso();
   if (tab === "pricesync" && !state.priceSyncResult) refreshPriceSync().catch(() => {});
+  if (tab === "dqinbox") {
+    if (!state.dqResult) loadDqInbox().catch(() => {});
+    else renderDqInbox();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,6 +1422,133 @@ async function downloadPricePushFile() {
   }
 }
 
+function dqLog(line) {
+  const el = $("dqLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function updateDqButtons() {
+  const n = state.dqSelected.size;
+  if ($("dqSyncSelectedBtn")) $("dqSyncSelectedBtn").disabled = n === 0;
+  if ($("dqDismissSelectedBtn")) $("dqDismissSelectedBtn").disabled = n === 0;
+  if ($("dqSyncAllBtn")) $("dqSyncAllBtn").disabled = !(state.dqResult?.findings || []).length;
+}
+function renderDqInbox() {
+  const res = state.dqResult;
+  if (!res) { updateDqButtons(); return; }
+  const s = res.summary || {};
+  $("dqSummary").innerHTML = [
+    ["Total findings", s.total ?? 0],
+    ["Urgent", s.by_severity?.urgent || 0], ["High", s.by_severity?.high || 0],
+    ["Medium", s.by_severity?.medium || 0], ["Low", s.by_severity?.low || 0],
+    ["Untasked", s.untasked ?? 0], ["Tasked", s.tasked ?? 0],
+    ["Open tasks", s.open_tasks ?? 0], ["Done tasks", s.done_tasks ?? 0],
+    ["Dismissed active", s.dismissed ?? 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  $("dqMeta").textContent = `Generated ${res.generated_at || ""} · showing ${(res.findings || []).length} active finding(s)` +
+    (s.truncated ? ` (truncated from ${s.total_before_limit})` : "");
+  const kindSel = $("dqKind");
+  if (kindSel) {
+    const cur = state.dqKind;
+    const kinds = Object.keys(s.by_kind || {}).sort();
+    kindSel.innerHTML = `<option value="">all</option>` + kinds.map((k) => `<option value="${esc(k)}" ${cur === k ? "selected" : ""}>${esc(k)} (${s.by_kind[k]})</option>`).join("");
+    if (cur && !kinds.includes(cur)) state.dqKind = "";
+  }
+  if ($("dqSeverity")) $("dqSeverity").value = state.dqSeverity || "";
+  if ($("dqHideTasked")) $("dqHideTasked").checked = Boolean(state.dqHideTasked);
+  let rows = (res.findings || []).slice();
+  if (state.dqSeverity) rows = rows.filter((f) => f.severity === state.dqSeverity);
+  if (state.dqKind) rows = rows.filter((f) => f.kind === state.dqKind);
+  if (state.dqHideTasked) rows = rows.filter((f) => !f.existing_task);
+  const shown = rows.slice(0, 400);
+  const badge = (f) => {
+    if (!f.existing_task) return `<span class="status-pill status-new">new</span>`;
+    const t = f.existing_task;
+    const cls = t.status === "done" ? "status-matched" : t.status === "blocked" ? "status-conflict" : "status-unchanged";
+    return `<span class="status-pill ${cls}">#${esc(t.id)} ${esc(t.status)}${t.assignee_name ? ` · ${esc(t.assignee_name)}` : ""}</span>`;
+  };
+  const sevClass = (sev) => sev === "urgent" || sev === "high" ? "risk-high" : (sev === "medium" ? "risk-medium" : "risk-low");
+  $("dqTableWrap").innerHTML = shown.length ? `<table class="counts-table dq-inbox-table"><thead><tr>
+    <th><input type="checkbox" id="dqSelectAll" title="Select all visible"></th>
+    <th>Severity</th><th>Kind</th><th>Finding</th><th>Aisle</th><th>Code</th><th>Workflow task</th><th>Source</th>
+  </tr></thead><tbody>${shown.map((f) => `<tr>
+    <td><input type="checkbox" data-dq-key="${esc(f.key)}" ${state.dqSelected.has(f.key) ? "checked" : ""}></td>
+    <td><span class="status-pill ${sevClass(f.severity)}">${esc(f.severity)}</span></td>
+    <td class="mono">${esc(f.kind)}</td>
+    <td><strong>${esc(f.title)}</strong>${f.detail ? `<div class="hint">${esc(f.detail)}</div>` : ""}${f.suggestion ? `<div class="hint"><em>Suggestion:</em> ${esc(f.suggestion)}</div>` : ""}</td>
+    <td>${esc(f.db_slug || "—")}</td><td class="mono">${esc(f.upc || f.item_code || "—")}</td>
+    <td>${badge(f)}</td><td>${esc(f.source_system || "")}<div class="hint">${esc(f.source_ref || "")}</div></td>
+  </tr>`).join("")}</tbody></table>${rows.length > shown.length ? `<div class="wrap-more">Showing first ${shown.length} of ${rows.length} filtered finding(s).</div>` : ""}`
+    : `<div class="wrap-more">${(res.findings || []).length ? "No findings match the current filters." : "No data-quality findings — all clean."}</div>`;
+  for (const cb of document.querySelectorAll("input[data-dq-key]")) {
+    cb.addEventListener("change", () => {
+      const key = cb.getAttribute("data-dq-key") || "";
+      if (cb.checked) state.dqSelected.add(key); else state.dqSelected.delete(key);
+      updateDqButtons();
+    });
+  }
+  const all = $("dqSelectAll");
+  if (all) all.addEventListener("change", () => {
+    state.dqSelected.clear();
+    if (all.checked) for (const f of shown) state.dqSelected.add(f.key);
+    renderDqInbox();
+  });
+  updateDqButtons();
+}
+async function loadDqInbox(showNotice = false) {
+  if (!auth.requireAuth()) return;
+  try {
+    const res = await auth.api("/api/data-quality/inbox?limit=600");
+    state.dqResult = res;
+    state.dqSelected.clear();
+    renderDqInbox();
+    const s = res.summary || {};
+    dqLog(`Findings ${res.generated_at || ""}: total ${s.total || 0}, urgent ${s.by_severity?.urgent || 0}, high ${s.by_severity?.high || 0}, untasked ${s.untasked || 0}, tasked ${s.tasked || 0}, dismissed active ${s.dismissed || 0}.`);
+    if (showNotice) notice(`Work Inbox refreshed: ${s.total || 0} finding(s), ${s.untasked || 0} untasked.`);
+  } catch (err) {
+    notice(err.message || "Could not load data-quality findings.", true);
+    dqLog(`ERROR: ${err.message || err}`);
+  }
+}
+async function syncDqInbox(selectedOnly) {
+  if (!state.dqResult) { notice("Refresh findings first.", true); return; }
+  const keys = selectedOnly ? [...state.dqSelected] : null;
+  if (selectedOnly && (!keys || !keys.length)) { notice("Select at least one finding to push.", true); return; }
+  const assignee = ($("dqAssignee")?.value || "").trim();
+  if (!confirm(`Push ${selectedOnly ? `${keys.length} selected` : "all"} finding(s) into the shared workflow inbox?` +
+    (assignee ? `\n\nAssignee: ${assignee}` : "") +
+    "\n\nExisting open tasks for the same finding are updated; completed tasks are not reopened.")) return;
+  try {
+    const res = await auth.api("/api/data-quality/inbox/sync", {
+      method: "POST",
+      body: { ...(keys ? { keys } : {}), ...(assignee ? { assignee_username: assignee } : {}) },
+    });
+    dqLog(`Pushed to workflow inbox: selected ${res.selected || 0}, created ${res.created || 0}, updated ${res.updated || 0}, skipped done ${res.skipped_done || 0}, unchanged ${res.skipped_unchanged || 0}, inaccessible ${res.skipped_inaccessible || 0}.`);
+    notice(`Work Inbox sync: created ${res.created || 0}, updated ${res.updated || 0} task(s). Open the shared Work Inbox/Tasks in Barcode Inventory or Spoilage Tracker.`);
+    await loadDqInbox();
+  } catch (err) {
+    dqLog(`ERROR: ${err.message || err}`);
+    notice(err.message || "Work Inbox sync failed.", true);
+  }
+}
+async function dismissDqSelected() {
+  const keys = [...state.dqSelected];
+  if (!keys.length) { notice("Select at least one finding to dismiss.", true); return; }
+  const reason = ($("dqDismissReason")?.value || "").trim();
+  if (!confirm(`Dismiss ${keys.length} finding(s)?\n\nThey will stay hidden from the active inbox while dismissed.`)) return;
+  try {
+    const res = await auth.api("/api/data-quality/inbox/dismiss", {
+      method: "POST", body: { keys, reason },
+    });
+    dqLog(`Dismissed ${res.dismissed || keys.length} finding(s)${reason ? `: ${reason}` : ""}.`);
+    notice(`Dismissed ${res.dismissed || keys.length} finding(s).`);
+    await loadDqInbox();
+  } catch (err) {
+    dqLog(`ERROR: ${err.message || err}`);
+    notice(err.message || "Could not dismiss findings.", true);
+  }
+}
+
 async function previewDailyMovement() {
   const d = state.importData;
   if (!d || d.kind !== "daily_movement") return;
@@ -1991,6 +2125,7 @@ function bindEventsOnce() {
   $("tabCounts").addEventListener("click", () => setTab("counts"));
   $("tabPriceSync").addEventListener("click", () => setTab("pricesync"));
   $("tabRegistry").addEventListener("click", () => setTab("registry"));
+  $("tabDqInbox").addEventListener("click", () => setTab("dqinbox"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -2099,6 +2234,13 @@ function bindEventsOnce() {
     state.registryFilter = $("provFilter").value || "";
     renderRegistry();
   });
+  $("dqRefreshBtn").addEventListener("click", () => loadDqInbox(true));
+  $("dqSyncAllBtn").addEventListener("click", () => syncDqInbox(false));
+  $("dqSyncSelectedBtn").addEventListener("click", () => syncDqInbox(true));
+  $("dqDismissSelectedBtn").addEventListener("click", dismissDqSelected);
+  $("dqSeverity").addEventListener("change", () => { state.dqSeverity = $("dqSeverity").value || ""; renderDqInbox(); });
+  $("dqKind").addEventListener("change", () => { state.dqKind = $("dqKind").value || ""; renderDqInbox(); });
+  $("dqHideTasked").addEventListener("change", () => { state.dqHideTasked = Boolean($("dqHideTasked").checked); renderDqInbox(); });
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);
   $("prefixInput").addEventListener("change", invalidateExport);

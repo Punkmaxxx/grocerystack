@@ -42,6 +42,11 @@ function parseTask(row) {
     completed_by: row.completed_by || "",
     created_at: row.created_at || "",
     updated_at: row.updated_at || "",
+    source_system: row.source_system || "",
+    source_ref: row.source_ref || "",
+    source_key: row.source_key || "",
+    finding_kind: row.finding_kind || "",
+    last_seen_at: row.last_seen_at || "",
     rev: Number(row.rev || 0),
     deleted: Number(row.deleted || 0),
   };
@@ -221,7 +226,7 @@ async function sendWorkflowEmail(env, to, subject, text) {
   }
 }
 
-async function notifyUser(env, { userId = 0, username = "", emailTarget = null, kind, title, body = "", taskId = 0, noteId = 0, dbSlug = "", upc = "", actorName = "", dedupeKey = "", sendEmail = false }) {
+export async function notifyUser(env, { userId = 0, username = "", emailTarget = null, kind, title, body = "", taskId = 0, noteId = 0, dbSlug = "", upc = "", actorName = "", dedupeKey = "", sendEmail = false }) {
   try {
     let user = null;
     if (userId) user = emailTarget || await resolveUserById(env, userId);
