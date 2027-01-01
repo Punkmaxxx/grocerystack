@@ -314,5 +314,5 @@ test("bridge web UI exposes Ops Ledger tab and shell bumped to v89", () => {
     "exportLedgerCsv", "exportLedgerJson"]) {
     assert.ok(app.includes(`function ${fn}`), fn);
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v89"/);
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });

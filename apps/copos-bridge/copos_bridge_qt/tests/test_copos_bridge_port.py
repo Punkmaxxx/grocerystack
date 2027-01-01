@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 10)
+        self.assertEqual(app.tabs.count(), 11)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -478,6 +478,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Price Sync" in t for t in labels))
         self.assertTrue(any("Work Inbox" in t for t in labels))
         self.assertTrue(any("Ops Ledger" in t for t in labels))
+        self.assertTrue(any("Scenario Lab" in t for t in labels))
         self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
@@ -2655,3 +2656,60 @@ class OpsLedgerTabTests(BridgeFixture):
             csv_text = fh.read()
         self.assertIn("apply-daily-movement", csv_text)
         self.assertIn("occurred_at,store_day,category,action", csv_text)
+
+
+class ScenarioLabTabTests(BridgeFixture):
+    def _make_sim_db(self, local_row):
+        import sqlite3
+        conn = sqlite3.connect(self.copos_db)
+        conn.executescript("""
+            CREATE TABLE items (code TEXT PRIMARY KEY, alt_code TEXT, description TEXT,
+              category_code TEXT, department TEXT, location TEXT, unit_cost REAL,
+              unit_srp REAL, sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+              member_sale_price REAL, member_sale_starts TEXT, member_sale_ends TEXT,
+              qty_on_hand REAL, reorder_level REAL, expiry_days REAL, active TEXT,
+              sales_6mo REAL, sales_3mo REAL, sales_30d REAL, date_last_sold TEXT);
+        """)
+        conn.execute("""INSERT INTO items(code, description, unit_cost, unit_srp, active, sales_30d, sales_6mo)
+            VALUES (?,?,?,?,?,?,?)""",
+            (local_row.get("upc"), local_row.get("title") or "Test Item",
+             float(local_row.get("cost") or 1.0), float(local_row.get("srp") or 2.0),
+             "Y", 30.0, 180.0))
+        conn.commit(); conn.close()
+
+    def test_scenario_lab_tab_preview_readonly_and_export(self):
+        catalog = ql.tr.load_local_catalog(self.bdir)
+        local_row = next((r for r in catalog["rows"] if (r.get("title") or "").strip()), catalog["rows"][0])
+        self._make_sim_db(local_row)
+        before = ql.tr.load_local_catalog(self.bdir)
+        app = self.new_app()
+        tab = app.scenario_lab_tab
+        params = ql.sl.normalize_params({"horizon_days": 14, "demand_change_pct": 50,
+                                         "price_change_pct": 10, "shrink_change_pct": 0})
+        proj = tab.preview(copos_db=self.copos_db, spoilage_path="", mapping=app.mapping,
+                           params=params, today="2026-12-20", limit=50)
+        self.assertEqual(proj["model_version"], "linear-v1")
+        self.assertGreater(proj["rows_total"], 0)
+        self.assertEqual(tab.compare_table.rowCount(), 10)
+        self.assertGreater(tab.table.rowCount(), 0)
+        self.assertIn("Scenario:", tab.summary.text())
+        self.assertIn("Δ gross", tab.summary.text())
+        target = next((r for r in proj["rows"] if r["upc"] == local_row.get("upc")), None)
+        self.assertIsNotNone(target)
+        self.assertEqual(target["daily_rate"], 1.0)
+        self.assertEqual(target["baseline_units"], 14.0)
+        self.assertEqual(target["scenario_units"], 21.0)
+        self.assertGreater(target["scenario_revenue"], target["baseline_revenue"])
+        # read-only: inventory catalog files unchanged
+        after = ql.tr.load_local_catalog(self.bdir)
+        self.assertEqual([r.get("upc") for r in after["rows"]], [r.get("upc") for r in before["rows"]])
+        self.assertEqual(after["rows"][0].get("qty"), before["rows"][0].get("qty"))
+        outj = tab.export_json(os.path.join(self.tmp, "sc-export"))
+        outc = tab.export_csv(os.path.join(self.tmp, "sc-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertEqual(outj["rows"], len(proj["rows"]))
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("upc,description", csv_text)
+        self.assertIn(str(local_row.get("upc")), csv_text)

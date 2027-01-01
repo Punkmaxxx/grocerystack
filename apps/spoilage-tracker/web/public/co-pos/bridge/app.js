@@ -41,6 +41,7 @@ const state = {
   legacyBrowserMapping: { categories: {} },
   dqResult: null, dqSelected: new Set(), dqSeverity: "", dqKind: "", dqHideTasked: false,
   ledgerResult: null, ledgerOffset: 0, ledgerLoading: false, ledgerInitialized: false,
+  scenarioMeta: null, scenarioResult: null, scenarioSavedRun: null, scenarioLoading: false,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -440,6 +441,7 @@ function setTab(tab) {
   $("tabRegistry").classList.toggle("active", tab === "registry");
   $("tabDqInbox").classList.toggle("active", tab === "dqinbox");
   $("tabOpsLedger").classList.toggle("active", tab === "opsledger");
+  $("tabScenarioLab").classList.toggle("active", tab === "scenariolab");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -450,6 +452,7 @@ function setTab(tab) {
   $("registryPanel").classList.toggle("hidden", tab !== "registry");
   $("dqInboxPanel").classList.toggle("hidden", tab !== "dqinbox");
   $("opsLedgerPanel").classList.toggle("hidden", tab !== "opsledger");
+  $("scenarioLabPanel").classList.toggle("hidden", tab !== "scenariolab");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -464,6 +467,7 @@ function setTab(tab) {
     else renderDqInbox();
   }
   if (tab === "opsledger") initOpsLedger();
+  if (tab === "scenariolab") initScenarioLab();
 }
 
 // ---------------------------------------------------------------------------
@@ -1426,6 +1430,304 @@ async function downloadPricePushFile() {
   }
 }
 
+function scenarioLog(line) {
+  const el = $("scenarioLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function scenarioMoney(v) { return `$${Number(v || 0).toFixed(2)}`; }
+function scenarioSigned(v, digits = 2) {
+  const n = Number(v || 0);
+  return `${n > 0 ? "+" : ""}${digits === 0 ? Math.round(n) : n.toFixed(digits)}`;
+}
+function scenarioParamsFromForm() {
+  const selectedAisles = $("scenarioAisles") ? [...$("scenarioAisles").selectedOptions].map((o) => o.value).filter(Boolean) : [];
+  return {
+    horizon_days: Number($("scenarioHorizon").value || 14),
+    demand_change_pct: Number($("scenarioDemand").value || 0),
+    price_change_pct: Number($("scenarioPrice").value || 0),
+    cost_change_pct: Number($("scenarioCost").value || 0),
+    shrink_change_pct: Number($("scenarioShrink").value || 0),
+    category: $("scenarioCategory").value || "",
+    db_slugs: selectedAisles,
+  };
+}
+function applyScenarioParamsToForm(params = {}) {
+  const p = params || {};
+  if ($("scenarioHorizon")) $("scenarioHorizon").value = p.horizon_days ?? 14;
+  if ($("scenarioDemand")) $("scenarioDemand").value = p.demand_change_pct ?? 0;
+  if ($("scenarioPrice")) $("scenarioPrice").value = p.price_change_pct ?? 0;
+  if ($("scenarioCost")) $("scenarioCost").value = p.cost_change_pct ?? 0;
+  if ($("scenarioShrink")) $("scenarioShrink").value = p.shrink_change_pct ?? 0;
+  if ($("scenarioCategory")) {
+    const val = p.category || "";
+    if (val && ![...$("scenarioCategory").options].some((o) => o.value === val)) {
+      const opt = document.createElement("option"); opt.value = val; opt.textContent = val; $("scenarioCategory").appendChild(opt);
+    }
+    $("scenarioCategory").value = val;
+  }
+  if ($("scenarioAisles")) {
+    const wanted = new Set(p.db_slugs || []);
+    for (const opt of $("scenarioAisles").options) opt.selected = Boolean(opt.value && wanted.has(opt.value));
+  }
+}
+function populateScenarioFacets(meta) {
+  const f = meta.facets || {};
+  const catSel = $("scenarioCategory");
+  if (catSel) {
+    const cur = catSel.value || "";
+    catSel.innerHTML = `<option value="">all categories</option>` +
+      (f.categories || []).map((c) => `<option value="${esc(c)}">${esc(c)} (${f.category_counts?.[c] || 0})</option>`).join("");
+    if (cur && ![...catSel.options].some((o) => o.value === cur)) catSel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    catSel.value = cur;
+  }
+  const aisleSel = $("scenarioAisles");
+  if (aisleSel) {
+    const selected = new Set([...aisleSel.selectedOptions].map((o) => o.value).filter(Boolean));
+    aisleSel.innerHTML = `<option value="">all aisles</option>` +
+      (f.databases || []).map((d) => `<option value="${esc(d.slug)}">${esc(d.label || d.slug)} (${d.count || 0})${d.slug === "default" ? " [staging]" : ""}</option>`).join("");
+    for (const opt of aisleSel.options) opt.selected = Boolean(opt.value && selected.has(opt.value));
+  }
+  if (meta.defaults && !state.scenarioResult) {
+    // apply defaults only when form is still at initial HTML values (first load)
+    if ($("scenarioHorizon").value === "14" && $("scenarioDemand").value === "0" && $("scenarioPrice").value === "0") {
+      applyScenarioParamsToForm(meta.defaults);
+    }
+  }
+}
+function renderScenarioRuns() {
+  const wrap = $("scenarioRunsWrap");
+  if (!wrap) return;
+  const runs = state.scenarioMeta?.runs || [];
+  wrap.innerHTML = runs.length ? `<table class="counts-table scenario-runs-table"><thead><tr>
+    <th>Name / params</th><th>Horizon</th><th>Revenue baseline → scenario</th><th>Δ Gross</th><th>Δ Spoilage</th><th>Created</th><th>Actions</th>
+  </tr></thead><tbody>${runs.map((r) => `<tr>
+    <td><strong>${esc(r.name)}</strong><div class="hint">${esc(r.params_text || "")}</div>${r.note ? `<div class="hint">${esc(r.note)}</div>` : ""}</td>
+    <td>${esc(r.params?.horizon_days ?? r.horizon_days ?? "")}d</td>
+    <td class="mono">${scenarioMoney(r.baseline?.revenue)} → ${scenarioMoney(r.scenario?.revenue)}</td>
+    <td class="mono">${esc(scenarioSigned(r.delta?.gross_profit || 0))}</td>
+    <td class="mono">${esc(scenarioSigned(r.delta?.spoilage_units || 0, 0))}</td>
+    <td>${esc(String(r.created_at || "").slice(0, 16).replace("T", " "))}<div class="hint">${esc(r.created_by_name || r.created_by_username || "")}</div></td>
+    <td><button class="btn" type="button" data-sc-load="${Number(r.id)}">Load</button>
+        <button class="btn" type="button" data-sc-delete="${Number(r.id)}">Delete</button></td>
+  </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No saved scenarios yet. Preview a what-if above and click ★ Save scenario.</div>`;
+}
+function renderScenario() {
+  const proj = state.scenarioResult;
+  const meta = state.scenarioMeta;
+  if ($("scenarioMeta")) {
+    $("scenarioMeta").textContent = meta
+      ? `Model ${meta.model?.version || "linear-v1"} · ${meta.facets?.databases?.length || 0} aisle(s), ${meta.facets?.categories?.length || 0} category(ies) · read-only; no live data is changed.` +
+        (state.scenarioSavedRun ? ` Loaded saved run #${state.scenarioSavedRun.id} "${state.scenarioSavedRun.name}".` : "")
+      : "Scenario Lab metadata not loaded yet.";
+  }
+  if ($("scenarioSavedBadge")) {
+    $("scenarioSavedBadge").textContent = state.scenarioSavedRun
+      ? `saved #${state.scenarioSavedRun.id} "${state.scenarioSavedRun.name}"` : (proj ? "live preview (not saved)" : "");
+  }
+  if ($("scenarioExportJsonBtn")) $("scenarioExportJsonBtn").disabled = !proj;
+  if ($("scenarioExportCsvBtn")) $("scenarioExportCsvBtn").disabled = !proj;
+  if (!proj) {
+    $("scenarioSummary").innerHTML = "";
+    $("scenarioCompareWrap").innerHTML = `<div class="wrap-more">Set levers above and click ▶ Preview scenario to see baseline vs what-if projections.</div>`;
+    $("scenarioAssumptions").textContent = "";
+    $("scenarioHighlights").innerHTML = `<div class="wrap-more">No scenario preview yet.</div>`;
+    $("scenarioRowsWrap").innerHTML = "";
+    $("scenarioRowsMeta").textContent = "";
+    renderScenarioRuns();
+    return;
+  }
+  const b = proj.baseline || {}, s = proj.scenario || {}, d = proj.delta || {};
+  $("scenarioSummary").innerHTML = [
+    ["Baseline revenue", scenarioMoney(b.revenue)], ["Scenario revenue", scenarioMoney(s.revenue)],
+    ["Δ Revenue", scenarioSigned(d.revenue)], ["Baseline gross", scenarioMoney(b.gross_profit)],
+    ["Scenario gross", scenarioMoney(s.gross_profit)], ["Δ Gross", scenarioSigned(d.gross_profit)],
+    ["Baseline spoilage", `${b.spoilage_units ?? 0} u`], ["Scenario spoilage", `${s.spoilage_units ?? 0} u`],
+    ["Δ Spoilage", scenarioSigned(d.spoilage_units || 0, 0) + " u"], ["Stockout (scenario)", `${s.stockout_units ?? 0} u`],
+    ["Reorder need", `${s.reorder_units ?? 0} u`], ["Items in scope", proj.rows_total ?? 0],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const metricRows = [
+    ["Units", "units", 0], ["Revenue", "revenue", "$"], ["COGS", "cogs", "$"],
+    ["Gross profit", "gross_profit", "$"], ["Margin %", "margin_pct", "ppt"],
+    ["Spoilage units", "spoilage_units", "u"], ["Spoilage cost value", "spoilage_cost_value", "$"],
+    ["Stockout units", "stockout_units", "u"], ["Ending stock", "ending_stock", "u"],
+    ["Reorder units", "reorder_units", "u"],
+  ];
+  const fmt = (key, unit, v) => unit === "$" ? scenarioMoney(v)
+    : (unit === "ppt" ? `${Number(v || 0).toFixed(1)}%` : (unit === "u" ? `${Number(v || 0)}` : `${Number(v || 0)}`));
+  $("scenarioCompareWrap").innerHTML = `<table class="counts-table scenario-compare-table"><thead><tr>
+    <th>Metric</th><th>Baseline</th><th>Scenario</th><th>Δ</th><th>Δ %</th></tr></thead><tbody>${metricRows.map(([label, key, unit]) => {
+      const bv = b[key] ?? 0, sv = s[key] ?? 0, dv = d[key] ?? 0;
+      const pct = d[`${key}_pct`];
+      const deltaTxt = unit === "$" ? scenarioSigned(dv) : (unit === "ppt" ? scenarioSigned(dv, 1) + " ppt" : scenarioSigned(dv, key === "units" ? 1 : 0));
+      return `<tr><td>${esc(label)}</td><td class="mono">${esc(fmt(key, unit, bv))}</td>
+        <td class="mono">${esc(fmt(key, unit, sv))}</td><td class="mono">${esc(deltaTxt)}</td>
+        <td class="mono">${pct === null || pct === undefined ? "—" : esc(`${pct > 0 ? "+" : ""}${pct}%`)}</td></tr>`;
+    }).join("")}</tbody></table>`;
+  $("scenarioAssumptions").textContent = `${proj.params_text || ""} · ${proj.assumptions || ""}`;
+  const h = proj.highlights || {};
+  const hRows = [];
+  const addH = (label, items, metricFn) => {
+    for (const r of items || []) hRows.push([label, r, metricFn(r)]);
+  };
+  addH("Profit up", h.profit_up, (r) => `Δ GP ${scenarioSigned(r.delta_gross_profit)}`);
+  addH("Profit down", h.profit_down, (r) => `Δ GP ${scenarioSigned(r.delta_gross_profit)}`);
+  addH("Spoilage risk", h.spoilage_risks, (r) => `${r.scenario_spoilage} u · ${scenarioMoney(r.scenario_spoilage * (r.scenario_cost || 0))}`);
+  addH("Stockout risk", h.stockout_risks, (r) => `${r.stockout_units} u short`);
+  addH("Reorder", h.reorder, (r) => `order ${r.reorder_qty} u`);
+  $("scenarioHighlights").innerHTML = hRows.length ? `<table class="counts-table"><thead><tr><th>Type</th><th>Item</th><th>Aisle</th><th>Signal</th><th>Detail</th></tr></thead><tbody>${hRows.map(([type, r, metric]) => `<tr>
+    <td>${esc(type)}</td><td>${esc(r.description)}<div class="hint mono">${esc(r.upc)}</div></td>
+    <td>${esc(r.db_slug || "—")}</td><td class="mono">${esc(metric)}</td>
+    <td>${esc(`rate ${r.daily_rate}/d (${r.sales_basis}) · on hand ${r.on_hand} · units ${r.baseline_units}→${r.scenario_units} · spoilage ${r.baseline_spoilage}→${r.scenario_spoilage} · expiry ${r.earliest_expiry || "—"}`)}</td>
+  </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No highlighted action candidates for this scenario.</div>`;
+  $("scenarioRowsMeta").textContent = `showing top ${proj.rows_returned ?? (proj.rows || []).length} of ${proj.rows_total ?? (proj.rows || []).length} item(s) by impact`;
+  $("scenarioRowsWrap").innerHTML = (proj.rows || []).length ? `<table class="counts-table scenario-rows-table"><thead><tr>
+    <th>Item</th><th>Aisle / category</th><th>On hand</th><th>Rate / d</th><th>Units B→S</th>
+    <th>Revenue B→S</th><th>Gross B→S</th><th>Spoilage B→S</th><th>Stockout</th><th>Reorder</th>
+    <th>Ending</th><th>Expiry</th><th>SRP B→S</th></tr></thead><tbody>${(proj.rows || []).map((r) => `<tr>
+      <td><strong>${esc(r.description)}</strong><div class="hint mono">${esc(r.upc)}${r.copos_code ? ` ↔ ${esc(r.copos_code)}` : ""}</div></td>
+      <td>${esc(r.db_slug || "—")}<div class="hint">${esc(r.category || "")}</div></td>
+      <td class="mono">${esc(r.on_hand)}</td>
+      <td class="mono">${esc(r.daily_rate)}<div class="hint">${esc(r.sales_basis)}</div></td>
+      <td class="mono">${esc(r.baseline_units)} → ${esc(r.scenario_units)}</td>
+      <td class="mono">${scenarioMoney(r.baseline_revenue)} → ${scenarioMoney(r.scenario_revenue)}</td>
+      <td class="mono">${scenarioMoney(r.baseline_gross_profit)} → ${scenarioMoney(r.scenario_gross_profit)}</td>
+      <td class="mono">${esc(r.baseline_spoilage)} → ${esc(r.scenario_spoilage)}</td>
+      <td class="mono">${esc(r.stockout_units)}</td>
+      <td class="mono">${esc(r.reorder_qty)}</td>
+      <td class="mono">${esc(r.ending_stock)}<div class="hint">cov ${esc(r.days_coverage_scenario ?? "—")}d</div></td>
+      <td>${esc(r.earliest_expiry || "—")}${r.days_left !== null && r.days_left !== undefined ? `<div class="hint">${esc(r.days_left)}d</div>` : ""}</td>
+      <td class="mono">${scenarioMoney(r.srp)} → ${scenarioMoney(r.scenario_srp)}</td>
+    </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No in-scope products found.</div>`;
+  renderScenarioRuns();
+}
+async function loadScenarioMeta(showNotice = false) {
+  if (!auth.requireAuth()) return;
+  try {
+    const meta = await auth.api("/api/scenario-lab");
+    state.scenarioMeta = meta;
+    populateScenarioFacets(meta);
+    renderScenario();
+    scenarioLog(`Meta loaded: ${meta.facets?.databases?.length || 0} aisle(s), ${meta.facets?.categories?.length || 0} category(ies), ${meta.runs?.length || 0} saved scenario(s) · model ${meta.model?.version}.`);
+    if (showNotice) notice("Scenario Lab metadata refreshed.");
+  } catch (err) {
+    notice(err.message || "Could not load Scenario Lab metadata.", true);
+    scenarioLog(`ERROR loading meta: ${err.message || err}`);
+  }
+}
+async function initScenarioLab() {
+  if (!state.scenarioMeta) await loadScenarioMeta();
+  else renderScenario();
+}
+async function previewScenario() {
+  if (state.scenarioLoading) return;
+  const params = scenarioParamsFromForm();
+  const name = ($("scenarioName")?.value || "").trim();
+  const note = ($("scenarioNote")?.value || "").trim();
+  state.scenarioLoading = true;
+  try {
+    const res = await auth.api("/api/scenario-lab/preview", { method: "POST", body: { name, note, params, limit: 150 } });
+    state.scenarioResult = res.projection;
+    state.scenarioSavedRun = null;
+    renderScenario();
+    const p = res.projection, b = p.baseline || {}, s = p.scenario || {};
+    scenarioLog(`Preview ${p.params_text}: revenue ${scenarioMoney(b.revenue)} → ${scenarioMoney(s.revenue)} ` +
+      `(Δ ${scenarioSigned(p.delta?.revenue)}), gross ${scenarioMoney(b.gross_profit)} → ${scenarioMoney(s.gross_profit)} ` +
+      `(Δ ${scenarioSigned(p.delta?.gross_profit)}), spoilage ${b.spoilage_units} → ${s.spoilage_units}, reorder ${s.reorder_units} u · ${p.rows_total} item(s).`);
+    notice(`Scenario preview ready: Δ gross ${scenarioSigned(p.delta?.gross_profit)} · read-only — no live data changed.`);
+  } catch (err) {
+    scenarioLog(`ERROR preview: ${err.message || err}`);
+    notice(err.message || "Scenario preview failed.", true);
+  } finally {
+    state.scenarioLoading = false;
+  }
+}
+async function saveScenario() {
+  if (state.scenarioLoading) return;
+  const params = scenarioParamsFromForm();
+  const name = ($("scenarioName")?.value || "").trim();
+  const note = ($("scenarioNote")?.value || "").trim();
+  if (!confirm("Save this scenario to the shared Scenario Lab?\n\nSaving stores the parameters and projection only — no live data is changed.")) return;
+  state.scenarioLoading = true;
+  try {
+    const res = await auth.api("/api/scenario-lab/save", { method: "POST", body: { name, note, params } });
+    state.scenarioResult = res.projection;
+    state.scenarioSavedRun = res.run || null;
+    scenarioLog(`Saved scenario #${res.run_id}: "${res.run?.name || name || "(auto name)"}" — ${res.projection?.params_text || ""}`);
+    notice(`Saved scenario #${res.run_id} to Scenario Lab.`);
+    await loadScenarioMeta();
+    renderScenario();
+  } catch (err) {
+    scenarioLog(`ERROR save: ${err.message || err}`);
+    notice(err.message || "Saving scenario failed.", true);
+  } finally {
+    state.scenarioLoading = false;
+  }
+}
+async function loadSavedScenario(id) {
+  try {
+    const res = await auth.api(`/api/scenario-lab/runs?id=${Number(id)}`);
+    const run = res.run;
+    state.scenarioSavedRun = run;
+    state.scenarioResult = run.result;
+    if ($("scenarioName")) $("scenarioName").value = run.name || "";
+    if ($("scenarioNote")) $("scenarioNote").value = run.note || "";
+    applyScenarioParamsToForm(run.params || {});
+    renderScenario();
+    scenarioLog(`Loaded saved scenario #${run.id} "${run.name}" (created ${String(run.created_at || "").slice(0, 16).replace("T", " ")} by ${run.created_by_name || run.created_by_username || "?"}).`);
+    notice(`Loaded saved scenario #${run.id}.`);
+  } catch (err) {
+    scenarioLog(`ERROR loading saved run: ${err.message || err}`);
+    notice(err.message || "Could not load saved scenario.", true);
+  }
+}
+async function deleteSavedScenario(id) {
+  if (!confirm(`Delete saved scenario #${id}?\n\nThis soft-deletes the shared scenario run; live data is untouched.`)) return;
+  try {
+    await auth.api(`/api/scenario-lab/runs?id=${Number(id)}`, { method: "DELETE" });
+    if (state.scenarioSavedRun?.id === Number(id)) state.scenarioSavedRun = null;
+    scenarioLog(`Deleted saved scenario #${id}.`);
+    notice(`Deleted saved scenario #${id}.`);
+    await loadScenarioMeta();
+    renderScenario();
+  } catch (err) {
+    scenarioLog(`ERROR deleting saved run: ${err.message || err}`);
+    notice(err.message || "Could not delete saved scenario.", true);
+  }
+}
+function exportScenarioJson() {
+  if (!state.scenarioResult) return;
+  const name = ($("scenarioName")?.value || "scenario").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "scenario";
+  const payload = {
+    name: ($("scenarioName")?.value || "").trim(), note: ($("scenarioNote")?.value || "").trim(),
+    saved_run: state.scenarioSavedRun || null, projection: state.scenarioResult,
+  };
+  downloadFile(`scenario-lab-${name}-${state.scenarioResult.today || "preview"}.json`,
+    new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+  scenarioLog("Exported scenario projection JSON.");
+  notice("Scenario projection JSON downloaded.");
+}
+function exportScenarioCsv() {
+  if (!state.scenarioResult) return;
+  const rows = state.scenarioResult.rows || [];
+  const cols = ["upc", "description", "brand", "category", "db_slug", "copos_code", "on_hand", "daily_rate",
+    "sales_basis", "srp", "cost", "scenario_srp", "scenario_cost", "earliest_expiry", "days_left",
+    "expiring_units", "baseline_units", "scenario_units", "baseline_revenue", "scenario_revenue",
+    "baseline_gross_profit", "scenario_gross_profit", "baseline_spoilage", "scenario_spoilage",
+    "baseline_stockout_units", "stockout_units", "baseline_ending_stock", "ending_stock", "reorder_qty",
+    "days_coverage_baseline", "days_coverage_scenario"];
+  const escCsv = (v) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.join(",")].concat(rows.map((r) => cols.map((c) => escCsv(r[c])).join(",")));
+  const name = ($("scenarioName")?.value || "scenario").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "scenario";
+  downloadFile(`scenario-lab-${name}-${state.scenarioResult.today || "preview"}.csv`,
+    new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }));
+  scenarioLog(`Exported ${rows.length} scenario row(s) CSV.`);
+  notice("Scenario projection CSV downloaded.");
+}
+
 function ledgerLog(line) {
   const el = $("ledgerLog");
   if (!el) return;
@@ -2306,6 +2608,7 @@ function bindEventsOnce() {
   $("tabRegistry").addEventListener("click", () => setTab("registry"));
   $("tabDqInbox").addEventListener("click", () => setTab("dqinbox"));
   $("tabOpsLedger").addEventListener("click", () => setTab("opsledger"));
+  $("tabScenarioLab").addEventListener("click", () => setTab("scenariolab"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -2442,6 +2745,17 @@ function bindEventsOnce() {
   $("ledgerNextBtn").addEventListener("click", () => {
     const limit = Number(state.ledgerResult?.pagination?.limit || 200);
     if (state.ledgerResult?.pagination?.has_more) { state.ledgerOffset += limit; loadOpsLedger(); }
+  });
+  $("scenarioRefreshBtn").addEventListener("click", () => loadScenarioMeta(true));
+  $("scenarioPreviewBtn").addEventListener("click", previewScenario);
+  $("scenarioSaveBtn").addEventListener("click", saveScenario);
+  $("scenarioExportJsonBtn").addEventListener("click", exportScenarioJson);
+  $("scenarioExportCsvBtn").addEventListener("click", exportScenarioCsv);
+  $("scenarioRunsWrap").addEventListener("click", (ev) => {
+    const loadBtn = ev.target.closest("[data-sc-load]");
+    if (loadBtn) { loadSavedScenario(loadBtn.getAttribute("data-sc-load")); return; }
+    const delBtn = ev.target.closest("[data-sc-delete]");
+    if (delBtn) deleteSavedScenario(delBtn.getAttribute("data-sc-delete"));
   });
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);

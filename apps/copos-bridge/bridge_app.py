@@ -37,6 +37,7 @@ import price_sync as ps
 import mapping_registry as mr
 import dq_inbox as dq
 import ops_ledger as ol
+import scenario_lab as sl
 import translator as tr
 from store import BridgeStore
 
@@ -148,6 +149,7 @@ class BridgeApp(tk.Tk):
         self.price_tab = ttk.Frame(self.notebook)
         self.work_inbox_tab = ttk.Frame(self.notebook)
         self.ops_ledger_tab = ttk.Frame(self.notebook)
+        self.scenario_lab_tab = ttk.Frame(self.notebook)
         self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
@@ -158,6 +160,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.price_tab, text="  Price Sync  ")
         self.notebook.add(self.work_inbox_tab, text="  Work Inbox  ")
         self.notebook.add(self.ops_ledger_tab, text="  Ops Ledger  ")
+        self.notebook.add(self.scenario_lab_tab, text="  Scenario Lab  ")
         self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
@@ -168,6 +171,7 @@ class BridgeApp(tk.Tk):
         self._build_price_sync_tab()
         self._build_work_inbox_tab()
         self._build_ops_ledger_tab()
+        self._build_scenario_lab_tab()
         self._build_registry_tab()
         self._build_amend_tab()
 
@@ -1512,6 +1516,190 @@ class BridgeApp(tk.Tk):
                                             defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
         if path:
             return self.export_ops_ledger_csv(path)
+
+    # ------------------------------------------------------------------ scenario lab (read-only local preview)
+    def _build_scenario_lab_tab(self):
+        root = self.scenario_lab_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Scenario Lab — read-only what-if projections combining Barcode Inventory stock, Spoilage Tracker lots/expiries, CoPOS sales velocity/prices and shared PLU aliases. Preview/export NEVER changes inventory quantities, Spoilage lots, CoPOS items, prices, movement or batches. This desktop tab previews/exports locally; saved shared scenarios and team compare live in the web CoPOS Bridge → Scenario Lab tab (migration 0028). CoPOS has no working inventory — it supplies sales velocity/prices only.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=6, sticky="w", padx=10, pady=(6, 2))
+        paths = tk.Frame(cfg, bg=PANEL); paths.grid(row=1, column=0, columnspan=6, sticky="ew", padx=10, pady=2)
+        tk.Label(paths, text="CoPOS SQLite:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.sc_copos_var = tk.StringVar(value=str(getattr(self, "copos_db", "") or dc.default_copos_db_path()))
+        ttk.Entry(paths, textvariable=self.sc_copos_var).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        tk.Label(paths, text="Spoilage DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.sc_spoilage_var = tk.StringVar(value=str(dm.default_spoilage_store_path()))
+        ttk.Entry(paths, textvariable=self.sc_spoilage_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        row = tk.Frame(cfg, bg=PANEL); row.grid(row=2, column=0, columnspan=6, sticky="w", padx=10, pady=(2, 2))
+        def addf(label, default, width=6):
+            tk.Label(row, text=label, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+            var = tk.StringVar(value=str(default)); ttk.Entry(row, textvariable=var, width=width).pack(side="left", padx=(0, 6))
+            return var
+        self.sc_horizon_var = addf("Horizon d", 14)
+        self.sc_demand_var = addf("Demand %", 0)
+        self.sc_price_var = addf("SRP %", 0)
+        self.sc_cost_var = addf("Cost %", 0)
+        self.sc_shrink_var = addf("Shrink %", 0)
+        tk.Label(row, text="Category", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.sc_category_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.sc_category_var, width=12).pack(side="left", padx=(0, 6))
+        tk.Label(row, text="Aisles", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.sc_aisles_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.sc_aisles_var, width=14).pack(side="left", padx=(0, 6))
+        ttk.Button(row, text="▶ Preview scenario", command=self._preview_scenario_clicked).pack(side="left", padx=2)
+        ttk.Button(row, text="Export JSON…", command=self._export_scenario_json_dialog).pack(side="left", padx=2)
+        ttk.Button(row, text="Export CSV…", command=self._export_scenario_csv_dialog).pack(side="left", padx=2)
+        self.sc_status = tk.Label(row, text="Scenario Lab: set levers and click Preview.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.sc_status.pack(side="left", padx=8)
+        self.sc_meta = tk.Label(cfg, text="", bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.sc_meta.grid(row=3, column=0, columnspan=6, sticky="w", padx=10, pady=(2, 2))
+        self.sc_summary = tk.Label(cfg, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.sc_summary.grid(row=4, column=0, columnspan=6, sticky="w", padx=10, pady=(0, 4))
+
+        cmp = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cmp.pack(fill="x", padx=14, pady=(0, 4))
+        self.sc_compare_tree = ttk.Treeview(cmp, columns=("metric", "base", "scen", "delta", "pct"), show="headings", height=6)
+        for c, w, txt in (("metric", 150, "Metric"), ("base", 150, "Baseline"), ("scen", 150, "Scenario"),
+                          ("delta", 130, "Δ"), ("pct", 90, "Δ %")):
+            self.sc_compare_tree.heading(c, text=txt); self.sc_compare_tree.column(c, width=w, anchor="w")
+        self.sc_compare_tree.pack(fill="x", padx=6, pady=4)
+
+        hi = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        hi.pack(fill="x", padx=14, pady=(0, 4))
+        self.sc_highlights = tk.Label(hi, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9),
+                                     wraplength=1120, justify="left", anchor="w")
+        self.sc_highlights.pack(fill="x", padx=8, pady=4)
+
+        card = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        cols = ("item", "upc", "aisle", "category", "on_hand", "rate", "units", "revenue", "gross",
+                "spoilage", "stockout", "reorder", "ending", "srp", "expiry")
+        self.sc_tree = ttk.Treeview(card, columns=cols, show="headings", height=12)
+        for c, w, txt in (("item", 210, "Item"), ("upc", 110, "UPC"), ("aisle", 80, "Aisle"),
+                          ("category", 100, "Category"), ("on_hand", 65, "On hand"), ("rate", 60, "Rate/d"),
+                          ("units", 90, "Units B→S"), ("revenue", 150, "Revenue B→S"), ("gross", 150, "Gross B→S"),
+                          ("spoilage", 80, "Spoilage B→S"), ("stockout", 70, "Stockout"), ("reorder", 70, "Reorder"),
+                          ("ending", 65, "Ending"), ("srp", 110, "SRP B→S"), ("expiry", 90, "Expiry")):
+            self.sc_tree.heading(c, text=txt); self.sc_tree.column(c, width=w, anchor="w")
+        xs = ttk.Scrollbar(card, orient="horizontal", command=self.sc_tree.xview)
+        ysb = ttk.Scrollbar(card, orient="vertical", command=self.sc_tree.yview)
+        self.sc_tree.configure(xscrollcommand=xs.set, yscrollcommand=ysb.set)
+        self.sc_tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y"); xs.pack(side="bottom", fill="x")
+        self.sc_projection = None
+
+    def scenario_params_from_fields(self):
+        def f(var, default=0.0):
+            txt = (var.get() or "").strip()
+            try:
+                return float(txt) if txt else default
+            except ValueError:
+                return default
+        aisles = [x.strip().lower() for x in (self.sc_aisles_var.get() or "").split(",") if x.strip()]
+        return sl.normalize_params({
+            "horizon_days": f(self.sc_horizon_var, 14), "demand_change_pct": f(self.sc_demand_var, 0),
+            "price_change_pct": f(self.sc_price_var, 0), "cost_change_pct": f(self.sc_cost_var, 0),
+            "shrink_change_pct": f(self.sc_shrink_var, 0),
+            "category": (self.sc_category_var.get() or "").strip(), "db_slugs": aisles,
+        })
+
+    def preview_scenario(self, catalog=None, copos_db=None, spoilage_path=None, mapping=None,
+                         params=None, today=None, limit=120):
+        catalog = catalog if catalog is not None else tr.load_local_catalog(self.barcode_dir)
+        copos_db = copos_db or self.sc_copos_var.get().strip() or getattr(self, "copos_db", "")
+        spoilage_path = spoilage_path if spoilage_path is not None else self.sc_spoilage_var.get().strip()
+        mapping = mapping if mapping is not None else getattr(self, "mapping", None)
+        p = sl.normalize_params(params if params is not None else self.scenario_params_from_fields())
+        self.sc_projection = sl.build_from_sources(
+            catalog, copos_db, spoilage_path or None, params=p, today=today, limit=limit, mapping=mapping)
+        self.render_scenario()
+        self.log(f"Scenario Lab preview: {self.sc_projection['params_text']} — Δ gross ${self.sc_projection['delta']['gross_profit']:+.2f} (read-only)")
+        return self.sc_projection
+
+    def _preview_scenario_clicked(self):
+        try:
+            self.preview_scenario()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR Scenario Lab preview: {exc}")
+            self.sc_status.configure(text=str(exc))
+
+    def render_scenario(self):
+        p = self.sc_projection or {}
+        b = p.get("baseline") or {}; s = p.get("scenario") or {}; d = p.get("delta") or {}
+        self.sc_meta.configure(text=f"{p.get('params_text', '')} · {p.get('assumptions', '')}")
+        self.sc_summary.configure(
+            text=f"Baseline: rev ${b.get('revenue', 0):,.2f} · gross ${b.get('gross_profit', 0):,.2f} ({b.get('margin_pct', 0)}%) · "
+                 f"spoilage {b.get('spoilage_units', 0)} u · stockout {b.get('stockout_units', 0)} u   →   "
+                 f"Scenario: rev ${s.get('revenue', 0):,.2f} · gross ${s.get('gross_profit', 0):,.2f} ({s.get('margin_pct', 0)}%) · "
+                 f"spoilage {s.get('spoilage_units', 0)} u · stockout {s.get('stockout_units', 0)} u · reorder {s.get('reorder_units', 0)} u   "
+                 f"| Δ gross ${d.get('gross_profit', 0):+,.2f} · Δ rev ${d.get('revenue', 0):+,.2f} · Δ spoilage {d.get('spoilage_units', 0):+g} u "
+                 f"({p.get('rows_total', 0)} item(s))")
+        self.sc_status.configure(text="Read-only local preview; saved shared scenarios live in the web Scenario Lab tab.")
+        metrics = [("Units", "units", ""), ("Revenue", "revenue", "$"), ("COGS", "cogs", "$"),
+                   ("Gross profit", "gross_profit", "$"), ("Margin %", "margin_pct", "ppt"),
+                   ("Spoilage units", "spoilage_units", "u"), ("Spoilage cost value", "spoilage_cost_value", "$"),
+                   ("Stockout units", "stockout_units", "u"), ("Ending stock", "ending_stock", "u"),
+                   ("Reorder units", "reorder_units", "u")]
+        self.sc_compare_tree.delete(*self.sc_compare_tree.get_children())
+        for label_, key, unit in metrics:
+            bv, sv, dv = b.get(key, 0) or 0, s.get(key, 0) or 0, d.get(key, 0) or 0
+            fmt = (lambda v: f"${float(v):.2f}") if unit == "$" else ((lambda v: f"{float(v):.1f}%") if unit == "ppt" else (lambda v: f"{float(v):g}"))
+            pct = d.get(f"{key}_pct")
+            self.sc_compare_tree.insert("", "end", values=(label_, fmt(bv), fmt(sv), f"{float(dv):+g}",
+                                                           "—" if pct is None else f"{float(pct):+g}%"))
+        h = p.get("highlights") or {}
+        lines = []
+        for title, key, metric in (
+            ("Profit up", "profit_up", lambda r: f"ΔGP ${r['delta_gross_profit']:+.2f}"),
+            ("Profit down", "profit_down", lambda r: f"ΔGP ${r['delta_gross_profit']:+.2f}"),
+            ("Spoilage risk", "spoilage_risks", lambda r: f"{r['scenario_spoilage']} u / ${r['scenario_spoilage'] * r['scenario_cost']:.2f}"),
+            ("Stockout risk", "stockout_risks", lambda r: f"{r['stockout_units']} u short"),
+            ("Reorder", "reorder", lambda r: f"order {r['reorder_qty']} u"),
+        ):
+            for r in (h.get(key) or [])[:5]:
+                lines.append(f"{title}: {r['description'][:55]} · {r.get('db_slug') or '—'} · {metric(r)}")
+        self.sc_highlights.configure(text="\n".join(lines) if lines else "No highlighted action candidates for this scenario.")
+        self.sc_tree.delete(*self.sc_tree.get_children())
+        for r in p.get("rows") or []:
+            self.sc_tree.insert("", "end", values=(
+                r.get("description", ""), r.get("upc", ""), r.get("db_slug", ""), r.get("category", ""),
+                r.get("on_hand"), r.get("daily_rate"), f"{r.get('baseline_units')} → {r.get('scenario_units')}",
+                f"${r.get('baseline_revenue', 0):.2f} → ${r.get('scenario_revenue', 0):.2f}",
+                f"${r.get('baseline_gross_profit', 0):.2f} → ${r.get('scenario_gross_profit', 0):.2f}",
+                f"{r.get('baseline_spoilage')} → {r.get('scenario_spoilage')}",
+                r.get("stockout_units"), r.get("reorder_qty"), r.get("ending_stock"),
+                f"${r.get('srp', 0):.2f} → ${r.get('scenario_srp', 0):.2f}", r.get("earliest_expiry", "")))
+        return p
+
+    def export_scenario_json(self, path=None):
+        if self.sc_projection is None:
+            self.preview_scenario()
+        out = path or os.path.join(os.getcwd(), "scenario-lab-projection.json")
+        info = sl.export_projection_json(self.sc_projection, out)
+        self.sc_status.configure(text=f"Wrote scenario projection JSON {info['file']} ({info['rows']} row(s))")
+        self.log(self.sc_status.cget("text"))
+        return info
+
+    def _export_scenario_json_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export scenario projection JSON", initialfile="scenario-lab-projection.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            return self.export_scenario_json(path)
+
+    def export_scenario_csv(self, path=None):
+        if self.sc_projection is None:
+            self.preview_scenario()
+        out = path or os.path.join(os.getcwd(), "scenario-lab-rows.csv")
+        info = sl.export_rows_csv(self.sc_projection, out)
+        self.sc_status.configure(text=f"Wrote scenario rows CSV {info['file']} ({info['rows']} row(s))")
+        self.log(self.sc_status.cget("text"))
+        return info
+
+    def _export_scenario_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export scenario rows CSV", initialfile="scenario-lab-rows.csv",
+                                            defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_scenario_csv(path)
 
     # ------------------------------------------------------------------ shared mapping registry
     def _build_registry_tab(self):

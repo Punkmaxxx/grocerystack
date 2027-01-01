@@ -53,6 +53,16 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Scenario Lab (2026-12-31)
+
+A safe what-if workspace for planning without touching live operations:
+
+- **Model (linear-v1):** horizon 1–365 days; demand, SRP, cost and shrink/waste percentage levers; optional category/aisle scope. Units = daily CoPOS sales rate × horizon × (1+demand%); Revenue = units × SRP × (1+price%); COGS = units × cost × (1+cost%); spoilage at risk from expiring lots uses FEFO capacity × (1+shrink%); stockout/reorder compare projected need to Barcode Inventory on-hand stock. Disclaimers/assumptions are shown with every projection.
+- **Read-only guarantee:** preview/save/export never changes inventory quantities, Spoilage lots, CoPOS items/prices, movement reports or price batches.
+- **Web Scenario Lab tab** (after Ops Ledger): levers + category/aisle scope, ▶ Preview, ★ Save scenario (shared via migration `0028_scenario_lab_runs`, logged to activity/ops ledger), baseline vs scenario comparison table, highlights (profit up/down, spoilage risk, stockout, reorder), item projections, saved scenarios list with Load/Delete, JSON/CSV export. APIs `GET /api/scenario-lab`, `POST /api/scenario-lab/preview`, `POST /api/scenario-lab/save`, `GET|DELETE /api/scenario-lab/runs`.
+- **Desktop Qt/Tk Scenario Lab tab + CLI `scenario`:** local preview, filters, summary/compare/highlights/item table, JSON/CSV export; no cloud save from desktop (shared saves live in web). CLI supports `--horizon-days/--days --demand-pct --price-pct --cost-pct --shrink-pct --category --db-scope --today --out --csv --json`.
+- **Honest limits:** linear what-if model with explicit assumptions, not a statistical forecast; spoilage risk is an FEFO lot-capacity approximation; no automatic ordering or price changes are made.
+
 ## Unified Operations Ledger (2026-12-31)
 
 A single chronological, idempotent audit trail spans the suite:

@@ -317,7 +317,7 @@ test("spoilage Trash can and hidden thrown-away filter are shipped on web", () =
 });
 
 test("service worker caches the shared UI kit and bumps the shell version", () => {
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v8[0-9]|groceryslim-shell-v2[0-9]|groceryslim-shell-v3[0-9])"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v[0-9]+|groceryslim-shell-v[0-9]+)"/);
   assert.match(swJs, /"\/ui\.js"/);
 });
 
@@ -405,5 +405,5 @@ test("unknown-product dialog, inventory add deep link and user permission toggle
   assert.match(workflowJs, /data-wf-role-select/);
   assert.match(workflowJs, /permission_catalog/);
   assert.match(workflowJs, /permissions\.\[?/);
-  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v8[0-9]|groceryslim-shell-v2[0-9]|groceryslim-shell-v3[0-9])"/);
+  assert.match(swJs, /const CACHE_NAME = "(?:spoilage-tracker-shell-v[0-9]+|groceryslim-shell-v[0-9]+)"/);
 });

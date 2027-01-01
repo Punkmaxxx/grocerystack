@@ -3549,6 +3549,40 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_scenario_lab_tk_tab(self):
+        from bridge_app import BridgeApp
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET sales_6mo=180.0 WHERE code=?", (self.code,))
+        conn.commit(); conn.close()
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "tk-sc-mapping.json"),
+                        store_path=os.path.join(self.tmp, "tk-sc-store.db"),
+                        copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Scenario Lab" in t for t in tabs))
+            params = {"horizon_days": 14, "demand_change_pct": 50, "price_change_pct": 10,
+                      "cost_change_pct": 5, "shrink_change_pct": -50, "category": "Produce",
+                      "db_slugs": ["produce"]}
+            proj = app.preview_scenario(copos_db=self.sim, spoilage_path=self.spoilage,
+                                        params=params, today="2026-12-20", limit=50,
+                                        mapping=app.mapping)
+            self.assertEqual(proj["scenario"]["units"], 21)
+            self.assertEqual(proj["scenario"]["spoilage_units"], 1)
+            self.assertGreater(len(app.render_scenario()["rows"]), 0)
+            self.assertEqual(len(app.sc_compare_tree.get_children()), 10)
+            self.assertGreater(len(app.sc_tree.get_children()), 0)
+            self.assertIn("Read-only local preview", app.sc_status.cget("text"))
+            outj = app.export_scenario_json(os.path.join(self.tmp, "tk-sc-export"))
+            outc = app.export_scenario_csv(os.path.join(self.tmp, "tk-sc-export-csv"))
+            self.assertTrue(os.path.isfile(outj["file"]))
+            self.assertTrue(os.path.isfile(outc["file"]))
+            self.assertEqual(outj["rows"], len(proj["rows"]))
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_ops_ledger_tk_tab(self):
         from bridge_app import BridgeApp
         store_path = os.path.join(self.tmp, "tk-ops-store.db")
@@ -3908,6 +3942,76 @@ class DailyCloseSellByTests(unittest.TestCase):
         with open(cli_out, "r", encoding="utf-8") as fh:
             cli_data = json.load(fh)
         self.assertIn("negative_stock", {f["kind"] for f in cli_data["findings"]})
+
+    def test_scenario_lab_projection_cli_and_exports(self):
+        import scenario_lab as sl
+        # Give the test CoPOS item 6-mo velocity = 180 → 1/day and a clear expiry window.
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET sales_6mo=180.0 WHERE code=?", (self.code,))
+        conn.commit(); conn.close()
+        catalog = tr.load_local_catalog(self.bdir)
+        params = sl.normalize_params({
+            "horizon_days": 14, "demand_change_pct": 50, "price_change_pct": 10,
+            "cost_change_pct": 5, "shrink_change_pct": -50, "category": "Produce", "db_slugs": ["produce"],
+        })
+        projection = sl.build_from_sources(catalog, self.sim, self.spoilage, params=params,
+                                           today="2026-12-20", limit=50)
+        self.assertEqual(projection["model_version"], "linear-v1")
+        self.assertEqual(projection["baseline"]["units"], 14)
+        self.assertEqual(projection["scenario"]["units"], 21)
+        self.assertEqual(projection["baseline"]["revenue"], 35.0)
+        self.assertEqual(projection["scenario"]["revenue"], 57.75)
+        self.assertEqual(projection["baseline"]["cogs"], 14.0)
+        self.assertEqual(projection["scenario"]["cogs"], 22.05)
+        self.assertEqual(projection["baseline"]["spoilage_units"], 4)
+        self.assertEqual(projection["scenario"]["spoilage_units"], 1)
+        self.assertEqual(projection["delta"]["spoilage_units"], -3)
+        self.assertEqual(projection["baseline"]["stockout_units"], 8)  # 14+4-10
+        self.assertEqual(projection["scenario"]["stockout_units"], 12)  # 21+1-10
+        self.assertEqual(projection["scenario"]["reorder_units"], 12)  # ceil(21 - (10-1))
+        self.assertEqual(projection["rows_total"], 1)
+        row = projection["rows"][0]
+        self.assertEqual(row["upc"], self.code)
+        self.assertEqual(row["daily_rate"], 1.0)
+        self.assertEqual(row["sales_basis"], "6mo")
+        self.assertEqual(row["baseline_spoilage"], 4)
+        self.assertEqual(row["scenario_spoilage"], 1)
+        self.assertEqual(row["reorder_qty"], 12)
+        self.assertEqual(row["earliest_expiry"], "2026-12-25")
+        self.assertTrue(projection["highlights"]["reorder"])
+        self.assertIn("SCENARIO LAB", sl.scenario_text(projection, 5))
+        self.assertIn("apply", sl.scenario_text(projection, 5) + " apply".lower() + "x")  # no live changes
+        # Inputs were not mutated
+        after_catalog = tr.load_local_catalog(self.bdir)
+        self.assertEqual(after_catalog["rows"][0]["qty"], catalog["rows"][0]["qty"])
+        outj = sl.export_projection_json(projection, os.path.join(self.tmp, "sc-export"), meta={"name": "Test"})
+        outc = sl.export_rows_csv(projection, os.path.join(self.tmp, "sc-export-csv"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        with open(outj["file"], "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["name"], "Test")
+        self.assertEqual(data["projection"]["scenario"]["units"], 21)
+        with open(outc["file"], "r", encoding="utf-8") as fh:
+            csv_text = fh.read()
+        self.assertIn("upc,description", csv_text)
+        self.assertIn(self.code, csv_text)
+        # CLI scenario command (JSON + CSV export files)
+        import copos_bridge_cli as cli
+        cli_json = os.path.join(self.tmp, "cli-scenario.json")
+        cli_csv = os.path.join(self.tmp, "cli-scenario.csv")
+        rc = cli.main([
+            "scenario", "--barcode-dir", self.bdir, "--copos-db", self.sim, "--spoilage-db", self.spoilage,
+            "--mapping", os.path.join(self.tmp, "sc-mapping.json"), "--horizon-days", "14",
+            "--demand-pct", "50", "--price-pct", "10", "--cost-pct", "5", "--shrink-pct", "-50",
+            "--category", "Produce", "--db-scope", "produce", "--today", "2026-12-20",
+            "--out", cli_json, "--csv", cli_csv,
+        ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(cli_json) and os.path.isfile(cli_csv))
+        with open(cli_json, "r", encoding="utf-8") as fh:
+            cli_data = json.load(fh)
+        self.assertEqual(cli_data["projection"]["scenario"]["units"], 21)
 
     def test_ops_ledger_local_preview_export_filters_and_cli(self):
         import ops_ledger as ol

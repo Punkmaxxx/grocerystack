@@ -60,6 +60,7 @@
       <button id="tabRegistry" class="tab-btn" type="button" role="tab">Registry</button>
       <button id="tabDqInbox" class="tab-btn" type="button" role="tab">Work Inbox</button>
       <button id="tabOpsLedger" class="tab-btn" type="button" role="tab">Ops Ledger</button>
+      <button id="tabScenarioLab" class="tab-btn" type="button" role="tab">Scenario Lab</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -440,6 +441,56 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Ledger sync log</h2></div>
         <pre id="ledgerLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Scenario Lab (read-only what-if projections) -->
+    <section id="scenarioLabPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Scenario Lab</h2>
+          <span>
+            <button id="scenarioRefreshBtn" class="btn" type="button">↻ Reload meta</button>
+            <button id="scenarioPreviewBtn" class="btn primary" type="button">▶ Preview scenario</button>
+            <button id="scenarioSaveBtn" class="btn" type="button">★ Save scenario</button>
+            <button id="scenarioExportJsonBtn" class="btn" type="button" disabled>⬇ JSON</button>
+            <button id="scenarioExportCsvBtn" class="btn" type="button" disabled>⬇ CSV</button>
+          </span>
+        </div>
+        <p class="hint"><strong>Read-only what-if projections</strong> — combining Barcode Inventory stock, Spoilage Tracker lots/expiries, CoPOS sales velocity and prices, and shared PLU aliases. Preview/save <strong>never</strong> changes inventory quantities, Spoilage lots, CoPOS items, prices, movement or batches. Saved scenarios are shared for team review/compare; the linear-v1 formula and assumptions are shown with each result. CoPOS has no working inventory — CoPOS contributes sales velocity/prices only.</p>
+        <div class="options-row">
+          <label>Scenario name <input id="scenarioName" class="input" placeholder="e.g. Holiday +20% demand" style="width:190px"></label>
+          <label>Note <input id="scenarioNote" class="input" placeholder="optional context" style="width:220px"></label>
+          <label>Horizon days <input id="scenarioHorizon" class="input" type="number" min="1" max="365" step="1" value="14" style="width:75px"></label>
+          <label>Demand % <input id="scenarioDemand" class="input" type="number" min="-90" max="500" step="1" value="0" style="width:70px"></label>
+          <label>SRP % <input id="scenarioPrice" class="input" type="number" min="-90" max="500" step="1" value="0" style="width:70px"></label>
+          <label>Cost % <input id="scenarioCost" class="input" type="number" min="-90" max="500" step="1" value="0" style="width:70px"></label>
+          <label>Shrink/waste % <input id="scenarioShrink" class="input" type="number" min="-100" max="500" step="1" value="0" style="width:70px"></label>
+          <label>Category <select id="scenarioCategory" class="input"><option value="">all categories</option></select></label>
+          <label>Aisles <select id="scenarioAisles" class="input" multiple size="2" style="min-width:130px"><option value="">all aisles</option></select></label>
+        </div>
+        <div id="scenarioSummary" class="summary-grid"></div>
+        <div id="scenarioMeta" class="hint"></div>
+      </div>
+      <div class="card panel-card" id="scenarioResultCard">
+        <div class="panel-title"><h2>Baseline vs Scenario</h2><span id="scenarioSavedBadge" class="hint"></span></div>
+        <div id="scenarioCompareWrap" class="table-scroll"></div>
+        <div id="scenarioAssumptions" class="hint"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Highlights &amp; action candidates</h2></div>
+        <div id="scenarioHighlights"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Item projections <span id="scenarioRowsMeta" class="hint"></span></h2></div>
+        <div class="table-scroll" id="scenarioRowsWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Saved scenarios</h2><span class="hint">shared · Load restores params + result · Delete soft-removes</span></div>
+        <div class="table-scroll" id="scenarioRunsWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Scenario Lab log</h2></div>
+        <pre id="scenarioLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
 

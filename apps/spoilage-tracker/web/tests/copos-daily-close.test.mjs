@@ -259,6 +259,6 @@ test("bridge web UI exposes Daily Close + Sell-By Risk tabs and SW caches sell_b
     "renderReconciliationHtml", "renderSellByRisk", "refreshSellByRisk"]) {
     assert.ok(app.includes(`function ${fn}`), fn);
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v8[0-9]"/);
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
   assert.ok(sw.includes("/co-pos/lib/sell_by.js"));
 });

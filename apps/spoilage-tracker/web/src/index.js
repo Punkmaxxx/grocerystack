@@ -24,6 +24,7 @@ import * as coposPriceSync from "./price_sync.js";
 import * as mappingRegistry from "./mapping_registry.js";
 import * as dataQualityInbox from "./data_quality_inbox.js";
 import * as opsLedger from "./ops_ledger.js";
+import * as scenarioLab from "./scenario_lab.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -414,6 +415,20 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/sync/inventory/lookup" && method === "POST") {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryLookup(request, env, auth);
+  }
+
+  // --- scenario lab (/api/scenario-lab) -----------------------------------------
+  if (path === "/api/scenario-lab" && method === "GET") {
+    return scenarioLab.handleScenarioLabGet(env, auth);
+  }
+  if (path === "/api/scenario-lab/preview" && method === "POST") {
+    return scenarioLab.handleScenarioLabPreview(request, env, auth);
+  }
+  if (path === "/api/scenario-lab/save" && method === "POST") {
+    return scenarioLab.handleScenarioLabSave(request, env, auth);
+  }
+  if (path === "/api/scenario-lab/runs" && (method === "GET" || method === "DELETE")) {
+    return scenarioLab.handleScenarioLabRuns(request, env, url, auth, method);
   }
 
   // --- unified operations ledger (/api/ops-ledger) -----------------------------

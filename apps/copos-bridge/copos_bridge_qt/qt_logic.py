@@ -47,6 +47,7 @@ try:  # upstream copies the flat module layout in one folder
     import mapping_registry as mr
     import dq_inbox as dq
     import ops_ledger as ol
+    import scenario_lab as sl
     import normalize as nz
     import translator as tr
     from store import BridgeStore

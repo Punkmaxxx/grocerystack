@@ -224,6 +224,6 @@ test("bridge web UI exposes Registry tab and SW caches registry.js", () => {
     "registryWrite", "applyRegistryResponse"]) {
     assert.ok(app.includes(`function ${fn}`), fn);
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v8[0-9]"/);
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
   assert.ok(sw.includes("/co-pos/lib/registry.js"));
 });

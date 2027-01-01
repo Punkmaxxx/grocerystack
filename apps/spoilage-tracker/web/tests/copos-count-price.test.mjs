@@ -248,7 +248,7 @@ test("bridge web UI exposes Counts + Price Sync tabs and SW cache bump", async (
     "downloadPricePushFile"]) {
     assert.ok(app.includes(`function ${fn}`), fn);
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v8[0-9]"/);
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });
 
 

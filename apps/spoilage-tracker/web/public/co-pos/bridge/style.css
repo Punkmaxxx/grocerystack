@@ -108,3 +108,9 @@
 .ledger-table details { margin-top: 2px; }
 .ledger-table pre { white-space: pre-wrap; margin: 2px 0 0; max-height: 160px; overflow: auto; }
 #ledgerLog { white-space: pre-wrap; }
+
+/* Scenario Lab */
+.scenario-compare-table td, .scenario-rows-table td, .scenario-runs-table td { vertical-align: top; }
+#scenarioAisles { padding: 2px; }
+#scenarioHighlights .counts-table td { vertical-align: top; }
+#scenarioLog { white-space: pre-wrap; }

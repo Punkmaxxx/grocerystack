@@ -32,6 +32,7 @@ import price_sync as ps
 import mapping_registry as mr
 import dq_inbox as dq
 import ops_ledger as ol
+import scenario_lab as sl
 import translator as tr
 from store import BridgeStore
 
@@ -554,6 +555,36 @@ def cmd_ops_ledger(args) -> int:
         _print_json(result)
     elif not getattr(args, "out", None) and not getattr(args, "csv", None):
         print(ol.ops_ledger_text(result, max_rows=int(getattr(args, "rows", 50) or 50)))
+    return 0
+
+
+def cmd_scenario(args) -> int:
+    bdir = _barcode_dir(args)
+    catalog = tr.load_local_catalog(bdir)
+    mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
+    params = sl.normalize_params({
+        "horizon_days": getattr(args, "horizon_days", 14),
+        "demand_change_pct": getattr(args, "demand_pct", 0),
+        "price_change_pct": getattr(args, "price_pct", 0),
+        "cost_change_pct": getattr(args, "cost_pct", 0),
+        "shrink_change_pct": getattr(args, "shrink_pct", 0),
+        "category": getattr(args, "category", "") or "",
+        "db_slugs": getattr(args, "db_scope", None) or [],
+    })
+    projection = sl.build_from_sources(
+        catalog, _copos_db(args), _spoilage_db(args), params=params,
+        today=getattr(args, "today", None), limit=int(getattr(args, "limit", 150) or 150),
+        mapping=mapping)
+    if getattr(args, "out", None):
+        exported = sl.export_projection_json(projection, args.out, meta={"params": params})
+        print(f"Wrote scenario projection JSON {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "csv", None):
+        exported = sl.export_rows_csv(projection, args.csv)
+        print(f"Wrote scenario rows CSV {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "json", False):
+        _print_json(projection)
+    elif not getattr(args, "out", None) and not getattr(args, "csv", None):
+        print(sl.scenario_text(projection, max_rows=int(getattr(args, "rows", 15) or 15)))
     return 0
 
 
@@ -1169,6 +1200,24 @@ def main(argv=None) -> int:
     sp.add_argument("--out", help="write ledger JSON to path/file")
     sp.add_argument("--csv", help="write ledger CSV to path/file")
     sp.set_defaults(func=cmd_ops_ledger)
+
+    sp = sub.add_parser("scenario", help="Scenario Lab read-only what-if projection (stock + spoilage lots + CoPOS velocity/prices)")
+    common(sp)
+    sp.add_argument("--horizon-days", "--days", dest="horizon_days", type=int, default=14, help="horizon days 1..365 (default 14)")
+    sp.add_argument("--demand-pct", dest="demand_pct", type=float, default=0, help="demand change percent (-90..500)")
+    sp.add_argument("--price-pct", dest="price_pct", type=float, default=0, help="SRP change percent (-90..500)")
+    sp.add_argument("--cost-pct", dest="cost_pct", type=float, default=0, help="cost change percent (-90..500)")
+    sp.add_argument("--shrink-pct", dest="shrink_pct", type=float, default=0, help="shrink/spoilage change percent (-100..500)")
+    sp.add_argument("--category", help="optional category filter")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]", help="optional aisle db_slug/label scope")
+    sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--today", help="as-of date YYYY-MM-DD")
+    sp.add_argument("--limit", type=int, default=150, help="max projection rows (default 150)")
+    sp.add_argument("--rows", type=int, default=15, help="text rows to print")
+    sp.add_argument("--out", help="write projection JSON")
+    sp.add_argument("--csv", help="write projected rows CSV")
+    sp.set_defaults(func=cmd_scenario)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

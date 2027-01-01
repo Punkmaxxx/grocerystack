@@ -59,6 +59,16 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Scenario Lab (2026-12-31 — latest)
+
+A read-only what-if workspace for shared planning (D1 migration `0028_scenario_lab.sql`, applied in production):
+- Levers: horizon days, demand %, SRP %, cost %, shrink/waste %, optional category and aisle scope; model combines **Barcode Inventory stock**, **Spoilage Tracker lots/expiries**, **CoPOS sales velocity/prices** and **shared PLU aliases**.
+- **Never mutates live data:** preview/save/export only compute and store projections; saving a scenario stores parameters + result snapshot in shared `scenario_lab_runs`, logs `scenario-lab-save` (ops ledger dual-write), and is soft-deletable by creator/manager/admin.
+- **Web Scenario Lab tab** in `/co-pos/bridge/`: Preview, Save, baseline vs scenario comparison (units, revenue, COGS, gross profit, margin, spoilage units/cost, stockout, ending stock, reorder), highlights (profit up/down, spoilage risk, stockout risk, reorder), item projections, saved scenarios Load/Delete, JSON/CSV export.
+- **APIs:** `GET /api/scenario-lab`, `POST /api/scenario-lab/preview`, `POST /api/scenario-lab/save`, `GET|DELETE /api/scenario-lab/runs` (workflow access; 401 unauth, 503 pre-migration; preview has explicit assumptions and read-only guarantee; linear what-if model, not a forecast).
+- **Desktop:** CoPOS Bridge Qt/Tk Scenario Lab local preview + JSON/CSV export; CLI `scenario`.
+- Invariant unchanged: Barcode Inventory owns real-world counts; CoPOS has no working inventory (sales/prices only).
+
 ## Unified Operations Ledger (2026-12-31 — latest)
 
 The suite now has one chronological, idempotent cross-system audit trail (D1 migration `0027_ops_ledger.sql`, applied in production):
