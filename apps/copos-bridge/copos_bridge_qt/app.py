@@ -60,6 +60,7 @@ from export_tab import ExportTab  # noqa: E402
 from import_tab import ImportTab  # noqa: E402
 from daily_close_tab import DailyCloseTab, SellByRiskTab  # noqa: E402
 from count_price_tabs import CountReconcileTab, PriceSyncTab  # noqa: E402
+from registry_tab import RegistryTab  # noqa: E402
 from qt_dialogs import BackupsDialog  # noqa: E402
 
 
@@ -152,6 +153,7 @@ class BridgeApp(QMainWindow):
         self.sell_by_risk_tab = SellByRiskTab(self)
         self.count_reconcile_tab = CountReconcileTab(self)
         self.price_sync_tab = PriceSyncTab(self)
+        self.registry_tab = RegistryTab(self)
         self.amend_tab = AmendTab(self)
         self.tabs.addTab(self.export_tab, "  Export → CoPOS  ")
         self.tabs.addTab(self.import_tab, "  Import ← CoPOS  ")
@@ -159,6 +161,7 @@ class BridgeApp(QMainWindow):
         self.tabs.addTab(self.sell_by_risk_tab, "  Sell-By Risk  ")
         self.tabs.addTab(self.count_reconcile_tab, "  Counts  ")
         self.tabs.addTab(self.price_sync_tab, "  Price Sync  ")
+        self.tabs.addTab(self.registry_tab, "  Registry  ")
         self.tabs.addTab(self.amend_tab, "  Amend CoPOS DB  ")
         root.addWidget(self.tabs, 1)
 

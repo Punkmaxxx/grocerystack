@@ -4,6 +4,7 @@ import {
   cleanText, parseNumber, canonicalCode, pluCrossCheckCandidates,
   normalizeCatalog, writeTableText, PRICING_COLUMNS, PRICING_PREAMBLE,
 } from "./format.js";
+import { aliasCandidates } from "./registry.js";
 
 function _num(v) { return parseNumber(v); }
 function _parseDay(v) {
@@ -27,13 +28,17 @@ function standardCandidates(rawCode) {
   }
   return out;
 }
-function candidateKeys(rawCode) {
+function candidateKeys(rawCode, registry = null) {
   const raw = cleanText(rawCode).replace(/^'/, "");
   const out = [];
   const add = (v) => { const c = cleanText(v); if (c && !out.includes(c)) out.push(c); };
   for (const c of standardCandidates(raw)) add(c);
   for (const c of pluCrossCheckCandidates(raw)) add(c);
   add(canonicalCode(raw));
+  for (const c of aliasCandidates(raw, registry || {})) {
+    add(c);
+    add(canonicalCode(c));
+  }
   return out;
 }
 function buildMatcher(items) {
@@ -51,11 +56,11 @@ function buildMatcher(items) {
   }
   return { byRaw, byCanonical };
 }
-function matchItem(code, matcher) {
+function matchItem(code, matcher, registry = null) {
   const raw = cleanText(code).replace(/^'/, "");
   if (!raw) return { item: null, method: "" };
   const standard = new Set(standardCandidates(raw));
-  for (const cand of candidateKeys(raw)) {
+  for (const cand of candidateKeys(raw, registry)) {
     const hit = matcher.byRaw.get(cand);
     if (hit) {
       let method = hit.field === "alt_code" ? "alt_code" : "code";
@@ -118,7 +123,7 @@ function saleState(item, todayIso) {
 }
 
 export function scorePriceSync(catalog, coposItems, {
-  today = "", tolerance = 0.005, limit = 250,
+  today = "", tolerance = 0.005, limit = 250, registry = null,
 } = {}) {
   const todayIso = _parseDay(today) || new Date().toISOString().slice(0, 10);
   const tol = Math.max(0, Number(tolerance) || 0.005);
@@ -130,7 +135,7 @@ export function scorePriceSync(catalog, coposItems, {
   let matched = 0, clean = 0;
   for (const p of primary.values()) {
     const upc = cleanText(p.upc);
-    const { item, method } = matchItem(upc, matcher);
+    const { item, method } = matchItem(upc, matcher, registry);
     if (!item) {
       localOnly.push({ upc, description: cleanText(p.title || p.description), db: cleanText(p.source_db || p.db_slug) });
       continue;

@@ -59,6 +59,15 @@ permanently deleted automatically. Restoring puts the entry back in the
 inventory (and cloud sync brings the deleted cloud row back); the Trash shows
 the deletion time and days left.
 
+## Shared Mapping Registry (2026-12-31 — latest)
+
+A single shared registry now spans the suite (D1 migration `0025_mapping_registry.sql`, applied in production):
+- **Category mapping** (local category → CoPOS code/description/department/flags/margin) is edited in the bridge Export tab and stored centrally, no longer browser-only; legacy local mapping can be migrated from the Registry tab.
+- **Aisle/location map** (Barcode Inventory `db_slug` → CoPOS department/location/note/active) feeds the CoPOS item `Location` field on export.
+- **PLU alias registry** (`canonical_key ↔ alias_code`, kinds plu/alt_code/upc/gtin/vendor) augments automatic GTIN/PLU matching in Sell-By Risk, Price Sync, Count Reconciliation and bulk/count matching.
+- **Field provenance** records where a field value came from (manual entries, count reconciliation applies, price-batch applies).
+- Web `/api/mapping-registry` + download/import JSON; desktop bridge Registry tab (Qt/Tk) + `copos_bridge_cli.py registry` use the same schema. Browser cache remains offline fallback. Counts remain reason-gated; Barcode Inventory owns real-world counts.
+
 ## Count Reconciliation + Price Sync in CoPOS Bridge (2026-12-31 — latest)
 
 The CoPOS Bridge (desktop Qt/Tk and web `/co-pos/bridge/`) now also has **Counts** and **Price Sync** tabs:

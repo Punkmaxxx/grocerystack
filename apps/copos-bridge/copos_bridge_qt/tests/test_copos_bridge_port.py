@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 7)
+        self.assertEqual(app.tabs.count(), 8)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -476,6 +476,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Sell-By Risk" in t for t in labels))
         self.assertTrue(any("Counts" in t for t in labels))
         self.assertTrue(any("Price Sync" in t for t in labels))
+        self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
         tab = app.export_tab
@@ -2539,3 +2540,36 @@ class CountPriceTabTests(BridgeFixture):
         conn.close()
         after = tab.refresh_price_sync()
         self.assertEqual(after["summary"]["mismatch_rows"], 0)
+
+
+class RegistryTabTests(BridgeFixture):
+    def test_registry_tab_locations_aliases_provenance_import_export(self):
+        app = self.new_app()
+        tab = app.registry_tab
+        tab.render()
+        loc = tab.add_location("chips", "Chips", "1", "COOL1", "cooler")
+        self.assertEqual(loc["copos_location"], "COOL1")
+        alias = tab.add_alias("999000111001", "ALT-77", "alt_code", "Test Apples", "")
+        self.assertEqual(alias["alias_code"], "ALT-77")
+        prov = tab.add_provenance("product", "999000111001", "srp", "2.50", "CoPOS", "ITEMS001.TXT")
+        self.assertEqual(prov["field_name"], "srp")
+        snap = tab.render()
+        self.assertEqual(snap["locations"]["chips"]["copos_location"], "COOL1")
+        self.assertEqual(snap["plu_aliases"][0]["alias_code"], "ALT-77")
+        self.assertEqual(snap["field_provenance"][0]["source_ref"], "ITEMS001.TXT")
+        self.assertEqual(tab.loc_table.rowCount(), 1)
+        self.assertEqual(tab.alias_table.rowCount(), 1)
+        self.assertEqual(tab.prov_table.rowCount(), 1)
+        out = tab.export_registry(os.path.join(self.tmp, "registry-export"))
+        self.assertTrue(os.path.isfile(out["file"]))
+        self.assertEqual(out["locations"], 1)
+        self.assertEqual(out["plu_aliases"], 1)
+        new_mapping = os.path.join(self.tmp, "registry-import-mapping.json")
+        app2 = self.new_app(mapping_path=new_mapping)
+        counts = app2.registry_tab.import_registry(out["file"])
+        self.assertEqual(counts["locations"], 1)
+        self.assertEqual(counts["plu_aliases"], 1)
+        self.assertEqual(len(app2.registry_tab.render()["locations"]), 1)
+        # export from the imported registry carries the location on the CoPOS item
+        built = ql.tr.build_export_rows(app2.mapping, ql.tr.load_local_catalog(self.bdir))
+        self.assertTrue(any(i.get("location") == "COOL1" for i in built["items"]))

@@ -955,6 +955,9 @@ export function buildCoposExport(catalogInput, mappingInput = {}, options = {}) 
     const brandCodeOut = defaults.brand_codes?.[brand] || brandCode(brand);
     const vendor = defaults.default_vendor || "";
     const keywords = splitKeywords(brand, catName, desc).slice(0, 7);
+    const locations = mappingInput.locations && typeof mappingInput.locations === "object" ? mappingInput.locations : {};
+    const locEntry = [r.source_slug, r.source_db, r.db_slug].map((x) => cleanText(x).toLowerCase()).filter(Boolean)
+      .map((k) => locations[k]).find((x) => x && (x.active === undefined || Number(x.active) !== 0));
     Object.assign(row, {
       code: upc, description: desc, department: dept, category_code: catCode,
       brand_code: brandCodeOut, vendor_code: vendor,
@@ -971,7 +974,7 @@ export function buildCoposExport(catalogInput, mappingInput = {}, options = {}) 
       qty_on_hand: String(Math.max(0, Math.trunc(r.qty || 0))),
       active: "Y",
       date_added: formatDateUs(String(r.created_at || "").slice(0, 10)),
-      location: "",
+      location: locEntry ? cleanText(locEntry.copos_location || locEntry.location || "") : "",
     });
     keywords.forEach((kw, i) => { row[`keyword${i + 1}`] = kw; });
     itemRows.push(row);

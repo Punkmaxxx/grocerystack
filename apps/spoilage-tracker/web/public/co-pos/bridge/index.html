@@ -57,6 +57,7 @@
       <button id="tabSellBy" class="tab-btn" type="button" role="tab">Sell-By Risk</button>
       <button id="tabCounts" class="tab-btn" type="button" role="tab">Counts</button>
       <button id="tabPriceSync" class="tab-btn" type="button" role="tab">Price Sync</button>
+      <button id="tabRegistry" class="tab-btn" type="button" role="tab">Registry</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -78,7 +79,7 @@
             <button id="editMappingBtn" class="btn" type="button" title="Select a category row, then edit its mapping cells inline">Edit selected mapping…</button>
           </span>
         </div>
-        <p class="hint">CoPOS category codes are max 8 chars; descriptions max 30. Auto codes are deterministic (uppercase, unique). Edit any cell to override; mapping is saved in this browser.</p>
+        <p class="hint">CoPOS category codes are max 8 chars; descriptions max 30. Auto codes are deterministic (uppercase, unique). Edit any cell to override; mapping is saved in the shared cloud registry (browser cache is offline fallback).</p>
         <div class="table-scroll">
           <table class="map-table">
             <thead><tr><th>Local category</th><th>CoPOS code (≤8)</th><th>Description (≤30)</th><th>Dept</th><th>Food</th><th>R/Wt</th><th>Margin</th></tr></thead>
@@ -301,6 +302,76 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Price sync log</h2></div>
         <pre id="priceSyncLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Shared Mapping Registry -->
+    <section id="registryPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Shared Mapping Registry</h2>
+          <span>
+            <button id="registryRefreshBtn" class="btn" type="button">↻ Refresh registry</button>
+            <button id="registryExportBtn" class="btn" type="button">Download JSON</button>
+            <label class="btn file-label">Import JSON <input id="registryImportFile" type="file" accept=".json,application/json" hidden></label>
+            <button id="migrateBrowserMappingBtn" class="btn" type="button">Migrate browser mapping → registry</button>
+          </span>
+        </div>
+        <p class="hint">One shared registry for the whole suite: <strong>category mapping</strong> (local category → CoPOS code/description/department/flags/margin; edited in the Export tab and saved here), <strong>aisle/location map</strong> (Barcode Inventory aisle → CoPOS department/location), <strong>PLU alias registry</strong> (explicit canonical-code ↔ alias-code links used by all matching) and <strong>field provenance</strong> (where each product field value came from). Stored centrally in D1; legacy browser-local mapping can be migrated once. Barcode Inventory remains the real-world count source of truth.</p>
+        <div id="registrySummary" class="summary-grid"></div>
+        <p id="registryStatus" class="hint"></p>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Aisle / location map</h2></div>
+        <p class="hint">Maps each Barcode Inventory database slug/label to the CoPOS department and item location written during export.</p>
+        <div class="options-row registry-add-row">
+          <input id="locSlug" class="input" placeholder="db_slug (e.g. produce)" style="width:150px">
+          <input id="locLabel" class="input" placeholder="label (e.g. Produce)" style="width:140px">
+          <input id="locDept" class="input" placeholder="CoPOS dept" style="width:90px">
+          <input id="locLocation" class="input" placeholder="CoPOS location" style="width:120px">
+          <input id="locNote" class="input" placeholder="note" style="width:180px">
+          <button id="addLocationBtn" class="btn primary" type="button">Add / save location</button>
+        </div>
+        <div class="table-scroll"><table class="counts-table"><thead><tr>
+          <th>DB slug</th><th>Label</th><th>CoPOS dept</th><th>CoPOS location</th><th>Note</th><th>Active</th><th></th>
+        </tr></thead><tbody id="registryLocationBody"></tbody></table></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>PLU / alias registry</h2></div>
+        <p class="hint">Explicit canonical-key ↔ alias-code mappings (PLU, alt code, UPC/GTIN, vendor). Used by Sell-By Risk, Count Reconciliation, Price Sync and other bridge matching in addition to automatic GTIN/PLU cross-check rules. Codes only — never real customer data.</p>
+        <div class="options-row registry-add-row">
+          <input id="aliasCanonical" class="input" placeholder="canonical key / UPC (e.g. 000000506670)" style="width:220px">
+          <input id="aliasCode" class="input" placeholder="alias code (e.g. 50667)" style="width:130px">
+          <select id="aliasKind" class="input" style="width:110px">
+            <option value="plu">PLU</option><option value="alt_code">Alt code</option>
+            <option value="upc">UPC</option><option value="gtin">GTIN</option><option value="vendor">Vendor</option>
+          </select>
+          <input id="aliasLabel" class="input" placeholder="label" style="width:150px">
+          <input id="aliasNote" class="input" placeholder="note" style="width:160px">
+          <button id="addAliasBtn" class="btn primary" type="button">Add / save alias</button>
+        </div>
+        <div class="table-scroll"><table class="counts-table"><thead><tr>
+          <th>Canonical key</th><th>Alias code</th><th>Kind</th><th>Label</th><th>Note</th><th>Active</th><th></th>
+        </tr></thead><tbody id="registryAliasBody"></tbody></table></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Field provenance</h2></div>
+        <p class="hint">Tracks where a product/entity field value came from (Barcode Inventory, CoPOS, Spoilage Tracker, counts, prices, batches, manual entry). Count reconciliation and price-batch applies add records automatically; manual records can be added here.</p>
+        <div class="options-row registry-add-row">
+          <select id="provType" class="input" style="width:110px">
+            <option value="product">product</option><option value="category">category</option>
+            <option value="location">location</option><option value="other">other</option>
+          </select>
+          <input id="provKey" class="input" placeholder="entity key / UPC / category" style="width:180px">
+          <input id="provField" class="input" placeholder="field (e.g. srp)" style="width:130px">
+          <input id="provValue" class="input" placeholder="value" style="width:120px">
+          <input id="provSource" class="input" placeholder="source system" style="width:150px">
+          <input id="provRef" class="input" placeholder="source ref / file / batch" style="width:160px">
+          <button id="addProvenanceBtn" class="btn primary" type="button">Add provenance</button>
+          <input id="provFilter" class="input" placeholder="filter provenance" style="width:160px">
+        </div>
+        <div class="table-scroll"><table class="counts-table"><thead><tr>
+          <th>Updated</th><th>Entity</th><th>Key</th><th>Field</th><th>Value</th><th>Source</th><th>Ref</th><th>Conf.</th><th>By</th><th></th>
+        </tr></thead><tbody id="registryProvenanceBody"></tbody></table></div>
       </div>
     </section>
 

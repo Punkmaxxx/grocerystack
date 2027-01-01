@@ -21,6 +21,7 @@ from datetime import datetime
 import copos_formats as fmt
 import daily_movement as dm
 import normalize as nz
+import mapping_registry as mr
 import translator as tr
 
 try:
@@ -70,7 +71,7 @@ def _date_iso(v):
     return _clean(v)[:10]
 
 
-def _candidate_keys(code):
+def _candidate_keys(code, mapping=None):
     raw = _clean(code).replace("'", "")
     if not raw:
         return []
@@ -84,6 +85,12 @@ def _candidate_keys(code):
     for c in nz.plu_crosscheck_plu_keys(raw):
         if c not in keys:
             keys.append(c)
+    for c in mr.alias_candidates(raw, mapping):
+        if c and c not in keys:
+            keys.append(c)
+        k = nz.canonical_code(c)
+        if k and k not in keys:
+            keys.append(k)
     return keys
 
 
@@ -93,11 +100,11 @@ def _spoilage_rows(spoilage_path, spoilage_rows=None):
     return sb.load_spoilage_rows(spoilage_path) if spoilage_path else []
 
 
-def _spoilage_for(code, upc, lookup):
+def _spoilage_for(code, upc, lookup, mapping=None):
     seen = set()
     lots = []
     for raw in (code, upc):
-        for cand in _candidate_keys(raw):
+        for cand in _candidate_keys(raw, mapping):
             for lot in lookup.get(cand, []) + lookup.get(nz.canonical_code(cand), []):
                 ident = (lot.get("upc"), lot.get("expiration_date"), lot.get("remaining"),
                          lot.get("location"))
@@ -206,7 +213,7 @@ def build_count_export(catalog: dict, db_slugs=None, month: str | None = None) -
 def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
                                spoilage_path: str | None = None,
                                reason_map: dict | None = None,
-                               spoilage_rows=None) -> dict:
+                               spoilage_rows=None, mapping=None) -> dict:
     """Enhance ``compare_counts`` output with ST parity and reason tracking."""
     catalog = catalog or {"rows": []}
     lot_rows = _spoilage_rows(spoilage_path, spoilage_rows)
@@ -215,7 +222,7 @@ def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
         upc = _clean(lot.get("upc"))
         if not upc:
             continue
-        for key in _candidate_keys(upc):
+        for key in _candidate_keys(upc, mapping):
             lookup.setdefault(key, []).append(lot)
     local_by_upc = {}
     for row in catalog.get("rows") or []:
@@ -251,7 +258,7 @@ def build_count_reconciliation(comparison: dict, catalog: dict | None = None,
             local_qty = _num(e.get("local_qty"))
             counted = _num(e.get("copos_qty", e.get("counted_qty")))
             delta = _num(e.get("delta"), counted - local_qty)
-            lots, st_shelf, st_back = _spoilage_for(code, upc, lookup)
+            lots, st_shelf, st_back = _spoilage_for(code, upc, lookup, mapping)
             st_total = st_shelf + st_back
             tracked = bool(lots)
             st_delta = (st_total - local_qty) if tracked else None
@@ -330,10 +337,12 @@ def undated_totals(totals):
 
 def reconcile_counts(store, catalog: dict, spoilage_path: str | None = None,
                      count_month: str | None = None, db_slugs=None,
-                     reason_map: dict | None = None) -> dict:
-    comparison = tr.compare_counts(store, catalog, count_month=count_month, db_slugs=db_slugs)
+                     reason_map: dict | None = None, mapping=None) -> dict:
+    comparison = tr.compare_counts(store, catalog, mapping=mapping,
+                                   count_month=count_month, db_slugs=db_slugs)
     return build_count_reconciliation(comparison, catalog=catalog,
-                                      spoilage_path=spoilage_path, reason_map=reason_map)
+                                      spoilage_path=spoilage_path, reason_map=reason_map,
+                                      mapping=mapping)
 
 
 def reconciliation_text(rec: dict, max_rows: int = 40) -> str:
@@ -374,7 +383,7 @@ def reconciliation_text(rec: dict, max_rows: int = 40) -> str:
 def apply_count_reconciliation(reconciliation: dict, barcode_dir: str,
                                spoilage_path: str | None = None,
                                store=None, actor: str = "CoPOS Bridge Count Reconciliation",
-                               allow_missing_reason: bool = False) -> dict:
+                               allow_missing_reason: bool = False, mapping=None) -> dict:
     """Apply reconciled counts and align tracked spoilage lots (backed up first)."""
     entries = reconciliation.get("entries") or []
     missing = [e for e in entries
@@ -452,6 +461,40 @@ def apply_count_reconciliation(reconciliation: dict, barcode_dir: str,
                             "reasons": {str(e.get("item_code") or e.get("code")): e.get("reason")
                                         for e in entries if e.get("reason")},
                         }, sort_keys=True))
+        except Exception:
+            pass
+    if mapping is not None:
+        try:
+            targets = {}
+            for item in res.get("items") or []:
+                upc = _clean(item.get("upc"))
+                if not upc:
+                    continue
+                local_entry = next((e.get("local") or {} for e in entries
+                                    if _clean((e.get("local") or {}).get("upc")) == upc), {})
+                file_path = local_entry.get("file") or ""
+                shelf, back = 0, 0
+                if file_path and os.path.isfile(file_path):
+                    ic = sqlite3.connect(file_path)
+                    try:
+                        icols = _table_columns(ic, "products")
+                        if {"shelf_stock", "back_stock"} <= icols:
+                            row = ic.execute("SELECT shelf_stock, back_stock FROM products WHERE upc=?",
+                                             (upc,)).fetchone()
+                            if row:
+                                shelf, back = int(round(_num(row[0]))), int(round(_num(row[1])))
+                    finally:
+                        ic.close()
+                targets[upc] = (int(round(_num(item.get("new_qty")))), shelf, back, item.get("reason") or "")
+            for upc, (qty, shelf, back, reason) in targets.items():
+                ref = f"{reconciliation.get('count_month', '')}{':' + reason if reason else ''}"
+                mr.record_provenance(mapping, "product", upc, "quantity_on_hand", str(qty),
+                                     "Barcode Inventory count reconciliation", ref, 1.0, actor)
+                mr.record_provenance(mapping, "product", upc, "shelf_stock", str(shelf),
+                                     "Barcode Inventory count reconciliation", ref, 1.0, actor)
+                mr.record_provenance(mapping, "product", upc, "back_stock", str(back),
+                                     "Barcode Inventory count reconciliation", ref, 1.0, actor)
+            mapping.save()
         except Exception:
             pass
     res = dict(res)

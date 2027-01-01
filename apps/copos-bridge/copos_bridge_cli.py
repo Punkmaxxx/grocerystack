@@ -29,6 +29,7 @@ import daily_close as dc
 import sell_by as sbr
 import count_reconcile as cr
 import price_sync as ps
+import mapping_registry as mr
 import translator as tr
 from store import BridgeStore
 
@@ -252,10 +253,11 @@ def cmd_sell_by(args) -> int:
     store = _store(args)
     try:
         catalog = tr.load_local_catalog(_barcode_dir(args))
+        mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
         result = sbr.build_sell_by_risk(
             catalog, _copos_db(args), _spoilage_db(args),
             today=getattr(args, "today", None), window_days=getattr(args, "days", 14),
-            limit=getattr(args, "limit", 100), store=store)
+            limit=getattr(args, "limit", 100), store=store, mapping=mapping)
         if args.json:
             _print_json(result)
         else:
@@ -303,9 +305,10 @@ def cmd_count_reconcile(args) -> int:
                 print("ERROR: unknown reason code: " + global_reason + " (choices: " +
                       ", ".join(sorted(cr.REASON_CODES)) + ")")
                 return 2
+        mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
         rec = cr.reconcile_counts(store, catalog, spoilage_path=spoilage_path,
                                   count_month=getattr(args, "month", None),
-                                  db_slugs=scope, reason_map=reason_map)
+                                  db_slugs=scope, reason_map=reason_map, mapping=mapping)
         if global_reason:
             for e in rec["entries"]:
                 if e.get("status") == "variance" and e.get("variance", 0) != 0 and not e.get("reason"):
@@ -329,7 +332,7 @@ def cmd_count_reconcile(args) -> int:
                 return 2
             try:
                 result = cr.apply_count_reconciliation(rec, bdir, spoilage_path=spoilage_path,
-                                                       store=store)
+                                                       store=store, mapping=mapping)
                 print(f"Applied counts: {result['updated']} inventory row(s), "
                       f"{result['spoilage_reconciled']} spoilage lot set(s) reconciled, "
                       f"backup {result['backup_dir']}"
@@ -371,10 +374,11 @@ def cmd_price_sync(args) -> int:
     try:
         bdir = _barcode_dir(args)
         catalog = tr.load_local_catalog(bdir)
+        mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
         result = ps.build_price_sync(catalog, _copos_db(args),
                                      today=getattr(args, "today", None),
                                      tolerance=float(getattr(args, "tolerance", 0.005) or 0.005),
-                                     limit=int(getattr(args, "limit", 250) or 250))
+                                     limit=int(getattr(args, "limit", 250) or 250), mapping=mapping)
         if not args.json:
             print(ps.price_sync_text(result, max_rows=min(int(getattr(args, "limit", 40) or 40), 100)))
         export = None
@@ -392,7 +396,7 @@ def cmd_price_sync(args) -> int:
         if args.apply:
             fields = tuple(x.strip() for x in str(getattr(args, "fields", "srp,cost")).split(",") if x.strip())
             applied = ps.apply_price_sync_to_inventory(
-                result, bdir, direction="copos_to_inventory", fields=fields, store=store)
+                result, bdir, direction="copos_to_inventory", fields=fields, store=store, mapping=mapping)
             print(f"Applied price sync: {applied['updated']} inventory row(s) updated "
                   f"({', '.join(applied['fields'])}), backup {applied.get('backup_dir') or '—'}")
         if args.json:
@@ -403,6 +407,110 @@ def cmd_price_sync(args) -> int:
         return 2
     finally:
         store.close()
+
+
+def cmd_registry(args) -> int:
+    mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
+    action = getattr(args, "action", "show") or "show"
+    if action == "show":
+        snap = mr.registry_snapshot(mapping)
+        if getattr(args, "json", False):
+            _print_json(snap)
+        else:
+            print(mr.registry_text(snap))
+        return 0
+    if action == "export":
+        snap = mr.registry_snapshot(mapping)
+        out = getattr(args, "file", None) or "mapping-registry.json"
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(snap, fh, indent=2)
+            fh.write("\n")
+        print(f"Wrote registry snapshot {out} ({len(snap['categories'])} categories, "
+              f"{len(snap['locations'])} locations, {len(snap['plu_aliases'])} aliases, "
+              f"{len(snap['field_provenance'])} provenance)")
+        return 0
+    if action == "import":
+        path = getattr(args, "file", None)
+        if not path:
+            print("ERROR: --file is required for registry import")
+            return 2
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        counts = mr.import_registry(mapping, data, mode="replace" if getattr(args, "replace", False) else "merge", save=True)
+        print(f"Imported registry {path}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+        return 0
+    if action == "category":
+        name = getattr(args, "name", None)
+        if not name:
+            print("ERROR: --name is required")
+            return 2
+        entry = {}
+        for attr, key in (("code", "code"), ("description", "description"), ("department", "department"),
+                          ("food", "food"), ("random_weight", "random_weight"), ("margin", "margin")):
+            val = getattr(args, attr, None)
+            if val is not None:
+                entry[key] = val
+        active = False if getattr(args, "delete", False) else (getattr(args, "active", True) if getattr(args, "active", True) is not None else True)
+        cur = mr.set_category(mapping, name, entry, active=active, save=True)
+        print(("Deleted/inactivated" if not cur["active"] else "Saved") + f" category mapping {name}: {cur}")
+        return 0
+    if action == "location":
+        slug = getattr(args, "slug", None) or getattr(args, "name", None)
+        if not slug:
+            print("ERROR: --slug is required")
+            return 2
+        entry = {}
+        for attr, key in (("label", "db_label"), ("copos_department", "copos_department"),
+                          ("copos_location", "copos_location"), ("note", "note")):
+            val = getattr(args, attr, None)
+            if val is not None:
+                entry[key] = val
+        active = False if getattr(args, "delete", False) else True
+        cur = mr.set_location(mapping, slug, entry, active=active, save=True)
+        print(("Deleted/inactivated" if not cur["active"] else "Saved") + f" location mapping {slug}: {cur}")
+        return 0
+    if action == "alias":
+        canonical = getattr(args, "canonical", None)
+        alias = getattr(args, "alias", None)
+        if not canonical or not alias:
+            print("ERROR: --canonical and --alias are required")
+            return 2
+        if getattr(args, "delete", False):
+            removed = mr.remove_alias(mapping, canonical, alias, save=True)
+            print(f"Removed {removed} alias mapping(s)")
+            return 0
+        entry = mr.add_alias(mapping, canonical, alias,
+                             alias_kind=getattr(args, "alias_kind", None) or "plu",
+                             label=getattr(args, "label", None) or "",
+                             note=getattr(args, "note", None) or "", active=True, save=True)
+        print(f"Saved alias mapping: {entry}")
+        return 0
+    if action == "provenance":
+        required = ("entity_key", "field", "source")
+        if any(not getattr(args, a, None) for a in required):
+            print("ERROR: --entity-key, --field and --source are required")
+            return 2
+        entry = mr.record_provenance(
+            mapping, getattr(args, "entity_type", None) or "product",
+            args.entity_key, args.field, getattr(args, "value", None) or "",
+            args.source, getattr(args, "source_ref", None) or "",
+            float(getattr(args, "confidence", 1.0) or 1.0), save=True)
+        print(f"Saved provenance: {entry}")
+        return 0
+    if action == "settings":
+        key = getattr(args, "key", None)
+        if not key:
+            print("ERROR: --key is required")
+            return 2
+        if getattr(args, "delete", False):
+            mapping.data.pop(key, None)
+        else:
+            mapping.data[key] = getattr(args, "value", "")
+        mapping.save()
+        print(f"Updated registry setting {key}")
+        return 0
+    print("ERROR: unknown registry action: " + str(action))
+    return 2
 
 
 def cmd_daily_movement(args) -> int:
@@ -963,6 +1071,39 @@ def main(argv=None) -> int:
     sp.add_argument("--apply", action="store_true",
                     help="pull CoPOS prices into local inventory (backed up; only difference rows)")
     sp.set_defaults(func=cmd_price_sync)
+
+    sp = sub.add_parser("registry", help="show/edit shared local mapping registry (categories, locations, aliases, provenance)")
+    common(sp)
+    sp.add_argument("action", nargs="?", default="show",
+                    choices=["show", "export", "import", "category", "location", "alias", "provenance", "settings"])
+    sp.add_argument("--file", help="JSON file to import/export")
+    sp.add_argument("--replace", action="store_true", help="replace active items on import")
+    sp.add_argument("--name", help="category name (category action)")
+    sp.add_argument("--code", help="CoPOS category code (<=8)")
+    sp.add_argument("--description", help="CoPOS category description (<=30)")
+    sp.add_argument("--department", help="CoPOS department")
+    sp.add_argument("--food", help="Y/N food item")
+    sp.add_argument("--random-weight", dest="random_weight", help="Y/N random weight")
+    sp.add_argument("--margin", help="margin percent")
+    sp.add_argument("--active", help="active 1/0")
+    sp.add_argument("--delete", action="store_true", help="deactivate/remove target")
+    sp.add_argument("--slug", help="location db_slug (location action)")
+    sp.add_argument("--label", help="location/alias label")
+    sp.add_argument("--copos-department", dest="copos_department", help="CoPOS department for location")
+    sp.add_argument("--copos-location", dest="copos_location", help="CoPOS location for location")
+    sp.add_argument("--note", help="note")
+    sp.add_argument("--canonical", help="canonical key / UPC for alias/provenance")
+    sp.add_argument("--alias", help="alias code")
+    sp.add_argument("--alias-kind", dest="alias_kind", default="plu", help="alias kind (plu/alt_code/upc/gtin/vendor)")
+    sp.add_argument("--entity-type", dest="entity_type", default="product", help="provenance entity type")
+    sp.add_argument("--entity-key", dest="entity_key", help="provenance entity key / UPC")
+    sp.add_argument("--field", help="provenance field name")
+    sp.add_argument("--value", help="provenance field value")
+    sp.add_argument("--source", help="provenance source system")
+    sp.add_argument("--source-ref", dest="source_ref", help="provenance source reference")
+    sp.add_argument("--confidence", type=float, default=1.0, help="provenance confidence 0..1")
+    sp.add_argument("--key", help="settings key")
+    sp.set_defaults(func=cmd_registry)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

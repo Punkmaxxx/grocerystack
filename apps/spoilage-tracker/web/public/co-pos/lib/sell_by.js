@@ -2,6 +2,7 @@
 // Mirrors copos-bridge/sell_by.py. Pure functions; used by the web bridge API
 // and Node tests. No writes.
 import { canonicalCode, parseNumber, pluCrossCheckCandidates } from "./format.js";
+import { aliasCandidates } from "./registry.js";
 
 const UNKNOWN_EXPIRY = "9999-12-31";
 
@@ -43,7 +44,7 @@ function standardCandidates(rawCode) {
   return out;
 }
 
-function candidateKeys(rawCode) {
+function candidateKeys(rawCode, registry = null) {
   const raw = clean(rawCode).replace(/^'/, "");
   if (!raw) return [];
   const out = [];
@@ -53,6 +54,10 @@ function candidateKeys(rawCode) {
   add(canonicalCode(raw));
   for (const c of pluCrossCheckCandidates(raw)) {
     if (/^\.?\d{1,7}$/.test(c)) add(canonicalCode(c));
+  }
+  for (const c of aliasCandidates(raw, registry || {})) {
+    add(c);
+    add(canonicalCode(c));
   }
   return out;
 }
@@ -74,11 +79,11 @@ function buildMatcher(items) {
   return { byRaw, byCanonical };
 }
 
-function matchItem(code, matcher) {
+function matchItem(code, matcher, registry = null) {
   const raw = clean(code).replace(/^'/, "");
   if (!raw) return { item: null, method: "" };
   const standard = new Set(standardCandidates(raw));
-  for (const cand of candidateKeys(raw)) {
+  for (const cand of candidateKeys(raw, registry)) {
     const hit = matcher.byRaw.get(cand);
     if (hit) {
       let method = hit.field === "alt_code" ? "alt_code" : "code";
@@ -94,10 +99,10 @@ function matchItem(code, matcher) {
   return { item: null, method: "" };
 }
 
-function lotsFor(code, lotsByCanonical, lotsByRaw) {
+function lotsFor(code, lotsByCanonical, lotsByRaw, registry = null) {
   const seen = new Set();
   const out = [];
-  for (const c of candidateKeys(code)) {
+  for (const c of candidateKeys(code, registry)) {
     const raw = clean(c);
     const key = canonicalCode(raw);
     const pool = [
@@ -143,7 +148,7 @@ function dailyRate(item, recentSales, key) {
 
 export function scoreSellByRisk({
   products = [], coposItems = [], spoilageRows = [], recentSales = {},
-  today = "", windowDays = 14, limit = 100,
+  today = "", windowDays = 14, limit = 100, registry = null,
 } = {}) {
   const todayIso = /^\d{4}-\d{2}-\d{2}$/.test(clean(today)) ? clean(today) : new Date().toISOString().slice(0, 10);
   const todayDay = parseDay(todayIso);
@@ -199,8 +204,8 @@ export function scoreSellByRisk({
     const upc = clean(product.upc);
     if (!upc) return null;
     const key = canonicalKey(upc);
-    const { item, method } = matchItem(upc, matcher);
-    const lots = lotsFor(upc, lotsByCanonical, lotsByRaw);
+    const { item, method } = matchItem(upc, matcher, registry);
+    const lots = lotsFor(upc, lotsByCanonical, lotsByRaw, registry);
     const remTotal = lots.reduce((s, l) => s + l.remaining, 0);
     const shelfLots = lots.filter((l) => l.location === "shelf").reduce((s, l) => s + l.remaining, 0);
     const backLots = remTotal - shelfLots;

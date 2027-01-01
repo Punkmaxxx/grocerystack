@@ -239,6 +239,23 @@ async function applyBatchInternal(env, batchId, auth) {
             `UPDATE inventory_products SET ${sets.join(", ")}, rev = rev + 1, updated_at = ?
               WHERE db_slug = ? AND upc = ? AND deleted = 0`
           ).bind(...vals, now, line.db_slug, line.upc).run();
+          try {
+            const prov = [];
+            if (line.new_srp !== null) prov.push({
+              entity_type: "product", entity_key: line.upc, field_name: "srp",
+              value: String(line.new_srp), source_system: "Price batch",
+              source_ref: `#${batchId}`, confidence: 1.0, updated_by: actorName,
+            });
+            if (line.new_cost !== null) prov.push({
+              entity_type: "product", entity_key: line.upc, field_name: "cost",
+              value: String(line.new_cost), source_system: "Price batch",
+              source_ref: `#${batchId}`, confidence: 1.0, updated_by: actorName,
+            });
+            if (prov.length) {
+              const mod = await import("./mapping_registry.js");
+              if (mod && mod.recordProvenance) await mod.recordProvenance(env, auth, prov);
+            }
+          } catch (_) { /* provenance best-effort */ }
           detail = bits.join(", ");
           // Previous values are snapshotted at apply time for rollback.
           await env.DB.prepare(

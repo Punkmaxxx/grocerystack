@@ -5,6 +5,7 @@ import {
   excelDateToIso, cleanSize, categoryCodeFor, categoryDescription, normalizeCatalog,
   pluCrossCheckCanonicalKeys, isZeroPaddedPlu,
 } from "./format.js";
+import { aliasCandidates } from "./registry.js";
 
 export const BOOL_ITEM_FIELDS = [
   "food_item", "random_weight", "ebt_eligible", "discountable", "taxable", "shelf_tags", "active",
@@ -486,16 +487,26 @@ export function buildImportPlan(coposInputItems, catalog, options = {}) {
   };
 }
 
-export function compareCounts(countRows, catalog, dbScope = null) {
+export function compareCounts(countRows, catalog, dbScope = null, registry = null) {
   const dbSlugs = Array.isArray(dbScope) ? dbScope : (dbScope && dbScope.db_slugs) || null;
   const norm = filterCatalogByDbs(normalizeCatalog(catalog), dbSlugs);
   const byKey = new Map();
   const byPluSuffix = new Map();
+  const aliasKeys = new Set();
   for (const p of norm.products) {
     const key = p.canonical_key || canonicalCode(p.upc);
     if (!key) continue;
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key).push(p);
+    if (registry) {
+      for (const alias of aliasCandidates(p.upc, registry)) {
+        const akey = canonicalCode(alias);
+        if (!akey || akey === key) continue;
+        aliasKeys.add(akey);
+        if (!byKey.has(akey)) byKey.set(akey, []);
+        if (!byKey.get(akey).some((x) => x === p)) byKey.get(akey).push(p);
+      }
+    }
     if (isZeroPaddedPlu(p.upc)) {
       const titleText = cleanText(p.title || p.description || "");
       const statusText = cleanText(p.lookup_status || "").toLowerCase();
@@ -515,7 +526,7 @@ export function compareCounts(countRows, catalog, dbScope = null) {
     counts.total += 1;
     const key = canonicalCode(code);
     let candidates = (byKey.get(key) || []).slice();
-    let matchMethod = "code";
+    let matchMethod = aliasKeys.has(key) ? "alias" : "code";
     if (!candidates.length && /^PLU:/.test(key)) {
       const cross = (byPluSuffix.get(key) || []).slice();
       if (cross.length && new Set(cross.map((p) => p.upc)).size <= 1) {

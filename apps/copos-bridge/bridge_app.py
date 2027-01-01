@@ -34,6 +34,7 @@ import daily_close as dc
 import sell_by as sbr
 import count_reconcile as cr
 import price_sync as ps
+import mapping_registry as mr
 import translator as tr
 from store import BridgeStore
 
@@ -143,6 +144,7 @@ class BridgeApp(tk.Tk):
         self.sell_by_tab = ttk.Frame(self.notebook)
         self.count_tab = ttk.Frame(self.notebook)
         self.price_tab = ttk.Frame(self.notebook)
+        self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
         self.notebook.add(self.import_tab, text="  Import ← CoPOS  ")
@@ -150,6 +152,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.sell_by_tab, text="  Sell-By Risk  ")
         self.notebook.add(self.count_tab, text="  Counts  ")
         self.notebook.add(self.price_tab, text="  Price Sync  ")
+        self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
         self._build_import_tab()
@@ -157,6 +160,7 @@ class BridgeApp(tk.Tk):
         self._build_sell_by_tab()
         self._build_count_reconcile_tab()
         self._build_price_sync_tab()
+        self._build_registry_tab()
         self._build_amend_tab()
 
         log_frame = tk.Frame(self, bg=BG)
@@ -799,7 +803,7 @@ class BridgeApp(tk.Tk):
                 result = sbr.build_sell_by_risk(
                     catalog, self.sb_copos_var.get().strip(), self.sb_spoilage_var.get().strip(),
                     today=None, window_days=max(1, min(90, days)), limit=max(1, min(500, limit)),
-                    store=store)
+                    store=store, mapping=getattr(self, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 self.log(f"ERROR building sell-by risk: {exc}")
                 self.sb_status.configure(text=str(exc))
@@ -1064,7 +1068,7 @@ class BridgeApp(tk.Tk):
                 rec = cr.reconcile_counts(
                     store, catalog, spoilage_path=self.ct_spoilage_var.get().strip() or None,
                     count_month=month if month is not None else (self.ct_month_var.get().strip() or None),
-                    db_slugs=scope)
+                    db_slugs=scope, mapping=getattr(self, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 self.log(f"ERROR reconciling counts: {exc}")
                 self.ct_status.configure(text=str(exc))
@@ -1143,7 +1147,8 @@ class BridgeApp(tk.Tk):
             try:
                 res = cr.apply_count_reconciliation(
                     rec, self.barcode_dir, spoilage_path=self.ct_spoilage_var.get().strip() or None,
-                    store=store, actor="CoPOS Bridge Count Reconciliation")
+                    store=store, actor="CoPOS Bridge Count Reconciliation",
+                    mapping=getattr(self, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 self.log(f"ERROR applying counts: {exc}")
                 self.ct_status.configure(text=str(exc))
@@ -1195,7 +1200,8 @@ class BridgeApp(tk.Tk):
     def refresh_price_sync(self):
         try:
             catalog = tr.load_local_catalog(self.barcode_dir)
-            result = ps.build_price_sync(catalog, self.pr_copos_var.get().strip())
+            result = ps.build_price_sync(catalog, self.pr_copos_var.get().strip(),
+                                         mapping=getattr(self, "mapping", None))
         except Exception as exc:  # noqa: BLE001
             self.log(f"ERROR price sync: {exc}"); self.pr_status.configure(text=str(exc)); return {"error": str(exc)}
         self.price_sync_result = result
@@ -1237,7 +1243,8 @@ class BridgeApp(tk.Tk):
         try:
             res = ps.apply_price_sync_to_inventory(
                 result, self.barcode_dir, direction="copos_to_inventory",
-                fields=fields, store=store, actor="CoPOS Bridge Price Sync")
+                fields=fields, store=store, actor="CoPOS Bridge Price Sync",
+                mapping=getattr(self, "mapping", None))
         except Exception as exc:  # noqa: BLE001
             self.log(f"ERROR pulling prices: {exc}"); self.pr_status.configure(text=str(exc)); return {"error": str(exc)}
         finally:
@@ -1285,6 +1292,217 @@ class BridgeApp(tk.Tk):
                                             filetypes=[("CoPOS pricing files", "IPTMP*.TXT"), ("All files", "*")])
         if path:
             return self.export_price_file(path)
+
+    # ------------------------------------------------------------------ shared mapping registry
+    def _build_registry_tab(self):
+        root = self.registry_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Shared Mapping Registry — category mapping, aisle/location map, PLU alias registry and field provenance. Same schema as web cloud registry; use Import/Export JSON to move it. Barcode Inventory owns real-world counts; CoPOS has no working inventory.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(6, 2))
+        btns = tk.Frame(cfg, bg=PANEL)
+        btns.grid(row=1, column=0, columnspan=4, sticky="w", padx=10, pady=(0, 4))
+        ttk.Button(btns, text="Refresh", command=self.render_registry).pack(side="left", padx=2)
+        ttk.Button(btns, text="Import registry JSON…", command=self._import_registry_dialog).pack(side="left", padx=2)
+        ttk.Button(btns, text="Export registry JSON…", command=self._export_registry_dialog).pack(side="left", padx=2)
+        self.reg_status = tk.Label(btns, text="Registry: ready.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.reg_status.pack(side="left", padx=10)
+
+        # location section
+        sect = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        sect.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        tk.Label(sect, text="Aisle / location map", bg=PANEL, fg=INK, font=(self.ui_font, 10, "bold")).pack(anchor="w", padx=8, pady=(4, 2))
+        row = tk.Frame(sect, bg=PANEL); row.pack(fill="x", padx=8, pady=2)
+        self.reg_loc_slug = ttk.Entry(row, width=18); self.reg_loc_slug.pack(side="left", padx=2)
+        self.reg_loc_label = ttk.Entry(row, width=16); self.reg_loc_label.pack(side="left", padx=2)
+        self.reg_loc_dept = ttk.Entry(row, width=8); self.reg_loc_dept.pack(side="left", padx=2)
+        self.reg_loc_location = ttk.Entry(row, width=14); self.reg_loc_location.pack(side="left", padx=2)
+        self.reg_loc_note = ttk.Entry(row, width=24); self.reg_loc_note.pack(side="left", padx=2)
+        ttk.Button(row, text="Add / save", command=self._add_registry_location).pack(side="left", padx=2)
+        ttk.Button(row, text="Remove selected", command=self._remove_registry_location).pack(side="left", padx=2)
+        self.reg_loc_tree = ttk.Treeview(sect, columns=("slug", "label", "dept", "loc", "note", "active"), show="headings", height=4)
+        for c, w, txt in (("slug", 130, "DB slug"), ("label", 140, "Label"), ("dept", 70, "CoPOS dept"),
+                          ("loc", 110, "CoPOS location"), ("note", 220, "Note"), ("active", 55, "Active")):
+            self.reg_loc_tree.heading(c, text=txt); self.reg_loc_tree.column(c, width=w, anchor="w")
+        self.reg_loc_tree.pack(fill="x", padx=8, pady=(2, 6))
+
+        # alias section
+        sect = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        sect.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        tk.Label(sect, text="PLU / alias registry", bg=PANEL, fg=INK, font=(self.ui_font, 10, "bold")).pack(anchor="w", padx=8, pady=(4, 2))
+        row = tk.Frame(sect, bg=PANEL); row.pack(fill="x", padx=8, pady=2)
+        self.reg_alias_canon = ttk.Entry(row, width=24); self.reg_alias_canon.pack(side="left", padx=2)
+        self.reg_alias_code = ttk.Entry(row, width=14); self.reg_alias_code.pack(side="left", padx=2)
+        self.reg_alias_kind_var = tk.StringVar(value="plu")
+        ttk.Combobox(row, textvariable=self.reg_alias_kind_var, values=["plu", "alt_code", "upc", "gtin", "vendor"], width=10, state="readonly").pack(side="left", padx=2)
+        self.reg_alias_label = ttk.Entry(row, width=16); self.reg_alias_label.pack(side="left", padx=2)
+        self.reg_alias_note = ttk.Entry(row, width=24); self.reg_alias_note.pack(side="left", padx=2)
+        ttk.Button(row, text="Add / save", command=self._add_registry_alias).pack(side="left", padx=2)
+        ttk.Button(row, text="Remove selected", command=self._remove_registry_alias).pack(side="left", padx=2)
+        self.reg_alias_tree = ttk.Treeview(sect, columns=("canon", "alias", "kind", "label", "note", "active"), show="headings", height=4)
+        for c, w, txt in (("canon", 160, "Canonical key"), ("alias", 110, "Alias code"), ("kind", 80, "Kind"),
+                          ("label", 160, "Label"), ("note", 220, "Note"), ("active", 55, "Active")):
+            self.reg_alias_tree.heading(c, text=txt); self.reg_alias_tree.column(c, width=w, anchor="w")
+        self.reg_alias_tree.pack(fill="x", padx=8, pady=(2, 6))
+
+        # provenance section
+        sect = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        sect.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        tk.Label(sect, text="Field provenance", bg=PANEL, fg=INK, font=(self.ui_font, 10, "bold")).pack(anchor="w", padx=8, pady=(4, 2))
+        row = tk.Frame(sect, bg=PANEL); row.pack(fill="x", padx=8, pady=2)
+        self.reg_prov_type_var = tk.StringVar(value="product")
+        ttk.Combobox(row, textvariable=self.reg_prov_type_var, values=["product", "category", "location", "other"], width=10, state="readonly").pack(side="left", padx=2)
+        self.reg_prov_key = ttk.Entry(row, width=20); self.reg_prov_key.pack(side="left", padx=2)
+        self.reg_prov_field = ttk.Entry(row, width=12); self.reg_prov_field.pack(side="left", padx=2)
+        self.reg_prov_value = ttk.Entry(row, width=12); self.reg_prov_value.pack(side="left", padx=2)
+        self.reg_prov_source = ttk.Entry(row, width=16); self.reg_prov_source.pack(side="left", padx=2)
+        self.reg_prov_ref = ttk.Entry(row, width=18); self.reg_prov_ref.pack(side="left", padx=2)
+        ttk.Button(row, text="Add provenance", command=self._add_registry_provenance).pack(side="left", padx=2)
+        ttk.Button(row, text="Remove selected", command=self._remove_registry_provenance).pack(side="left", padx=2)
+        self.reg_prov_tree = ttk.Treeview(sect, columns=("updated", "entity", "key", "field", "value", "source", "ref", "conf", "by"), show="headings", height=7)
+        for c, w, txt in (("updated", 130, "Updated"), ("entity", 70, "Entity"), ("key", 130, "Key"),
+                          ("field", 90, "Field"), ("value", 110, "Value"), ("source", 140, "Source"),
+                          ("ref", 120, "Ref"), ("conf", 50, "Conf"), ("by", 100, "By")):
+            self.reg_prov_tree.heading(c, text=txt); self.reg_prov_tree.column(c, width=w, anchor="w")
+        self.reg_prov_tree.pack(fill="both", expand=True, padx=8, pady=(2, 6))
+
+    def render_registry(self):
+        snap = mr.registry_snapshot(self.mapping)
+        d = snap.get("defaults", {})
+        summary = (f"Registry {self.mapping.path} · Categories {len(snap['categories'])} · "
+                   f"Locations {len(snap['locations'])} · PLU aliases {len(snap['plu_aliases'])} · "
+                   f"Provenance {len(snap['field_provenance'])} · default dept {d.get('default_department')} / "
+                   f"vendor {d.get('default_vendor')} / margin {d.get('default_margin')}")
+        self.reg_status.configure(text=summary)
+        self.reg_loc_tree.delete(*self.reg_loc_tree.get_children())
+        for slug in sorted(snap["locations"]):
+            x = snap["locations"][slug]
+            self.reg_loc_tree.insert("", "end", values=(x["db_slug"], x["db_label"], x["copos_department"],
+                                                        x["copos_location"], x["note"], "Y" if x["active"] else "N"))
+        self.reg_alias_tree.delete(*self.reg_alias_tree.get_children())
+        for a in sorted(snap["plu_aliases"], key=lambda x: (x["canonical_key"], x["alias_code"])):
+            self.reg_alias_tree.insert("", "end", values=(a["canonical_key"], a["alias_code"], a["alias_kind"],
+                                                           a["label"], a["note"], "Y" if a["active"] else "N"))
+        self.reg_prov_tree.delete(*self.reg_prov_tree.get_children())
+        for p in snap["field_provenance"]:
+            self.reg_prov_tree.insert("", "end", values=(p["updated_at"], p["entity_type"], p["entity_key"],
+                                                         p["field_name"], p["value"], p["source_system"],
+                                                         p["source_ref"], f"{p['confidence']:.2f}", p["updated_by"]))
+        return snap
+
+    def add_registry_location(self, slug=None, label="", copos_department="1", copos_location="", note="", active=True):
+        return mr.set_location(self.mapping, slug or self.reg_loc_slug.get().strip(),
+                               {"db_label": label or self.reg_loc_label.get(), "copos_department": copos_department or self.reg_loc_dept.get() or "1",
+                                "copos_location": copos_location or self.reg_loc_location.get(), "note": note or self.reg_loc_note.get()},
+                               active=active, save=True)
+
+    def remove_registry_location(self, slug):
+        return mr.set_location(self.mapping, slug, active=False, save=True)
+
+    def _add_registry_location(self):
+        try:
+            x = self.add_registry_location()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR adding location: {exc}"); self.reg_status.configure(text=str(exc)); return
+        self.log(f"Saved location mapping {x['db_slug']}"); self.render_registry()
+        self.reload_export_preview()
+
+    def _remove_registry_location(self):
+        sel = self.reg_loc_tree.selection()
+        if not sel: return
+        slug = self.reg_loc_tree.item(sel[0], "values")[0]
+        self.remove_registry_location(slug); self.log(f"Removed location mapping {slug}")
+        self.render_registry(); self.reload_export_preview()
+
+    def add_registry_alias(self, canonical=None, alias=None, alias_kind=None, label="", note="", active=True):
+        return mr.add_alias(self.mapping, canonical or self.reg_alias_canon.get().strip(),
+                            alias or self.reg_alias_code.get().strip(),
+                            alias_kind=alias_kind or self.reg_alias_kind_var.get(),
+                            label=label or self.reg_alias_label.get(), note=note or self.reg_alias_note.get(),
+                            active=active, save=True)
+
+    def remove_registry_alias(self, canonical, alias):
+        return mr.remove_alias(self.mapping, canonical, alias, save=True)
+
+    def _add_registry_alias(self):
+        try:
+            e = self.add_registry_alias()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR adding alias: {exc}"); self.reg_status.configure(text=str(exc)); return
+        self.log(f"Saved alias {e['canonical_key']} ↔ {e['alias_code']}"); self.render_registry()
+
+    def _remove_registry_alias(self):
+        sel = self.reg_alias_tree.selection()
+        if not sel: return
+        vals = self.reg_alias_tree.item(sel[0], "values")
+        self.remove_registry_alias(vals[0], vals[1]); self.log(f"Removed alias {vals[0]} ↔ {vals[1]}")
+        self.render_registry()
+
+    def add_registry_provenance(self, entity_type=None, entity_key=None, field=None, value="", source=None, source_ref="", confidence=1.0, actor="Registry"):
+        return mr.record_provenance(
+            self.mapping, entity_type or self.reg_prov_type_var.get(),
+            entity_key or self.reg_prov_key.get().strip(), field or self.reg_prov_field.get().strip(),
+            value or self.reg_prov_value.get(), source or self.reg_prov_source.get().strip(),
+            source_ref or self.reg_prov_ref.get(), confidence, actor=actor, save=True)
+
+    def _add_registry_provenance(self):
+        try:
+            e = self.add_registry_provenance()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR adding provenance: {exc}"); self.reg_status.configure(text=str(exc)); return
+        self.log(f"Saved provenance {e['entity_key']}.{e['field_name']}"); self.render_registry()
+
+    def _remove_registry_provenance(self):
+        sel = self.reg_prov_tree.selection()
+        if not sel: return
+        vals = self.reg_prov_tree.item(sel[0], "values")
+        key = (vals[1], vals[2], vals[3], vals[5], vals[6])
+        data = mr.ensure_registry(self.mapping)
+        out, removed = [], 0
+        for cur in data.get("field_provenance") or []:
+            e = mr.normalize_provenance(cur)
+            if (e["entity_type"], e["entity_key"], e["field_name"], e["source_system"], e["source_ref"]) == key:
+                removed += 1; continue
+            out.append(e)
+        data["field_provenance"] = out; self.mapping.save()
+        self.log(f"Removed {removed} provenance record(s)"); self.render_registry()
+
+    def export_registry_json(self, path=None):
+        snap = mr.registry_snapshot(self.mapping)
+        out = path or os.path.join(os.getcwd(), "mapping-registry.json")
+        if os.path.isdir(out) or not str(out).lower().endswith(".json"):
+            out = os.path.join(str(out), "mapping-registry.json")
+        os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(snap, fh, indent=2); fh.write("\n")
+        msg = f"Wrote registry JSON {out} ({len(snap['categories'])} categories, {len(snap['locations'])} locations, {len(snap['plu_aliases'])} aliases, {len(snap['field_provenance'])} provenance)"
+        self.log(msg); self.reg_status.configure(text=msg)
+        return {"file": os.path.abspath(out), "categories": len(snap["categories"]),
+                "locations": len(snap["locations"]), "plu_aliases": len(snap["plu_aliases"]),
+                "field_provenance": len(snap["field_provenance"])}
+
+    def _export_registry_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export mapping registry JSON", initialfile="mapping-registry.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path: return self.export_registry_json(path)
+
+    def import_registry_json(self, path, mode="merge"):
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        counts = mr.import_registry(self.mapping, data, mode=mode, save=True)
+        msg = f"Imported registry {path}: " + ", ".join(f"{k}={v}" for k, v in counts.items())
+        self.log(msg); self.reg_status.configure(text=msg)
+        self.render_registry(); self.reload_export_preview()
+        return counts
+
+    def _import_registry_dialog(self):
+        path = filedialog.askopenfilename(title="Import mapping registry JSON",
+                                          filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            try: return self.import_registry_json(path)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"ERROR importing registry: {exc}"); self.reg_status.configure(text=str(exc))
 
     # ------------------------------------------------------------------ amend tab
     def _build_amend_tab(self):

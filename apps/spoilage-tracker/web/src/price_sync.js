@@ -3,6 +3,7 @@
 import { json, apiError, todayInTZ } from "./util.js";
 import { cleanText } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
+import { loadRegistry } from "./mapping_registry.js";
 import { scorePriceSync, pricePushText } from "../public/co-pos/lib/price_sync.js";
 
 function parseCoposItems(rows) {
@@ -22,13 +23,17 @@ function parseCoposItems(rows) {
 }
 
 async function buildResult(env, { today = "", tolerance = 0.005, limit = 250 } = {}) {
-  const catalog = await loadBridgeCatalog(env);
-  const res = await env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all();
+  const [catalog, res, registry] = await Promise.all([
+    loadBridgeCatalog(env),
+    env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all(),
+    loadRegistry(env).catch(() => null),
+  ]);
   const coposItems = parseCoposItems(res.results || []);
   const t = cleanText(today) || todayInTZ(env.STORE_TZ || "America/New_York");
   const result = scorePriceSync(catalog, coposItems, {
     today: t, tolerance: Number.isFinite(Number(tolerance)) ? Number(tolerance) : 0.005,
     limit: Number.isFinite(Number(limit)) ? Number(limit) : 250,
+    registry,
   });
   result.summary.sources = {
     copos_items: coposItems.length,

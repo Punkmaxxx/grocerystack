@@ -1,5 +1,5 @@
 // Spoilage Tracker service worker — caches the app shell so both apps can open offline.
-const CACHE_NAME = "spoilage-tracker-shell-v86";
+const CACHE_NAME = "spoilage-tracker-shell-v87";
 const SHELL = [
   "/",
   "/landing.css",
@@ -29,6 +29,7 @@ const SHELL = [
   "/co-pos/lib/reference.js",
   "/co-pos/lib/reconcile.js",
   "/co-pos/lib/sell_by.js",
+  "/co-pos/lib/registry.js",
   "/co-pos/style.css",
 ];
 

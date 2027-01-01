@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 
 import copos_formats as fmt
 import normalize as nz
+import mapping_registry as mr
 import translator as tr
 import backups as bk
 
@@ -162,7 +163,7 @@ def _sale_state(item: dict, today: date):
 
 
 def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None = None,
-                     tolerance: float = 0.005, limit: int = 250) -> dict:
+                     tolerance: float = 0.005, limit: int = 250, mapping=None) -> dict:
     """Pure price-drift scoring over catalog rows and CoPOS item rows."""
     today_iso = _today(today)
     today_d = date.fromisoformat(today_iso)
@@ -177,7 +178,7 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
     local_only_rows = []
     for key, row in primary.items():
         upc = _clean(row.get("upc"))
-        item, method = sb.match_copos_item(upc, by_raw, by_canonical)
+        item, method = sb.match_copos_item(upc, by_raw, by_canonical, mapping)
         if item is None:
             local_only += 1
             local_only_rows.append({
@@ -287,9 +288,9 @@ def score_price_sync(catalog: dict, copos_items: list[dict], today: str | None =
 
 
 def build_price_sync(catalog: dict, copos_db_path: str, today: str | None = None,
-                     tolerance: float = 0.005, limit: int = 250) -> dict:
+                     tolerance: float = 0.005, limit: int = 250, mapping=None) -> dict:
     items = load_copos_price_items(copos_db_path)
-    result = score_price_sync(catalog, items, today=today, tolerance=tolerance, limit=limit)
+    result = score_price_sync(catalog, items, today=today, tolerance=tolerance, limit=limit, mapping=mapping)
     result["summary"]["sources"] = {"copos_db": os.path.abspath(os.path.expanduser(str(copos_db_path)))}
     return result
 
@@ -334,7 +335,7 @@ def price_push_text(result: dict, direction: str = "local_to_copos") -> dict:
 def apply_price_sync_to_inventory(result: dict, barcode_dir: str,
                                   direction: str = "copos_to_inventory",
                                   fields=("srp", "cost"), store=None,
-                                  actor: str = "CoPOS Bridge Price Sync") -> dict:
+                                  actor: str = "CoPOS Bridge Price Sync", mapping=None) -> dict:
     """Pull CoPOS prices into local inventory rows (backed up first)."""
     if direction != "copos_to_inventory":
         raise ValueError("Only copos_to_inventory can update inventory; local_to_copos builds IPTMP files.")
@@ -438,6 +439,20 @@ def apply_price_sync_to_inventory(result: dict, barcode_dir: str,
     finally:
         ledger.finalize(rec["id"], summary={"updated": updated, "fields": list(chosen),
                                             "direction": direction}, status="applied")
+    if mapping is not None:
+        try:
+            ref = (result.get("summary") or {}).get("today") or datetime.now().date().isoformat()
+            for it in items:
+                upc = _clean(it.get("upc"))
+                if not upc or not isinstance(it.get("fields"), (list, tuple)):
+                    continue
+                for f in it.get("fields"):
+                    if f in ("srp", "cost") and it.get(f) is not None:
+                        mr.record_provenance(mapping, "product", upc, f, str(it[f]),
+                                             "CoPOS price sync", ref, 1.0, actor)
+            mapping.save()
+        except Exception:
+            pass
     if store is not None:
         try:
             store.audit("import", "apply-price-sync", direction,

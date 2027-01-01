@@ -2097,6 +2097,7 @@ class DailyMovementTests(unittest.TestCase):
         ]
         fmt.write_table_file(mov_path, fmt.MOVEMENT_COLUMNS, rows)
         app = bridge_app.BridgeApp(barcode_dir=self.bdir,
+                                   mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
                                    store_path=os.path.join(self.tmp, "legacy-bridge.db"))
         try:
             app.update()
@@ -2260,7 +2261,9 @@ class TestDailyMovementGui(unittest.TestCase):
     def test_tk_daily_movement_preview_and_apply(self):
         import bridge_app
         from bridge_app import BridgeApp
-        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "bridge.db"))
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
+                        store_path=os.path.join(self.tmp, "bridge.db"))
         shown = []
         old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
                                       bridge_app.messagebox.showinfo,
@@ -3263,7 +3266,9 @@ class TestBackupsGui(unittest.TestCase):
 
     def test_backups_dialog_lists_and_restores(self):
         from bridge_app import BridgeApp
-        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "s.db"))
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
+                        store_path=os.path.join(self.tmp, "s.db"))
         try:
             app.update()
             dlg = app.show_backups_dialog()
@@ -3298,6 +3303,7 @@ class TestAmendGui(unittest.TestCase):
         import bridge_app
         from bridge_app import BridgeApp
         app = BridgeApp(barcode_dir=os.path.join(self.tmp, "databases"),
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
                         store_path=os.path.join(self.tmp, "bridge.db"))
         shown = []
         old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
@@ -3543,6 +3549,40 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertIn("SELL-BY RISK", sbr.sell_by_risk_text(result))
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_registry_tk_tab(self):
+        from bridge_app import BridgeApp
+        mapping_path = os.path.join(self.tmp, "tk-registry-mapping.json")
+        app = BridgeApp(barcode_dir=self.bdir, mapping_path=mapping_path,
+                        store_path=os.path.join(self.tmp, "tk-registry-store.db"), copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Registry" in t for t in tabs))
+            loc = app.add_registry_location("produce", "Produce", "1", "COOL1", "cooler")
+            self.assertEqual(loc["copos_location"], "COOL1")
+            al = app.add_registry_alias(self.code, "ALT-77", "alt_code", "Test Apples", "")
+            self.assertEqual(al["alias_code"], "ALT-77")
+            prov = app.add_registry_provenance("product", self.code, "srp", "2.50", "CoPOS", "ITEMS001.TXT")
+            self.assertEqual(prov["field_name"], "srp")
+            snap = app.render_registry()
+            self.assertEqual(len(snap["locations"]), 1)
+            self.assertEqual(len(snap["plu_aliases"]), 1)
+            self.assertEqual(len(snap["field_provenance"]), 1)
+            out = app.export_registry_json(os.path.join(self.tmp, "tk-registry-export"))
+            self.assertTrue(os.path.isfile(out["file"]))
+            self.assertEqual(out["locations"], 1)
+            app2 = BridgeApp(barcode_dir=self.bdir, mapping_path=os.path.join(self.tmp, "tk-registry-2.json"),
+                             store_path=os.path.join(self.tmp, "tk-registry-store2.db"), copos_db=self.sim)
+            try:
+                counts = app2.import_registry_json(out["file"])
+                self.assertEqual(counts["locations"], 1)
+                self.assertEqual(len(app2.render_registry()["plu_aliases"]), 1)
+            finally:
+                app2.destroy()
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
     def test_count_and_price_sync_tk_tabs(self):
         from bridge_app import BridgeApp
         conn = sqlite3.connect(self.sim)
@@ -3551,6 +3591,7 @@ class DailyCloseSellByTests(unittest.TestCase):
         conn.commit(); conn.close()
         app = BridgeApp(
             barcode_dir=self.bdir,
+            mapping_path=os.path.join(self.tmp, "mapping-gui-cp.json"),
             store_path=os.path.join(self.tmp, "bridge-gui-cp.db"),
             copos_db=self.sim)
         try:
@@ -3601,6 +3642,7 @@ class DailyCloseSellByTests(unittest.TestCase):
         from bridge_app import BridgeApp
         app = BridgeApp(
             barcode_dir=self.bdir,
+            mapping_path=os.path.join(self.tmp, "mapping-gui-dc.json"),
             store_path=os.path.join(self.tmp, "bridge-gui.db"),
             copos_db=self.sim)
         try:
@@ -3746,6 +3788,91 @@ class DailyCloseSellByTests(unittest.TestCase):
         active = ps.build_price_sync(self.catalog, self.sim, today="2026-12-05")
         self.assertEqual(active["summary"]["sale_expired_rows"], 0)
         self.assertEqual(active["summary"]["sale_active_rows"], 1)
+
+    def test_shared_mapping_registry_core_export_aliases_location_and_provenance(self):
+        import mapping_registry as mr
+        mapping = tr.MappingConfig(os.path.join(self.tmp, "registry-mapping.json"))
+        mr.set_category(mapping, "Produce", {"code": "PROD", "description": "Produce",
+                                              "department": "1", "food": "Y", "random_weight": "N", "margin": 33},
+                        save=True)
+        mr.set_location(mapping, "produce", {"db_label": "Produce", "copos_department": "1",
+                                              "copos_location": "COOL1", "note": "cooler"}, save=True)
+        mr.add_alias(mapping, self.code, "ALT-77", alias_kind="alt_code", label="Test Apples", save=True)
+        mr.record_provenance(mapping, "product", self.code, "srp", "2.50",
+                             "CoPOS Item Template", "ITEMS001.TXT", 0.9, actor="test", save=True)
+        snap = mr.registry_snapshot(mapping)
+        self.assertEqual(snap["categories"]["Produce"]["code"], "PROD")
+        self.assertEqual(snap["locations"]["produce"]["copos_location"], "COOL1")
+        self.assertEqual(snap["plu_aliases"][0]["alias_code"], "ALT-77")
+        self.assertEqual(snap["field_provenance"][0]["source_ref"], "ITEMS001.TXT")
+        self.assertIn("ALT-77", mr.alias_candidates(self.code, mapping))
+        self.assertIn("Shared mapping registry".upper(), mr.registry_text(snap).upper())
+        # Reload from disk keeps every registry section
+        reloaded = mr.registry_snapshot(tr.MappingConfig(mapping.path))
+        self.assertEqual(reloaded["locations"]["produce"]["copos_location"], "COOL1")
+        self.assertEqual(reloaded["plu_aliases"][0]["alias_code"], "ALT-77")
+        self.assertEqual(reloaded["field_provenance"][0]["confidence"], 0.9)
+        # Export writes location from the aisle map and category override
+        built = tr.build_export_rows(mapping, self.catalog)
+        self.assertEqual(built["items"][0]["location"], "COOL1")
+        self.assertEqual(built["categories"][0]["code"], "PROD")
+        # Registry import merges into another mapping
+        other = tr.MappingConfig(os.path.join(self.tmp, "other-mapping.json"))
+        counts = mr.import_registry(other, snap, mode="merge", save=True)
+        self.assertEqual(counts["categories"], 1)
+        self.assertEqual(counts["locations"], 1)
+        self.assertEqual(counts["plu_aliases"], 1)
+        self.assertEqual(counts["field_provenance"], 1)
+        self.assertEqual(mr.registry_snapshot(other)["locations"]["produce"]["copos_location"], "COOL1")
+
+    def test_registry_aliases_integrate_with_sell_by_price_sync_and_counts(self):
+        import mapping_registry as mr
+        import sell_by as sbr
+        import price_sync as ps
+        import count_reconcile as cr
+        mapping = tr.MappingConfig(os.path.join(self.tmp, "alias-mapping.json"))
+        mr.add_alias(mapping, self.code, "ALT-77", alias_kind="alt_code", save=True)
+        # CoPOS item carries the alias instead of the UPC; prices differ to produce a row
+        conn = sqlite3.connect(self.sim)
+        conn.execute("UPDATE items SET code='ALT-77', unit_srp=3.50, unit_cost=2.00 WHERE code=?", (self.code,))
+        conn.execute("UPDATE sales_lines SET item_code='ALT-77' WHERE item_code=?", (self.code,))
+        conn.commit(); conn.close()
+        # Sell-By Risk matches the alias and uses CoPOS velocity
+        risk = sbr.build_sell_by_risk(self.catalog, self.sim, self.spoilage, today="2026-12-19",
+                                      window_days=14, limit=100, store=self.store, mapping=mapping)
+        self.assertEqual(risk["summary"]["items_evaluated"], 1)
+        self.assertEqual(risk["rows"][0]["upc"], self.code)
+        self.assertEqual(risk["rows"][0]["copos_code"], "ALT-77")
+        self.assertEqual(risk["rows"][0]["sales_basis"], "6mo")
+        # Price Sync matches alias and can pull/provenance-record
+        price = ps.build_price_sync(self.catalog, self.sim, today="2026-12-20", mapping=mapping)
+        self.assertEqual(price["summary"]["matched"], 1)
+        self.assertEqual(price["summary"]["mismatch_rows"], 1)
+        self.assertEqual(price["rows"][0]["upc"], self.code)
+        self.assertEqual(price["rows"][0]["copos_code"], "ALT-77")
+        pulled = ps.apply_price_sync_to_inventory(price, self.bdir, fields=("srp", "cost"),
+                                                  store=self.store, mapping=mapping)
+        self.assertEqual(pulled["updated"], 1)
+        prov_fields = {(p["field_name"], p["source_system"]) for p in mr.registry_snapshot(mapping)["field_provenance"]}
+        self.assertIn(("srp", "CoPOS price sync"), prov_fields)
+        self.assertIn(("cost", "CoPOS price sync"), prov_fields)
+        # Count reconciliation matches alias via registry, reason-gated apply records provenance
+        self.store.upsert_counts([{"code": "ALT-77", "quantity": 8, "description": "Test Apples"}],
+                                 count_month="202612")
+        rec = cr.reconcile_counts(self.store, self.catalog, spoilage_path=self.spoilage,
+                                  count_month="202612", mapping=mapping)
+        self.assertEqual(rec["summary"]["matched"], 1)
+        self.assertEqual(rec["entries"][0]["item_code"], "ALT-77")
+        self.assertEqual(rec["entries"][0]["match_method"], "alias")
+        for e in rec["entries"]:
+            if e["status"] == "variance":
+                e["reason"] = "count_error"
+        applied = cr.apply_count_reconciliation(rec, self.bdir, spoilage_path=self.spoilage,
+                                               store=self.store, mapping=mapping)
+        self.assertEqual(applied["updated"], 1)
+        prov = mr.registry_snapshot(mapping)["field_provenance"]
+        self.assertTrue(any(p["field_name"] == "quantity_on_hand" and p["source_system"] ==
+                            "Barcode Inventory count reconciliation" for p in prov))
 
     def test_sell_by_risk_pure_expired_plu_and_reorder(self):
         import sell_by as sbr

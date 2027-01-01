@@ -21,6 +21,7 @@ import * as coposDailyClose from "./copos_daily_close.js";
 import * as coposSellByRisk from "./sell_by_risk.js";
 import * as coposCountReconcile from "./count_reconcile.js";
 import * as coposPriceSync from "./price_sync.js";
+import * as mappingRegistry from "./mapping_registry.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -411,6 +412,20 @@ async function handleApi(request, env, url, ctx) {
   if (path === "/api/sync/inventory/lookup" && method === "POST") {
     if (!auth.permissions.canSyncWrite) return forbid();
     return sync.handleSyncInventoryLookup(request, env, auth);
+  }
+
+  // --- shared mapping registry (/api/mapping-registry) ------------------------
+  if (path === "/api/mapping-registry" && method === "GET") {
+    return mappingRegistry.handleRegistryGet(env, url, auth);
+  }
+  const registryAction = /^\/api\/mapping-registry\/(category|location|alias|provenance|settings|import)$/.exec(path);
+  if (registryAction && (method === "POST" || method === "DELETE")) {
+    const actionUrl = new URL(url.href);
+    actionUrl.searchParams.set("action", registryAction[1]);
+    return mappingRegistry.handleRegistryWrite(request, env, actionUrl, auth);
+  }
+  if (path === "/api/mapping-registry/action" && (method === "POST" || method === "DELETE")) {
+    return mappingRegistry.handleRegistryWrite(request, env, url, auth);
   }
 
   // --- CoPOS simulator + bridge (/co-pos area) ------------------------------

@@ -10,6 +10,7 @@ import {
   FIELD_SPECS, ALL_IMPORT_FIELDS, compareCounts,
 } from "../public/co-pos/lib/plan.js";
 import { REASON_CODES } from "../public/co-pos/lib/counts_reconcile.js";
+import { recordProvenance, loadRegistry } from "./mapping_registry.js";
 import { reconcileSpoilageStockFromInventory } from "./stock_parity.js";
 
 function canWrite(auth) { return Boolean(auth && auth.permissions && auth.permissions.canWriteInventory); }
@@ -417,7 +418,8 @@ export async function handleBridgeImportCounts(request, env, auth) {
   let dbSlugs = null;
   try { dbSlugs = resolveDbSlugs(body.db_slugs, catalog); }
   catch (err) { return apiError("bad_input", err.message, 400); }
-  const stats = compareCounts(body.rows, catalog, { db_slugs: dbSlugs });
+  const registry = await loadRegistry(env).catch(() => null);
+  const stats = compareCounts(body.rows, catalog, { db_slugs: dbSlugs }, registry);
   const matchedEntries = stats.entries.filter((e) => e.matched);
   const enforceReasons = Boolean(body.enforce_reasons);
   const reasonMap = body.reasons && typeof body.reasons === "object" ? body.reasons : {};
@@ -497,6 +499,33 @@ export async function handleBridgeImportCounts(request, env, auth) {
     spoilageTargets.push({ upc: e.upc, shelf, backstock: back, sourceDb: e.source_db || e.db_slug });
   }
   for (let i = 0; i < statements.length; i += BRIDGE_DB_BATCH) await env.DB.batch(statements.slice(i, i + BRIDGE_DB_BATCH));
+  try {
+    const provenance = [];
+    for (const item of items) {
+      const tgt = spoilageTargets.find((x) => x.upc === item.upc);
+      provenance.push({
+        entity_type: "product", entity_key: item.upc, field_name: "quantity_on_hand",
+        value: String(item.qty), source_system: "Barcode Inventory count reconciliation",
+        source_ref: `${month || stats.counts || "counts"}${item.reason ? ":" + item.reason : ""}`,
+        confidence: 1.0, updated_by: actor,
+      });
+      if (tgt) {
+        provenance.push({
+          entity_type: "product", entity_key: item.upc, field_name: "shelf_stock",
+          value: String(tgt.shelf), source_system: "Barcode Inventory count reconciliation",
+          source_ref: `${month || stats.counts || "counts"}${item.reason ? ":" + item.reason : ""}`,
+          confidence: 1.0, updated_by: actor,
+        });
+        provenance.push({
+          entity_type: "product", entity_key: item.upc, field_name: "back_stock",
+          value: String(tgt.backstock), source_system: "Barcode Inventory count reconciliation",
+          source_ref: `${month || stats.counts || "counts"}${item.reason ? ":" + item.reason : ""}`,
+          confidence: 1.0, updated_by: actor,
+        });
+      }
+    }
+    await recordProvenance(env, auth, provenance);
+  } catch (_) { /* provenance is best-effort */ }
   let spoilageReconciled = 0;
   for (const t of spoilageTargets) {
     try {

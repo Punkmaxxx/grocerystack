@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 
 import backups as backups_mod
 import movement_defaults as mvd
+import mapping_registry as mr
 import copos_formats as fmt
 import normalize as nz
 from store import BridgeStore, now_iso
@@ -109,6 +110,9 @@ class MappingConfig:
         self.data["categories"] = {}
         self.data["brand_codes"] = {}
         self.data["category_departments"] = {}
+        self.data["locations"] = {}
+        self.data["plu_aliases"] = []
+        self.data["field_provenance"] = []
         self.load()
 
     def load(self) -> None:
@@ -122,6 +126,9 @@ class MappingConfig:
                     base["categories"] = loaded.get("categories") or {}
                     base["brand_codes"] = loaded.get("brand_codes") or {}
                     base["category_departments"] = loaded.get("category_departments") or {}
+                    base["locations"] = loaded.get("locations") or {}
+                    base["plu_aliases"] = loaded.get("plu_aliases") or []
+                    base["field_provenance"] = loaded.get("field_provenance") or []
                     self.data = base
             except (OSError, ValueError):
                 pass
@@ -657,7 +664,7 @@ def build_export_rows(mapping: MappingConfig, catalog: dict) -> dict:
             "qty_on_hand": str(int(r.get("qty", 0)) if (r.get("qty") or 0) >= 0 else 0),
             "active": "Y",
             "date_added": nz.format_date_us((r.get("created_at") or "")[:10]),
-            "location": "",
+            "location": (mr.location_for(r, mapping) or {}).get("copos_location", "") or "",
         })
         for i, kw in enumerate(keywords, 1):
             row[f"keyword{i}"] = kw
@@ -1055,6 +1062,7 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
     local_by_key: dict[str, list[dict]] = {}
     local_by_alt_form: dict[str, list[dict]] = {}
     local_by_plu_suffix: dict[str, list[dict]] = {}
+    alias_keys: set[str] = set()
     allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
     local_rows = catalog["rows"]
     if allowed_slugs is not None:
@@ -1067,6 +1075,13 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
         local_by_key.setdefault(key, []).append(r)
         # alternate lookup for CoPOS alt code matching later
         local_by_alt_form.setdefault(r["upc"].upper(), []).append(r)
+        for alias in mr.alias_candidates(r["upc"], mapping):
+            akey = nz.canonical_code(alias)
+            if akey and akey != key:
+                alias_keys.add(akey)
+                bucket = local_by_key.setdefault(akey, [])
+                if r not in bucket:
+                    bucket.append(r)
         # Cross-check PLU-style local UPCs padded with 5+ leading zeros: a
         # CoPOS item code/alt such as 50128 (PLU:50128) may correspond to a
         # local UPC 000000050128.  Only incomplete local rows participate, so
@@ -1112,7 +1127,7 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
         best = dict(best)
 
         matches = local_by_key.get(key, [])
-        match_method = "gtin"
+        match_method = "alias" if (key in alias_keys and matches) else "gtin"
         if not matches and best.get("alt_canonical_key"):
             matches = local_by_key.get(best["alt_canonical_key"], [])
             match_method = "alt_code"
@@ -1924,6 +1939,7 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
         rows = [r for r in rows if r["count_month"] == count_month]
     local_by_key: dict[str, list[dict]] = {}
     local_by_plu_suffix: dict[str, list[dict]] = {}
+    alias_keys: set[str] = set()
     allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
     local_rows = catalog["rows"]
     if allowed_slugs is not None:
@@ -1933,6 +1949,13 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
         if r["canonical_key"]:
             local_by_key.setdefault(r["canonical_key"], []).append(r)
         upc_text = nz.clean_text(r.get("upc"))
+        for alias in mr.alias_candidates(upc_text, mapping):
+            akey = nz.canonical_code(alias)
+            if akey and akey != r.get("canonical_key"):
+                alias_keys.add(akey)
+                bucket = local_by_key.setdefault(akey, [])
+                if r not in bucket:
+                    bucket.append(r)
         if nz.is_zero_padded_plu(upc_text):
             title_text = nz.clean_text(r.get("title") or r.get("description") or "")
             status_text = nz.clean_text(r.get("lookup_status") or "").lower()
@@ -1976,7 +1999,7 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
             "status": "match" if delta == 0 else "variance",
             "item_code": r["item_code"], "description": r["description"] or primary.get("title", ""),
             "copos_qty": copos_qty, "local_qty": local_qty, "delta": delta,
-            "match_method": "plu_suffix" if plu_matched else "code",
+            "match_method": "plu_suffix" if plu_matched else ("alias" if key in alias_keys else "code"),
             "local": {"upc": primary["upc"], "db": primary["source_db"],
                       "file": primary["source_file"], "title": primary.get("title", ""),
                       "qty": local_qty},

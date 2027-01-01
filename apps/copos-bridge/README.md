@@ -53,6 +53,17 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Shared Mapping Registry (2026-12-31)
+
+The suite now keeps one shared mapping registry instead of fragile browser-local mappings:
+
+- **Category mapping** (local category → CoPOS code/description/department/flags/margin) edited in Export and persisted centrally on web (`/api/mapping-registry`) or in `copos-mapping.json` on desktop.
+- **Aisle/location map** (`db_slug → CoPOS department/location/note/active`) — written into CoPOS item `Location` on export.
+- **PLU alias registry** (`canonical_key ↔ alias_code`, kinds `plu/alt_code/upc/gtin/vendor`, active flag) — augments automatic GTIN/PLU matching in Sell-By Risk, Price Sync, Count Reconciliation and bulk import/count compare.
+- **Field provenance** (`entity_type/entity_key/field_name/value/source_system/source_ref/confidence/updated_at/updated_by`) — automatic records from count/price applies and manual records from Registry tab/CLI.
+- Web download/import JSON and desktop export/import JSON (and CLI `registry export/import`) use the same schema. Browser `localStorage` is only an offline fallback; a one-click migration imports legacy browser category overrides.
+- Desktop Qt/Tk have a **Registry** tab; CLI has `python3 copos_bridge_cli.py registry show` (plus `export`, `import`, `category`, `location`, `alias`, `provenance`, `settings`).
+
 ## Count Reconciliation & Price Sync (2026-12-31)
 
 - **Count Reconciliation:** pull the CoPOS simulator's `counts` table or an `INYYYYMM.TXT` count file, compare against Barcode Inventory (checked DB scope) and Spoilage Tracker lots, and review variances with shelf/back/Spoilage parity status. Every variance row requires a reason (spoilage/waste, unrecorded sales, receiving, theft/shrink, count error, other) before **Apply**. Apply updates inventory quantity preserving the backstock split, aligns tracked Spoilage lots date-preserving so both systems stay in parity, saves a BackupLedger snapshot of all touched databases, and logs the reasons. **Export INYYYYMM.TXT** builds the reverse count file from current local inventory. CLI: `count-reconcile`, `export-counts`.

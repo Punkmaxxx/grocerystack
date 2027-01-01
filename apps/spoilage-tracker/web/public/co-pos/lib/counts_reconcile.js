@@ -4,6 +4,7 @@ import {
   normalizeCatalog, COUNT_COLUMNS, writeTableText,
 } from "./format.js";
 import { compareCounts } from "./plan.js";
+import { aliasCandidates } from "./registry.js";
 
 export const VARIANCE_REASONS = [
   { code: "spoilage_waste", label: "Spoilage / waste",
@@ -27,7 +28,7 @@ function _num(v, fallback = 0) {
   return n === null || n === undefined || Number.isNaN(Number(n)) ? fallback : Number(n);
 }
 
-function _candidateKeys(code) {
+function _candidateKeys(code, registry = null) {
   const raw = cleanText(code).replace(/^'/, "");
   if (!raw) return [];
   const keys = [];
@@ -38,10 +39,14 @@ function _candidateKeys(code) {
     add(c);
     add(canonicalCode(c));
   }
+  for (const c of aliasCandidates(raw, registry || {})) {
+    add(c);
+    add(canonicalCode(c));
+  }
   return keys;
 }
 
-function _spoilageLookup(rows) {
+function _spoilageLookup(rows, registry = null) {
   const lookup = new Map();
   for (const r of rows || []) {
     if (String(r.entry_mode || "").toLowerCase() === "spoilage") continue;
@@ -55,7 +60,7 @@ function _spoilageLookup(rows) {
       remaining: rem,
       location: ["shelf", "shelves"].includes(cleanText(r.location).toLowerCase()) ? "shelf" : "backstock",
     };
-    for (const key of _candidateKeys(upc)) {
+    for (const key of _candidateKeys(upc, registry)) {
       if (!lookup.has(key)) lookup.set(key, []);
       lookup.get(key).push(lot);
     }
@@ -63,11 +68,11 @@ function _spoilageLookup(rows) {
   return lookup;
 }
 
-function _spoilageFor(code, upc, lookup) {
+function _spoilageFor(code, upc, lookup, registry = null) {
   const seen = new Set();
   const lots = [];
   for (const raw of [code, upc]) {
-    for (const key of _candidateKeys(raw)) {
+    for (const key of _candidateKeys(raw, registry)) {
       for (const lot of lookup.get(key) || []) {
         const ident = `${lot.upc}\u0000${lot.expiration_date}\u0000${lot.remaining}\u0000${lot.location}`;
         if (seen.has(ident)) continue;
@@ -93,10 +98,10 @@ function _reasonLookup(reasons, ...codes) {
 }
 
 export function buildCountReconciliation(countRows, catalog, {
-  month = "", dbSlugs = null, spoilageRows = [], reasons = {},
+  month = "", dbSlugs = null, spoilageRows = [], reasons = {}, registry = null,
 } = {}) {
-  const cmp = compareCounts(countRows || [], catalog, { db_slugs: dbSlugs });
-  const lookup = _spoilageLookup(spoilageRows);
+  const cmp = compareCounts(countRows || [], catalog, { db_slugs: dbSlugs }, registry);
+  const lookup = _spoilageLookup(spoilageRows, registry);
   const norm = normalizeCatalog(catalog || {});
   const localByUpc = new Map((norm.products || []).map((p) => [cleanText(p.upc), p]));
   const entries = [];
@@ -115,7 +120,7 @@ export function buildCountReconciliation(countRows, catalog, {
       const localQty = _num(e.current_qty);
       const counted = _num(e.counted_qty);
       const delta = Math.round((counted - localQty) * 100) / 100;
-      const st = _spoilageFor(code, cleanText(e.upc), lookup);
+      const st = _spoilageFor(code, cleanText(e.upc), lookup, registry);
       const stTotal = st.shelf + st.back;
       const tracked = st.lots.length > 0;
       const stDelta = tracked ? stTotal - localQty : null;

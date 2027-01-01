@@ -2,6 +2,7 @@
 import { json, apiError, todayInTZ } from "./util.js";
 import { cleanText, parseDateIso, canonicalCode } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
+import { loadRegistry } from "./mapping_registry.js";
 import { scoreSellByRisk, canonicalKey } from "../public/co-pos/lib/sell_by.js";
 
 export async function handleBridgeSellByRisk(env, url, auth) {
@@ -14,12 +15,13 @@ export async function handleBridgeSellByRisk(env, url, auth) {
   const today = todayParam || todayInTZ(env.STORE_TZ || "America/New_York");
   try {
     const catalog = await loadBridgeCatalog(env);
-    const [itemsRes, spoilageRes] = await Promise.all([
+    const [itemsRes, spoilageRes, registry] = await Promise.all([
       env.COPOS_DB.prepare("SELECT * FROM copos_items ORDER BY code COLLATE NOCASE").all(),
       env.DB.prepare(
         `SELECT upc, expiration_date, quantity, thrown_away, location, entry_mode
            FROM expirations WHERE COALESCE(deleted, 0) = 0`
       ).all(),
+      loadRegistry(env).catch(() => null),
     ]);
     const coposItems = (itemsRes.results || []).map((r) => ({
       code: cleanText(r.code), alt_code: cleanText(r.alt_code),
@@ -57,7 +59,7 @@ export async function handleBridgeSellByRisk(env, url, auth) {
     } catch (_) { /* table absent or pre-migration */ }
     const result = scoreSellByRisk({
       products: catalog.products || [], coposItems, spoilageRows,
-      recentSales, today, windowDays, limit,
+      recentSales, today, windowDays, limit, registry,
     });
     return json({
       ok: true, ...result,

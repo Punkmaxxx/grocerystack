@@ -270,7 +270,7 @@ class CountReconcileTab(QWidget):
                 rec = ql.cr.reconcile_counts(
                     store, catalog, spoilage_path=self.spoilage_edit.text().strip() or None,
                     count_month=month if month is not None else (self.month_edit.text().strip() or None),
-                    db_slugs=scope)
+                    db_slugs=scope, mapping=getattr(app, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 self.app.log(f"ERROR reconciling counts: {exc}")
                 self.status.setText(str(exc))
@@ -364,7 +364,8 @@ class CountReconcileTab(QWidget):
             try:
                 res = ql.cr.apply_count_reconciliation(
                     rec, app.barcode_dir, spoilage_path=self.spoilage_edit.text().strip() or None,
-                    store=store, actor="CoPOS Bridge Count Reconciliation")
+                    store=store, actor="CoPOS Bridge Count Reconciliation",
+                    mapping=getattr(app, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 app.log(f"ERROR applying counts: {exc}")
                 self.status.setText(str(exc))
@@ -492,7 +493,8 @@ class PriceSyncTab(QWidget):
         app = self.app
         try:
             catalog = ql.tr.load_local_catalog(app.barcode_dir)
-            result = ql.ps.build_price_sync(catalog, self.copos_edit.text().strip())
+            result = ql.ps.build_price_sync(catalog, self.copos_edit.text().strip(),
+                                          mapping=getattr(app, "mapping", None))
         except Exception as exc:  # noqa: BLE001
             app.log(f"ERROR price sync: {exc}")
             self.status.setText(str(exc))
@@ -541,7 +543,8 @@ class PriceSyncTab(QWidget):
         try:
             res = ql.ps.apply_price_sync_to_inventory(
                 result, app.barcode_dir, direction="copos_to_inventory",
-                fields=fields, store=store, actor="CoPOS Bridge Price Sync")
+                fields=fields, store=store, actor="CoPOS Bridge Price Sync",
+                mapping=getattr(app, "mapping", None))
         except Exception as exc:  # noqa: BLE001
             app.log(f"ERROR pulling prices: {exc}")
             self.status.setText(str(exc))

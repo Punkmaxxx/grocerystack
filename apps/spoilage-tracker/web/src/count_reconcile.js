@@ -2,6 +2,7 @@
 import { json, apiError, readJson, todayInTZ } from "./util.js";
 import { cleanText, parseDateIso } from "../public/co-pos/lib/format.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
+import { loadRegistry } from "./mapping_registry.js";
 import { buildCountReconciliation, buildCountExport } from "../public/co-pos/lib/counts_reconcile.js";
 
 function parseMonth(value, fallback = "") {
@@ -59,7 +60,10 @@ export async function handleCountsReconcile(request, env, auth) {
   const dbSlugs = Array.isArray(body.db_slugs) && body.db_slugs.length ? body.db_slugs.map((x) => cleanText(x)) : null;
   const reasons = body.reasons && typeof body.reasons === "object" ? body.reasons : {};
   try {
-    const catalog = await loadBridgeCatalog(env);
+    const [catalog, registry] = await Promise.all([
+      loadBridgeCatalog(env),
+      loadRegistry(env).catch(() => null),
+    ]);
     let spoilageRows = [];
     try {
       const res = await env.DB.prepare(
@@ -69,7 +73,7 @@ export async function handleCountsReconcile(request, env, auth) {
       spoilageRows = res.results || [];
     } catch (_) { spoilageRows = []; }
     const result = buildCountReconciliation(body.rows, catalog, {
-      month: cleanText(body.month || ""), dbSlugs, spoilageRows, reasons,
+      month: cleanText(body.month || ""), dbSlugs, spoilageRows, reasons, registry,
     });
     return json({ ok: true, ...result });
   } catch (err) {

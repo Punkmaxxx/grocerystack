@@ -399,7 +399,7 @@ class SellByRiskTab(QWidget):
                 result = ql.sbr.build_sell_by_risk(
                     catalog, self.copos_edit.text().strip(), self.spoilage_edit.text().strip(),
                     today=None, window_days=int(self.days_spin.value()),
-                    limit=int(self.limit_spin.value()), store=store)
+                    limit=int(self.limit_spin.value()), store=store, mapping=getattr(app, "mapping", None))
             except Exception as exc:  # noqa: BLE001
                 app.log(f"ERROR building sell-by risk: {exc}")
                 self.status.setText(str(exc))

@@ -96,3 +96,9 @@
 .count-reason-select { max-width: 190px; }
 .count-variance-row td { background: rgba(255, 249, 214, 0.55); }
 .price-sync-table td:nth-child(12) { max-width: 260px; white-space: normal; }
+
+/* Shared mapping registry */
+.registry-add-row { flex-wrap: wrap; gap: 6px; }
+.reg-input { padding: 3px 5px; font-size: 12px; }
+.file-label.btn { display: inline-flex; align-items: center; cursor: pointer; }
+#registryPanel .counts-table td { vertical-align: middle; }

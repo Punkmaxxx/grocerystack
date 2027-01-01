@@ -18,10 +18,12 @@ import {
   amendSourceRows, AMEND_GROUPS,
 } from "../lib/amend.js";
 import { makeZip } from "../lib/zip.js";
+import { normalizeRegistry, registryToMapping, registrySummary } from "../lib/registry.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const MAPPING_KEY = "copos_bridge_mapping_v1";
+const MAPPING_CACHE_KEY = "copos_bridge_mapping_cache_v2";
 
 const state = {
   session: null, catalog: null, selectedDbs: new Set(),
@@ -35,6 +37,8 @@ const state = {
   countRows: null, countMonth: "", countReconcile: null, countReasons: {},
   countReconcileMetaBase: "",
   priceSyncResult: null,
+  registry: null, registryLoaded: false, registryError: "", registryFilter: "",
+  legacyBrowserMapping: { categories: {} },
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -55,18 +59,181 @@ function logLine(line) {
 function canWrite() { return Boolean(state.session?.permissions?.canWriteInventory); }
 function isAdmin() { return Boolean(state.session?.permissions?.canManageDatabases); }
 
-function loadSavedMapping() {
+function parseMappingJson(raw) {
   try {
-    const raw = localStorage.getItem(MAPPING_KEY);
-    if (!raw) return { categories: {} };
     const parsed = JSON.parse(raw);
     const categories = parsed && parsed.categories && typeof parsed.categories === "object" && !Array.isArray(parsed.categories)
       ? parsed.categories : {};
-    return { categories };
+    return { ...(parsed && typeof parsed === "object" ? parsed : {}), categories };
+  } catch (_) { return { categories: {} }; }
+}
+function loadLegacyMapping() {
+  try { return parseMappingJson(localStorage.getItem(MAPPING_KEY) || "null"); }
+  catch (_) { return { categories: {} }; }
+}
+function loadSavedMapping() {
+  try {
+    const cached = localStorage.getItem(MAPPING_CACHE_KEY);
+    if (cached) return parseMappingJson(cached);
+    const legacy = localStorage.getItem(MAPPING_KEY);
+    return legacy ? parseMappingJson(legacy) : { categories: {} };
   } catch (_) { return { categories: {} }; }
 }
 function saveMapping() {
-  try { localStorage.setItem(MAPPING_KEY, JSON.stringify(state.mapping)); } catch (_) {}
+  try { localStorage.setItem(MAPPING_CACHE_KEY, JSON.stringify(state.mapping)); } catch (_) {}
+}
+function registryReady() { return Boolean(state.registry && state.registryLoaded); }
+function applyRegistryResponse(res) {
+  state.registry = normalizeRegistry(res);
+  state.registryLoaded = true;
+  state.registryError = "";
+  state.mapping = registryToMapping(state.registry);
+  saveMapping();
+  if ($("mapBody")) renderMappingTable();
+  renderRegistry();
+  if (state.catalog) invalidateExport();
+}
+async function loadSharedRegistry(showNotice = false) {
+  if (!auth.requireAuth()) return null;
+  try {
+    const res = await auth.api("/api/mapping-registry");
+    applyRegistryResponse(res);
+    if (showNotice) notice(`Shared mapping registry loaded: ${state.registry.summary?.categories ?? Object.keys(state.registry.categories).length} categor(ies), ${registrySummary(state.registry).aliases} alias(es).`);
+    return state.registry;
+  } catch (err) {
+    state.registryLoaded = false;
+    state.registryError = err.message || "Shared mapping registry unavailable.";
+    if ($("mapBody")) renderMappingTable();
+    renderRegistry();
+    if (showNotice) notice(state.registryError, true);
+    return null;
+  }
+}
+async function persistMappingCategory(name, entry) {
+  saveMapping();
+  if (!registryReady()) return;
+  try {
+    const res = await auth.api("/api/mapping-registry/category", {
+      method: "POST", body: { name, entry },
+    });
+    state.registry = normalizeRegistry(res);
+    state.mapping = registryToMapping(state.registry);
+    saveMapping();
+    renderRegistry();
+    invalidateExport();
+    notice(`Saved category mapping for “${name}” to the shared registry.`);
+  } catch (err) {
+    notice(`Saved locally only — shared registry update failed: ${err.message}`, true);
+  }
+}
+async function registryWrite(action, body, method = "POST") {
+  try {
+    const res = await auth.api(`/api/mapping-registry/${action}`, { method, body });
+    applyRegistryResponse(res);
+    return res;
+  } catch (err) {
+    notice(err.message || `Mapping registry ${action} failed.`, true);
+    return null;
+  }
+}
+function renderRegistry() {
+  const bodyIds = ["registryLocationBody", "registryAliasBody", "registryProvenanceBody"];
+  if (!bodyIds.every((id) => $(id))) return;
+  const status = $("registryStatus");
+  if (!registryReady()) {
+    if (status) status.textContent = `Shared registry unavailable (${state.registryError || "not loaded yet"}). Using browser-local mapping cache as fallback; edits are saved locally until the registry is reachable.`;
+    $("registrySummary").innerHTML = "";
+    $("registryLocationBody").innerHTML = `<tr><td colspan="7" class="wrap-more">Registry not loaded — click Refresh registry.</td></tr>`;
+    $("registryAliasBody").innerHTML = `<tr><td colspan="7" class="wrap-more">Registry not loaded.</td></tr>`;
+    $("registryProvenanceBody").innerHTML = `<tr><td colspan="10" class="wrap-more">Registry not loaded.</td></tr>`;
+    return;
+  }
+  const reg = state.registry;
+  const sum = registrySummary(reg);
+  $("registrySummary").innerHTML = [
+    ["Categories", sum.categories], ["Inactive categories", sum.categories_total - sum.categories],
+    ["Location mappings", sum.locations], ["PLU aliases", sum.aliases],
+    ["Provenance records", sum.provenance], ["Settings", sum.settings],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  if (status) status.textContent = `Shared cloud registry loaded; browser cache is offline fallback. Legacy browser categories present: ${Object.keys(state.legacyBrowserMapping?.categories || {}).length} (use Migrate button to import).`;
+  const locations = Object.values(reg.locations || {}).sort((a, b) => a.db_slug.localeCompare(b.db_slug));
+  $("registryLocationBody").innerHTML = locations.length ? locations.map((l) => `<tr data-loc="${esc(l.db_slug)}">
+    <td class="mono">${esc(l.db_slug)}</td>
+    <td><input class="input reg-input" data-f="db_label" value="${esc(l.db_label || "")}" style="width:130px"></td>
+    <td><input class="input reg-input" data-f="copos_department" value="${esc(l.copos_department || "1")}" style="width:64px"></td>
+    <td><input class="input reg-input" data-f="copos_location" value="${esc(l.copos_location || "")}" style="width:110px"></td>
+    <td><input class="input reg-input" data-f="note" value="${esc(l.note || "")}" style="width:180px"></td>
+    <td><input type="checkbox" data-f="active" ${l.active ? "checked" : ""}></td>
+    <td><button class="btn" type="button" data-act="save-location">Save</button>
+        <button class="btn" type="button" data-act="del-location">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="7" class="wrap-more">No locations mapped. Add an aisle mapping above (e.g. produce → dept 1 / location PRODUCE).</td></tr>`;
+  for (const tr of document.querySelectorAll("#registryLocationBody tr[data-loc]")) {
+    tr.querySelectorAll("button[data-act]").forEach((btn) => btn.addEventListener("click", async () => {
+      const slug = tr.dataset.loc;
+      if (btn.dataset.act === "del-location") {
+        if (!confirm(`Remove location mapping for ${slug}?`)) return;
+        await registryWrite("location", { db_slug: slug }, "DELETE");
+        return;
+      }
+      const get = (f) => tr.querySelector(`[data-f="${f}"]`);
+      await registryWrite("location", {
+        db_slug: slug, db_label: get("db_label").value, copos_department: get("copos_department").value,
+        copos_location: get("copos_location").value, note: get("note").value,
+        active: get("active").checked ? 1 : 0,
+      });
+    }));
+  }
+  const aliases = (reg.plu_aliases || []).slice().sort((a, b) => a.canonical_key.localeCompare(b.canonical_key) || a.alias_code.localeCompare(b.alias_code));
+  $("registryAliasBody").innerHTML = aliases.length ? aliases.map((a) => `<tr data-alias-id="${esc(a.id || "")}" data-canon="${esc(a.canonical_key)}" data-alias="${esc(a.alias_code)}">
+    <td><input class="input reg-input" data-f="canonical_key" value="${esc(a.canonical_key)}" style="width:150px"></td>
+    <td><input class="input reg-input" data-f="alias_code" value="${esc(a.alias_code)}" style="width:110px"></td>
+    <td><select class="input reg-input" data-f="alias_kind" style="width:100px">${["plu","alt_code","upc","gtin","vendor"].map((k) => `<option value="${k}" ${a.alias_kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></td>
+    <td><input class="input reg-input" data-f="label" value="${esc(a.label || "")}" style="width:140px"></td>
+    <td><input class="input reg-input" data-f="note" value="${esc(a.note || "")}" style="width:150px"></td>
+    <td><input type="checkbox" data-f="active" ${a.active ? "checked" : ""}></td>
+    <td><button class="btn" type="button" data-act="save-alias">Save</button>
+        <button class="btn" type="button" data-act="del-alias">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="7" class="wrap-more">No explicit PLU aliases yet. Automatic PLU cross-check rules still apply.</td></tr>`;
+  for (const tr of document.querySelectorAll("#registryAliasBody tr[data-alias-id], #registryAliasBody tr[data-canon]")) {
+    tr.querySelectorAll("button[data-act]").forEach((btn) => btn.addEventListener("click", async () => {
+      if (btn.dataset.act === "del-alias") {
+        if (!confirm(`Remove alias ${tr.dataset.canon} ↔ ${tr.dataset.alias}?`)) return;
+        const body = { id: Number(tr.dataset.aliasId || 0), canonical_key: tr.dataset.canon, alias_code: tr.dataset.alias };
+        await registryWrite("alias", body, "DELETE");
+        return;
+      }
+      const get = (f) => tr.querySelector(`[data-f="${f}"]`);
+      await registryWrite("alias", {
+        id: Number(tr.dataset.aliasId || 0),
+        canonical_key: get("canonical_key").value, alias_code: get("alias_code").value,
+        alias_kind: get("alias_kind").value, label: get("label").value, note: get("note").value,
+        active: get("active").checked ? 1 : 0,
+      });
+    }));
+  }
+  const filter = (state.registryFilter || "").toLowerCase();
+  let prov = (reg.field_provenance || []).slice();
+  if (filter) prov = prov.filter((p) => [p.entity_type, p.entity_key, p.field_name, p.value, p.source_system, p.source_ref, p.updated_by]
+    .some((v) => String(v || "").toLowerCase().includes(filter)));
+  $("registryProvenanceBody").innerHTML = prov.length ? prov.map((p) => `<tr data-prov-id="${esc(p.id || 0)}">
+    <td>${esc((p.updated_at || "").replace("T", " ").slice(0, 19))}</td>
+    <td>${esc(p.entity_type)}</td><td class="mono">${esc(p.entity_key)}</td><td>${esc(p.field_name)}</td>
+    <td>${esc((p.value || "").slice(0, 60))}</td><td>${esc(p.source_system)}</td>
+    <td>${esc((p.source_ref || "").slice(0, 50))}</td><td>${esc(Number(p.confidence ?? 1).toFixed(2))}</td>
+    <td>${esc(p.updated_by || "")}</td><td><button class="btn" type="button" data-act="del-prov">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="10" class="wrap-more">${filter ? "No provenance records match this filter." : "No provenance records yet."}</td></tr>`;
+  for (const tr of document.querySelectorAll("#registryProvenanceBody tr[data-prov-id]")) {
+    const btn = tr.querySelector("button[data-act='del-prov']");
+    if (btn) btn.addEventListener("click", async () => {
+      if (!confirm("Remove this provenance record?")) return;
+      await registryWrite("provenance", { id: Number(tr.dataset.provId || 0) }, "DELETE");
+    });
+  }
+}
+function registryAliasSummaryCounts() { return state.registry ? registrySummary(state.registry) : null; }
+function renderRegistryScopeHint() {
+  const el = $("registryStatus");
+  if (el && state.registryLoaded) renderRegistry();
 }
 
 async function loadCatalog(quiet = false) {
@@ -161,7 +328,7 @@ function renderMappingTable() {
       if (!state.mapping.categories[cat]) state.mapping.categories[cat] = {};
       state.mapping.categories[cat][field] = el.value;
       saveMapping();
-      invalidateExport();
+      persistMappingCategory(cat, state.mapping.categories[cat]).catch(() => {});
     });
   });
 }
@@ -268,6 +435,7 @@ function setTab(tab) {
   $("tabSellBy").classList.toggle("active", tab === "sellby");
   $("tabCounts").classList.toggle("active", tab === "counts");
   $("tabPriceSync").classList.toggle("active", tab === "pricesync");
+  $("tabRegistry").classList.toggle("active", tab === "registry");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -275,6 +443,7 @@ function setTab(tab) {
   $("sellByRiskPanel").classList.toggle("hidden", tab !== "sellby");
   $("countsReconcilePanel").classList.toggle("hidden", tab !== "counts");
   $("priceSyncPanel").classList.toggle("hidden", tab !== "pricesync");
+  $("registryPanel").classList.toggle("hidden", tab !== "registry");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -1821,6 +1990,7 @@ function bindEventsOnce() {
   $("tabSellBy").addEventListener("click", () => setTab("sellby"));
   $("tabCounts").addEventListener("click", () => setTab("counts"));
   $("tabPriceSync").addEventListener("click", () => setTab("pricesync"));
+  $("tabRegistry").addEventListener("click", () => setTab("registry"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -1834,7 +2004,7 @@ function bindEventsOnce() {
     input.select();
     notice(`Editing mapping for ${category} — code/description/dept/food/rw/margin cells are editable inline.`);
   });
-  $("autoMapNewBtn").addEventListener("click", () => {
+  $("autoMapNewBtn").addEventListener("click", async () => {
     const entries = mergedMappingEntries();
     let added = 0;
     if (!state.mapping.categories) state.mapping.categories = {};
@@ -1849,15 +2019,85 @@ function bindEventsOnce() {
     }
     saveMapping();
     renderMappingTable();
-    invalidateExport();
-    notice(`Auto-mapped ${added} new categories; mapping saved in this browser.`);
+    if (registryReady()) {
+      const res = await registryWrite("import", { registry: { categories: state.mapping.categories }, mode: "merge" });
+      if (res) notice(`Auto-mapped ${added} new categories; saved to shared registry.`);
+    } else {
+      invalidateExport();
+      notice(`Auto-mapped ${added} new categories; saved locally (registry unavailable).`);
+    }
   });
   $("autoMapBtn").addEventListener("click", () => {
-    state.mapping = { categories: {} };
+    state.mapping = { ...(registryReady() ? registryToMapping(state.registry) : {}), categories: {} };
     saveMapping();
     renderMappingTable();
     invalidateExport();
-    notice("Category mapping reset to deterministic auto codes.");
+    notice("Local mapping view reset to deterministic auto codes — shared registry entries remain; remove them in the Registry tab.");
+  });
+  $("registryRefreshBtn").addEventListener("click", () => loadSharedRegistry(true));
+  $("migrateBrowserMappingBtn").addEventListener("click", async () => {
+    const legacy = state.legacyBrowserMapping?.categories || {};
+    if (!Object.keys(legacy).length) { notice("No legacy browser mapping categories found in this browser.", true); return; }
+    const res = await registryWrite("import", { registry: { categories: legacy }, mode: "merge" });
+    if (res) {
+      state.legacyBrowserMapping = { categories: {} };
+      try { localStorage.removeItem(MAPPING_KEY); } catch (_) {}
+      notice(`Migrated ${Object.keys(legacy).length} browser mapping categor(ies) into the shared registry.`);
+    }
+  });
+  $("registryExportBtn").addEventListener("click", () => {
+    if (!state.registry) { notice("Registry not loaded yet.", true); return; }
+    const payload = { version: 1, defaults: state.registry.defaults, categories: state.registry.categories,
+      locations: state.registry.locations, plu_aliases: state.registry.plu_aliases,
+      field_provenance: state.registry.field_provenance };
+    saveTextFile("mapping-registry.json", JSON.stringify(payload, null, 2), "application/json");
+    notice("Downloaded mapping-registry.json.");
+  });
+  $("registryImportFile").addEventListener("change", async (ev) => {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const parsed = JSON.parse(text);
+      const res = await registryWrite("import", { registry: parsed, mode: "merge" });
+      if (res) notice(`Imported registry JSON from ${f.name}.`);
+    } catch (err) { notice(err.message || "Invalid registry JSON file.", true); }
+    finally { ev.target.value = ""; }
+  });
+  $("addLocationBtn").addEventListener("click", async () => {
+    const slug = ($("locSlug")?.value || "").trim();
+    if (!slug) { notice("Location db_slug is required.", true); return; }
+    const res = await registryWrite("location", {
+      db_slug: slug, db_label: $("locLabel")?.value || "", copos_department: $("locDept")?.value || "1",
+      copos_location: $("locLocation")?.value || "", note: $("locNote")?.value || "", active: 1,
+    });
+    if (res) notice(`Saved location mapping for ${slug}.`);
+  });
+  $("addAliasBtn").addEventListener("click", async () => {
+    const canonical = ($("aliasCanonical")?.value || "").trim();
+    const alias = ($("aliasCode")?.value || "").trim();
+    if (!canonical || !alias) { notice("Canonical key and alias code are required.", true); return; }
+    const res = await registryWrite("alias", {
+      canonical_key: canonical, alias_code: alias, alias_kind: $("aliasKind")?.value || "plu",
+      label: $("aliasLabel")?.value || "", note: $("aliasNote")?.value || "", active: 1,
+    });
+    if (res) notice(`Saved PLU alias ${canonical} ↔ ${alias}.`);
+  });
+  $("addProvenanceBtn").addEventListener("click", async () => {
+    const key = ($("provKey")?.value || "").trim();
+    const field = ($("provField")?.value || "").trim();
+    const source = ($("provSource")?.value || "").trim();
+    if (!key || !field || !source) { notice("Entity key, field and source system are required.", true); return; }
+    const res = await registryWrite("provenance", {
+      entity_type: $("provType")?.value || "product", entity_key: key, field_name: field,
+      value: $("provValue")?.value || "", source_system: source, source_ref: $("provRef")?.value || "",
+      confidence: 1.0,
+    });
+    if (res) notice(`Saved provenance for ${key}.${field}.`);
+  });
+  $("provFilter").addEventListener("input", () => {
+    state.registryFilter = $("provFilter").value || "";
+    renderRegistry();
   });
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);
@@ -1943,10 +2183,12 @@ function bindEventsOnce() {
 
 async function boot(session) {
   state.session = session;
+  state.legacyBrowserMapping = loadLegacyMapping();
   state.mapping = loadSavedMapping();
   bindEventsOnce();
   initDailyCloseDates();
   if ($("countMonth") && !$("countMonth").value) $("countMonth").value = currentMonthIso();
+  await loadSharedRegistry(false);
   try {
     await loadCatalog();
     notice("");

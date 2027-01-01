@@ -23,6 +23,7 @@ import os
 import sqlite3
 from datetime import date, datetime, timedelta
 
+import mapping_registry as mr
 import normalize as nz
 import translator as tr
 
@@ -63,7 +64,7 @@ def _canonical_key(code):
     return nz.canonical_code(raw) if raw else ""
 
 
-def _candidate_keys(code):
+def _candidate_keys(code, mapping=None):
     raw = _clean(code).replace("'", "")
     if not raw:
         return []
@@ -77,6 +78,12 @@ def _candidate_keys(code):
     for c in nz.plu_crosscheck_plu_keys(raw):
         if c not in seen:
             seen.append(c)
+    for c in mr.alias_candidates(raw, mapping):
+        if c and c not in seen:
+            seen.append(c)
+        k = nz.canonical_code(c)
+        if k and k not in seen:
+            seen.append(k)
     return seen
 
 
@@ -212,12 +219,12 @@ def _build_copos_matcher(items):
     return by_raw, by_canonical
 
 
-def match_copos_item(code, by_raw, by_canonical):
+def match_copos_item(code, by_raw, by_canonical, mapping=None):
     raw = _clean(code).replace("'", "")
     if not raw:
         return None, ""
     standard = set(tr._lookup_standard_candidates(raw))
-    for cand in _candidate_keys(raw):
+    for cand in _candidate_keys(raw, mapping):
         hit = by_raw.get(cand)
         if hit is not None:
             item, field = hit
@@ -269,7 +276,7 @@ def _daily_rate(item, recent_sales, key):
 
 def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None = None,
                        window_days: int = 14, limit: int = 100,
-                       recent_sales: dict | None = None) -> dict:
+                       recent_sales: dict | None = None, mapping=None) -> dict:
     """Pure risk scoring over already-loaded product/CoPOS/spoilage rows."""
     today_iso = _today(today)
     today_d = _parse_day(today_iso)
@@ -334,10 +341,10 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
         if not upc:
             return None
         key = _canonical_key(upc)
-        item, match_method = match_copos_item(upc, by_raw, by_canonical)
+        item, match_method = match_copos_item(upc, by_raw, by_canonical, mapping)
         if item is None and product.get("copos_match"):
             item, match_method = product.get("copos_match"), "provided"
-        lots = _spoil_group_for(_candidate_keys(upc), lots_by_canonical, lots_by_raw)
+        lots = _spoil_group_for(_candidate_keys(upc, mapping), lots_by_canonical, lots_by_raw)
         rem_total = sum(int(l.get("remaining") or 0) for l in lots)
         shelf_lots = sum(int(l.get("remaining") or 0) for l in lots if l.get("location") == "shelf")
         back_lots = rem_total - shelf_lots
@@ -502,14 +509,14 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
 
 def build_sell_by_risk(catalog: dict, copos_db_path: str, spoilage_path: str | None,
                        today: str | None = None, window_days: int = 14,
-                       limit: int = 100, store=None) -> dict:
+                       limit: int = 100, store=None, mapping=None) -> dict:
     """Load the three sources read-only and score sell-by risk."""
     copos_items = load_copos_items(copos_db_path)
     spoilage_rows = load_spoilage_rows(spoilage_path)
     recent = recent_sales_from_store(store, today=today) if store is not None else {}
     result = score_sell_by_risk(
         (catalog or {}).get("rows", []), copos_items, spoilage_rows,
-        today=today, window_days=window_days, limit=limit, recent_sales=recent)
+        today=today, window_days=window_days, limit=limit, recent_sales=recent, mapping=mapping)
     result["summary"]["sources"] = {
         "copos_db": os.path.abspath(os.path.expanduser(str(copos_db_path))),
         "spoilage_db": os.path.abspath(os.path.expanduser(str(spoilage_path))) if spoilage_path else "",
