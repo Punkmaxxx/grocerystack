@@ -676,5 +676,14 @@ test("bridge web UI exposes Analytics tab and shell cache bumped", () => {
   }
   assert.ok(app.includes('../lib/business_metrics.js'));
   assert.ok(!app.includes('../lib/analytics.js'));
+  assert.ok(app.includes('/api/report-summary'));
+  assert.ok(app.includes('__coPosBridgeBooted'));
+  assert.ok(!/id="loginView"[^>]*hidden/.test(html));
+  assert.ok(!/id="loginForm"[^>]*hidden/.test(html));
+  assert.ok(html.includes('/co-pos/boot-guard.js'));
+  assert.ok(sw.includes('/co-pos/lib/business_metrics.js'));
+  assert.ok(sw.includes('/co-pos/boot-guard.js'));
+  const indexJs = fs.readFileSync(path.join(root, 'src/index.js'), 'utf8');
+  assert.ok(indexJs.includes('/api/report-summary'));
   assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });

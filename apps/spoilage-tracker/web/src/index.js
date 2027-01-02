@@ -424,8 +424,8 @@ async function handleApi(request, env, url, ctx) {
     return replenishment.handleReplenishment(env, url, auth);
   }
 
-  // --- read-only analytics dashboard (/api/analytics) ---------------------------
-  if (path === "/api/analytics" && method === "GET") {
+  // --- read-only analytics dashboard (/api/analytics + ad-block-safe alias) -----
+  if ((path === "/api/analytics" || path === "/api/report-summary") && method === "GET") {
     return analytics.handleAnalytics(env, url, auth);
   }
 

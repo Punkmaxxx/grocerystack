@@ -1840,7 +1840,7 @@ async function refreshAnalytics(showNotice = false) {
     if (p.vendor) q.set("vendor", p.vendor);
     if (p.db_slugs.length) q.set("db_slugs", p.db_slugs.join(","));
     q.set("limit", "200");
-    const res = await auth.api(`/api/analytics?${q.toString()}`);
+    const res = await auth.api(`/api/report-summary?${q.toString()}`);
     state.analyticsResult = res;
     renderAnalytics();
     const s = res.summary || {};
@@ -3349,3 +3349,6 @@ auth = initAuth({
   onReady: boot,
 });
 auth.start();
+window.__coPosBridgeBooted = true;
+const bootErrEl = document.getElementById("loginError");
+if (bootErrEl && window.__coPosBootError) { bootErrEl.textContent = ""; window.__coPosBootError = null; }

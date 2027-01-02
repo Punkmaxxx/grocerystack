@@ -10,8 +10,8 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="bridge-body">
-  <div id="loginView" class="login-wrap hidden">
-    <form id="loginForm" class="login-card hidden">
+  <div id="loginView" class="login-wrap">
+    <form id="loginForm" class="login-card">
       <h1 id="loginTitle">CoPOS Bridge</h1>
       <p id="loginSub" class="sub">Inventory ↔ CoPOS translation · shared Spoilage Tracker login</p>
       <p class="nav-links"><a href="/co-pos/">← CoPOS area</a> · <a href="/co-pos/sim/">CoPOS Simulator →</a> · <a href="/">Home</a></p>
@@ -662,6 +662,8 @@
       </div>
     </section>
   </div>
+  <noscript><p class="error" role="alert">CoPOS Bridge requires JavaScript.</p></noscript>
+  <script src="/co-pos/boot-guard.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

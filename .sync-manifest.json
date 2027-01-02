@@ -298,6 +298,7 @@
     "web/public/category-changes.css",
     "web/public/category-changes.js",
     "web/public/co-pos/auth.js",
+    "web/public/co-pos/boot-guard.js",
     "web/public/co-pos/bridge/app.js",
     "web/public/co-pos/bridge/index.html",
     "web/public/co-pos/bridge/style.css",
