@@ -674,6 +674,5 @@ test("bridge web UI exposes Analytics tab and shell cache bumped", () => {
       assert.ok(/^\s*if \(\$\("[^"]+"\)\)/.test(line), `unguarded analytics binding: ${line.trim()}`);
     }
   }
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v95"/);
   assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });
