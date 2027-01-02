@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   normalizeAnalyticsParams, analyticsParamsText, buildAnalytics,
   analyticsText, analyticsDailyCsv, analyticsTopCsv,
-} from "../public/co-pos/lib/analytics.js";
+} from "../public/co-pos/lib/business_metrics.js";
 import { canonicalKey } from "../public/co-pos/lib/sell_by.js";
 import { handleAnalytics } from "../src/analytics.js";
 import { permissionsFor } from "../src/util.js";
@@ -674,5 +674,7 @@ test("bridge web UI exposes Analytics tab and shell cache bumped", () => {
       assert.ok(/^\s*if \(\$\("[^"]+"\)\)/.test(line), `unguarded analytics binding: ${line.trim()}`);
     }
   }
+  assert.ok(app.includes('../lib/business_metrics.js'));
+  assert.ok(!app.includes('../lib/analytics.js'));
   assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });

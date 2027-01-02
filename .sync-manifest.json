@@ -303,7 +303,7 @@
     "web/public/co-pos/bridge/style.css",
     "web/public/co-pos/index.html",
     "web/public/co-pos/lib/amend.js",
-    "web/public/co-pos/lib/analytics.js",
+    "web/public/co-pos/lib/business_metrics.js",
     "web/public/co-pos/lib/counts_reconcile.js",
     "web/public/co-pos/lib/daily.js",
     "web/public/co-pos/lib/dq_inbox.js",

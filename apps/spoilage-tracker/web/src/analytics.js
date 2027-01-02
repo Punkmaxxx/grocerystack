@@ -4,7 +4,7 @@
 import { json, apiError, todayInTZ } from "./util.js";
 import { loadBridgeCatalog } from "./copos_bridge.js";
 import { loadRegistry } from "./mapping_registry.js";
-import { normalizeAnalyticsParams, buildAnalytics } from "../public/co-pos/lib/analytics.js";
+import { normalizeAnalyticsParams, buildAnalytics } from "../public/co-pos/lib/business_metrics.js";
 import { canonicalKey } from "../public/co-pos/lib/sell_by.js";
 import { scorePriceSync } from "../public/co-pos/lib/price_sync.js";
 import { buildReplenishmentSuggestions } from "../public/co-pos/lib/replenishment.js";

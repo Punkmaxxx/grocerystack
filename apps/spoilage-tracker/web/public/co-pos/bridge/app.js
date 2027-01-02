@@ -19,7 +19,7 @@ import {
 } from "../lib/amend.js";
 import { makeZip } from "../lib/zip.js";
 import { normalizeRegistry, registryToMapping, registrySummary } from "../lib/registry.js";
-import { analyticsDailyCsv, analyticsTopCsv } from "../lib/analytics.js";
+import { analyticsDailyCsv, analyticsTopCsv } from "../lib/business_metrics.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
