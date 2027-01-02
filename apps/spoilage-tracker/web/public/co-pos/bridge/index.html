@@ -62,6 +62,7 @@
       <button id="tabOpsLedger" class="tab-btn" type="button" role="tab">Ops Ledger</button>
       <button id="tabScenarioLab" class="tab-btn" type="button" role="tab">Scenario Lab</button>
       <button id="tabReplenish" class="tab-btn" type="button" role="tab">Replenish</button>
+      <button id="tabAnalytics" class="tab-btn" type="button" role="tab">Analytics</button>
       <button id="tabAmend" class="tab-btn" type="button" role="tab">Amend CoPOS DB</button>
       <span class="tab-note">Reads the same cloud inventory databases as /inventory/ · shared login session</span>
     </div>
@@ -533,6 +534,78 @@
       <div class="card panel-card">
         <div class="panel-title"><h2>Replenishment log</h2></div>
         <pre id="replenishLog" class="file-preview" style="min-height:64px"></pre>
+      </div>
+    </section>
+
+    <!-- Read-only Analytics dashboard (analytics-v1) -->
+    <section id="analyticsPanel" class="tab-panel hidden">
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Analytics Dashboard</h2>
+          <span>
+            <button id="analyticsRefreshBtn" class="btn primary" type="button">↻ Refresh analytics</button>
+            <button id="analyticsExportJsonBtn" class="btn" type="button" disabled>⬇ JSON</button>
+            <button id="analyticsDailyCsvBtn" class="btn" type="button" disabled>⬇ Daily CSV</button>
+            <button id="analyticsTopCsvBtn" class="btn" type="button" disabled>⬇ Top CSV</button>
+          </span>
+        </div>
+        <p class="hint"><strong>Read-only analytics</strong> — combines the <strong>Barcode Inventory product snapshot</strong> (on-hand stock, shelf/back split, stock value), <strong>Spoilage Tracker shelf/back lots</strong> (expiry and at-risk value) and <strong>staged CoPOS daily movement rows</strong> (sales, spoilage, revenue, COGS, gross profit). It never writes inventory, spoilage, CoPOS, price-batch, workflow or ledger data; it makes no forecasts and requires no migration. CoPOS has no working inventory — Barcode Inventory owns real-world counts and Spoilage Tracker owns shelf/back lots.</p>
+        <div class="options-row">
+          <label>Days <input id="analyticsDays" class="input" type="number" min="1" max="365" step="1" value="30" style="width:75px"></label>
+          <label>Category <select id="analyticsCategory" class="input"><option value="">all categories</option></select></label>
+          <label>Vendor <select id="analyticsVendor" class="input"><option value="">all vendors</option></select></label>
+          <label>Aisles <select id="analyticsAisles" class="input" multiple size="2" style="min-width:140px"><option value="">all aisles</option></select></label>
+        </div>
+        <div id="analyticsSummary" class="summary-grid"></div>
+        <div id="analyticsMeta" class="hint"></div>
+        <div id="analyticsAssumptions" class="hint"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Period comparison</h2></div>
+        <div id="analyticsCompareWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Daily revenue &amp; units trend</h2></div>
+        <div id="analyticsTrendWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Daily spoilage trend</h2></div>
+        <div id="analyticsSpoilageTrendWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>By category</h2></div>
+        <div id="analyticsCategoryWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>By aisle</h2></div>
+        <div id="analyticsAisleWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>By vendor</h2></div>
+        <div id="analyticsVendorWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Top sellers</h2></div>
+        <div id="analyticsTopWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Spoilage — top items</h2></div>
+        <div id="analyticsSpoilageWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Expiring &amp; expired lots</h2></div>
+        <div id="analyticsExpiringWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Health checks</h2></div>
+        <div id="analyticsHealthWrap" class="table-scroll"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Insights</h2></div>
+        <div id="analyticsInsightsWrap"></div>
+      </div>
+      <div class="card panel-card">
+        <div class="panel-title"><h2>Analytics log</h2></div>
+        <pre id="analyticsLog" class="file-preview" style="min-height:64px"></pre>
       </div>
     </section>
 

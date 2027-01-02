@@ -39,6 +39,7 @@ import dq_inbox as dq
 import ops_ledger as ol
 import scenario_lab as sl
 import replenishment as rp
+import analytics as an
 import translator as tr
 from store import BridgeStore
 
@@ -152,6 +153,7 @@ class BridgeApp(tk.Tk):
         self.ops_ledger_tab = ttk.Frame(self.notebook)
         self.scenario_lab_tab = ttk.Frame(self.notebook)
         self.replenish_tab = ttk.Frame(self.notebook)
+        self.analytics_tab = ttk.Frame(self.notebook)
         self.registry_tab = ttk.Frame(self.notebook)
         self.amend_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.export_tab, text="  Export → CoPOS  ")
@@ -164,6 +166,7 @@ class BridgeApp(tk.Tk):
         self.notebook.add(self.ops_ledger_tab, text="  Ops Ledger  ")
         self.notebook.add(self.scenario_lab_tab, text="  Scenario Lab  ")
         self.notebook.add(self.replenish_tab, text="  Replenish  ")
+        self.notebook.add(self.analytics_tab, text="  Analytics  ")
         self.notebook.add(self.registry_tab, text="  Registry  ")
         self.notebook.add(self.amend_tab, text="  Amend CoPOS DB  ")
         self._build_export_tab()
@@ -176,6 +179,7 @@ class BridgeApp(tk.Tk):
         self._build_ops_ledger_tab()
         self._build_scenario_lab_tab()
         self._build_replenish_tab()
+        self._build_analytics_tab()
         self._build_registry_tab()
         self._build_amend_tab()
 
@@ -1885,6 +1889,311 @@ class BridgeApp(tk.Tk):
                                             defaultextension=".csv", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
         if path:
             return self.export_replenish_csv(path)
+
+    # ------------------------------------------------------------------ analytics dashboard (read-only local preview)
+    def _build_analytics_tab(self):
+        root = self.analytics_tab
+        cfg = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cfg.pack(fill="x", pady=(8, 6))
+        tk.Label(cfg, text="Analytics Dashboard — read-only analytics-v1 mirror combining Barcode Inventory on-hand snapshot, Spoilage Tracker shelf/back lots and staged CoPOS daily movement rows (current vs previous period), with category/aisle/vendor breakdowns, top sellers, spoilage/expiring lots, insights and optional health signals (price sync, data-quality inbox, replenishment). Analytics NEVER writes inventory, spoilage, CoPOS, price batches, workflow or ledger data; no schema/migration. Barcode Inventory owns real-world counts; CoPOS has no working inventory. This desktop tab previews/exports locally; shared multi-user Analytics UI lives in web CoPOS Bridge → Analytics tab.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left").grid(
+            row=0, column=0, columnspan=8, sticky="w", padx=10, pady=(6, 2))
+        paths = tk.Frame(cfg, bg=PANEL); paths.grid(row=1, column=0, columnspan=8, sticky="ew", padx=10, pady=2)
+        tk.Label(paths, text="CoPOS SQLite:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.an_copos_var = tk.StringVar(value=str(getattr(self, "copos_db", "") or dc.default_copos_db_path()))
+        ttk.Entry(paths, textvariable=self.an_copos_var).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        tk.Label(paths, text="Spoilage DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.an_spoilage_var = tk.StringVar(value=str(dm.default_spoilage_store_path()))
+        ttk.Entry(paths, textvariable=self.an_spoilage_var).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        tk.Label(paths, text="Store DB:", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left")
+        self.an_store_var = tk.StringVar(value=str(getattr(self, "store_path", "")))
+        ttk.Entry(paths, textvariable=self.an_store_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        row = tk.Frame(cfg, bg=PANEL); row.grid(row=2, column=0, columnspan=8, sticky="w", padx=10, pady=(2, 2))
+        def addf(label, default, width=5):
+            tk.Label(row, text=label, bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+            var = tk.StringVar(value=str(default)); ttk.Entry(row, textvariable=var, width=width).pack(side="left", padx=(0, 5))
+            return var
+        self.an_days_var = addf("Days", 30)
+        tk.Label(row, text="Category", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.an_category_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.an_category_var, width=10).pack(side="left", padx=(0, 5))
+        tk.Label(row, text="Vendor", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.an_vendor_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.an_vendor_var, width=11).pack(side="left", padx=(0, 5))
+        tk.Label(row, text="Aisles", bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).pack(side="left", padx=(0, 2))
+        self.an_aisles_var = tk.StringVar(value=""); ttk.Entry(row, textvariable=self.an_aisles_var, width=12).pack(side="left", padx=(0, 5))
+        ttk.Button(row, text="↻ Refresh Analytics", command=self._preview_analytics_clicked).pack(side="left", padx=2)
+        ttk.Button(row, text="Export JSON…", command=self._export_analytics_json_dialog).pack(side="left", padx=2)
+        ttk.Button(row, text="Export Daily CSV…", command=self._export_analytics_daily_csv_dialog).pack(side="left", padx=2)
+        ttk.Button(row, text="Export Top CSV…", command=self._export_analytics_top_csv_dialog).pack(side="left", padx=2)
+        self.an_status = tk.Label(cfg, text="Analytics: set parameters and click Refresh.", bg=PANEL, fg=MUTED, font=(self.ui_font, 9))
+        self.an_status.grid(row=3, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 2))
+        self.an_summary = tk.Label(cfg, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.an_summary.grid(row=4, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 2))
+        self.an_meta = tk.Label(cfg, text="", bg=PANEL, fg=MUTED, font=(self.ui_font, 9), wraplength=1120, justify="left")
+        self.an_meta.grid(row=5, column=0, columnspan=8, sticky="w", padx=10, pady=(0, 4))
+
+        cmp = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        cmp.pack(fill="x", padx=14, pady=(0, 4))
+        self.an_compare_tree = ttk.Treeview(cmp, columns=("metric", "cur", "prev", "delta", "pct"), show="headings", height=6)
+        for c, w, txt in (("metric", 150, "Metric"), ("cur", 150, "Current"), ("prev", 150, "Previous"),
+                          ("delta", 120, "Δ"), ("pct", 90, "Δ %")):
+            self.an_compare_tree.heading(c, text=txt); self.an_compare_tree.column(c, width=w, anchor="w")
+        self.an_compare_tree.pack(fill="x", padx=6, pady=4)
+
+        bd = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        bd.pack(fill="x", padx=14, pady=(0, 4))
+        bcols = ("group", "name", "slug", "items", "units", "revenue", "gross", "margin", "spoiled", "on_hand", "stock_cost")
+        self.an_breakdown_tree = ttk.Treeview(bd, columns=bcols, show="headings", height=6)
+        for c, w, txt in (("group", 70, "Group"), ("name", 160, "Name"), ("slug", 85, "Slug"),
+                          ("items", 50, "Items"), ("units", 65, "Units"), ("revenue", 90, "Revenue"),
+                          ("gross", 90, "Gross"), ("margin", 65, "Margin %"), ("spoiled", 65, "Spoiled"),
+                          ("on_hand", 65, "On hand"), ("stock_cost", 90, "Stock cost")):
+            self.an_breakdown_tree.heading(c, text=txt); self.an_breakdown_tree.column(c, width=w, anchor="w")
+        self.an_breakdown_tree.pack(fill="x", padx=6, pady=4)
+
+        card = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        card.pack(fill="both", expand=True, padx=14, pady=(0, 4))
+        tcols = ("upc", "item", "category", "aisle", "vendor", "units", "revenue", "cogs", "gross",
+                 "margin", "spoiled", "on_hand", "srp", "cost")
+        self.an_top_tree = ttk.Treeview(card, columns=tcols, show="headings", height=7)
+        for c, w, txt in (("upc", 105, "UPC"), ("item", 190, "Item"), ("category", 90, "Category"),
+                          ("aisle", 75, "Aisle"), ("vendor", 95, "Vendor"), ("units", 55, "Units"),
+                          ("revenue", 80, "Revenue"), ("cogs", 80, "COGS"), ("gross", 80, "Gross"),
+                          ("margin", 60, "Margin %"), ("spoiled", 60, "Spoiled"), ("on_hand", 55, "On hand"),
+                          ("srp", 55, "SRP"), ("cost", 55, "Cost")):
+            self.an_top_tree.heading(c, text=txt); self.an_top_tree.column(c, width=w, anchor="w")
+        xs = ttk.Scrollbar(card, orient="horizontal", command=self.an_top_tree.xview)
+        ysb = ttk.Scrollbar(card, orient="vertical", command=self.an_top_tree.yview)
+        self.an_top_tree.configure(xscrollcommand=xs.set, yscrollcommand=ysb.set)
+        self.an_top_tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y"); xs.pack(side="bottom", fill="x")
+
+        spoil = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        spoil.pack(fill="x", padx=14, pady=(0, 4))
+        s_left = tk.Frame(spoil, bg=PANEL); s_left.pack(side="left", fill="both", expand=True)
+        self.an_spoilage_tree = ttk.Treeview(s_left, columns=("upc", "item", "category", "aisle", "qty", "value"),
+                                            show="headings", height=4)
+        for c, w, txt in (("upc", 100, "UPC"), ("item", 160, "Spoiled item"), ("category", 85, "Category"),
+                          ("aisle", 70, "Aisle"), ("qty", 60, "Qty spoiled"), ("value", 85, "Est value")):
+            self.an_spoilage_tree.heading(c, text=txt); self.an_spoilage_tree.column(c, width=w, anchor="w")
+        self.an_spoilage_tree.pack(fill="x", padx=4, pady=3)
+        s_right = tk.Frame(spoil, bg=PANEL); s_right.pack(side="left", fill="both", expand=True)
+        self.an_expiring_tree = ttk.Treeview(s_right, columns=("upc", "item", "category", "aisle", "expiry",
+                                                               "days", "remaining", "location", "value"),
+                                            show="headings", height=4)
+        for c, w, txt in (("upc", 100, "UPC"), ("item", 135, "Expiring item"), ("category", 80, "Category"),
+                          ("aisle", 60, "Aisle"), ("expiry", 80, "Expiry"), ("days", 50, "Days"),
+                          ("remaining", 60, "Remaining"), ("location", 70, "Location"), ("value", 75, "Est value")):
+            self.an_expiring_tree.heading(c, text=txt); self.an_expiring_tree.column(c, width=w, anchor="w")
+        self.an_expiring_tree.pack(fill="x", padx=4, pady=3)
+
+        ins = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        ins.pack(fill="x", padx=14, pady=(0, 8))
+        self.an_insights = tk.Label(ins, text="", bg=PANEL, fg=INK, font=(self.ui_font, 9),
+                                   wraplength=1120, justify="left", anchor="w")
+        self.an_insights.pack(fill="x", padx=8, pady=4)
+        self.an_result = None
+
+    def analytics_params_from_fields(self):
+        txt = (self.an_days_var.get() or "").strip()
+        try:
+            days = int(float(txt)) if txt else 30
+        except ValueError:
+            days = 30
+        aisles = [x.strip().lower() for x in (self.an_aisles_var.get() or "").split(",") if x.strip()]
+        return an.normalize_params({
+            "days": days,
+            "category": (self.an_category_var.get() or "").strip(),
+            "vendor": (self.an_vendor_var.get() or "").strip(),
+            "db_slugs": aisles,
+        })
+
+    def preview_analytics(self, catalog=None, copos_db=None, spoilage_path=None, store_path=None,
+                          mapping=None, params=None, today=None, limit=200):
+        catalog = catalog if catalog is not None else tr.load_local_catalog(self.barcode_dir)
+        copos_db = copos_db or self.an_copos_var.get().strip() or getattr(self, "copos_db", "")
+        spoilage_path = spoilage_path if spoilage_path is not None else self.an_spoilage_var.get().strip()
+        if store_path is None:
+            store_path = self.an_store_var.get().strip() or getattr(self, "store_path", "")
+        mapping = mapping if mapping is not None else getattr(self, "mapping", None)
+        p = an.normalize_params(params if params is not None else self.analytics_params_from_fields())
+        opened = None
+        store = None
+        if store_path and os.path.isfile(str(store_path)):
+            try:
+                opened = BridgeStore(str(store_path))
+                store = opened
+            except Exception:
+                store = None
+        try:
+            self.an_result = an.build_from_sources(
+                catalog, copos_db, spoilage_path or None, store=store, params=p,
+                today=today, limit=limit, mapping=mapping, health=True)
+        finally:
+            if opened is not None:
+                opened.close()
+        self.render_analytics()
+        c = self.an_result["summary"]["current"]
+        self.log(f"Analytics preview: {self.an_result['params_text']} — units {c['units_sold']}, "
+                 f"revenue ${c['revenue']:.2f} (read-only)")
+        return self.an_result
+
+    def _preview_analytics_clicked(self):
+        try:
+            self.preview_analytics()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"ERROR analytics preview: {exc}")
+            self.an_status.configure(text=str(exc))
+
+    def render_analytics(self):
+        res = self.an_result or {}
+        summary = res.get("summary") or {}
+        cur = summary.get("current") or {}
+        prev = summary.get("previous") or {}
+        delta = summary.get("delta") or {}
+        delta_pct = summary.get("delta_pct") or {}
+        inv = summary.get("inventory") or {}
+        period = res.get("period") or {}
+        self.an_status.configure(text="Read-only local preview — no live data changed; shared web Analytics tab matches this model.")
+        self.an_summary.configure(
+            text=f"Units {cur.get('units_sold', 0)} · revenue ${float(cur.get('revenue', 0)):,.2f} · "
+                 f"COGS ${float(cur.get('cogs', 0)):,.2f} · gross ${float(cur.get('gross_profit', 0)):,.2f} "
+                 f"({cur.get('margin_pct', 0)}%) · shrink {cur.get('shrink_rate_pct', 0)}% "
+                 f"({cur.get('qty_spoiled', 0)} u) · items {cur.get('items_sold', 0)} · "
+                 f"days with sales {cur.get('days_with_sales', 0)} · "
+                 f"inventory on-hand {inv.get('on_hand_units', 0)} "
+                 f"(cost ${float(inv.get('stock_value_cost', 0)):,.2f} / SRP ${float(inv.get('stock_value_srp', 0)):,.2f}) · "
+                 f"out-of-stock {inv.get('out_of_stock_items', 0)} · negative {inv.get('negative_stock_items', 0)} · "
+                 f"expiring 14d {inv.get('expiring_units_14d', 0)} · expired {inv.get('expired_units', 0)} · "
+                 f"at-risk ${float(inv.get('spoilage_at_risk_value', 0)):,.2f}")
+        self.an_meta.configure(
+            text=f"Model {res.get('model_version', 'analytics-v1')} · {res.get('today', '')} · "
+                 f"{period.get('from', '')}..{period.get('to', '')} ({period.get('days', 0)} days) · "
+                 f"previous {period.get('previous_from', '')}..{period.get('previous_to', '')} · "
+                 f"{res.get('params_text', '')} · {res.get('assumptions', '')}")
+
+        def money(v):
+            return f"${float(v or 0):,.2f}"
+
+        self.an_compare_tree.delete(*self.an_compare_tree.get_children())
+        metrics = [
+            ("Units sold", "units_sold", "u"),
+            ("Revenue", "revenue", "$"),
+            ("COGS", "cogs", "$"),
+            ("Gross profit", "gross_profit", "$"),
+            ("Margin %", "margin_pct", "ppt"),
+            ("Qty spoiled", "qty_spoiled", "u"),
+            ("Shrink rate %", "shrink_rate_pct", "ppt"),
+            ("Items sold", "items_sold", ""),
+            ("Days with sales", "days_with_sales", ""),
+            ("Avg daily units", "avg_daily_units", "u"),
+            ("Avg daily revenue", "avg_daily_revenue", "$"),
+        ]
+        for label_, key, unit in metrics:
+            cv = cur.get(key, 0) or 0
+            pv = prev.get(key, 0) or 0
+            dv = delta.get(key, 0) or 0
+            if unit == "$":
+                cv_s, pv_s, dv_s = money(cv), money(pv), f"{float(dv):+,.2f}"
+            elif unit == "ppt":
+                cv_s, pv_s, dv_s = f"{float(cv):g}%", f"{float(pv):g}%", f"{float(dv):+g}ppt"
+            else:
+                cv_s, pv_s, dv_s = f"{float(cv):g}", f"{float(pv):g}", f"{float(dv):+g}"
+            pct = delta_pct.get(key)
+            self.an_compare_tree.insert("", "end", values=(
+                label_, cv_s, pv_s, dv_s, "—" if pct is None else f"{float(pct):+g}%"))
+
+        self.an_breakdown_tree.delete(*self.an_breakdown_tree.get_children())
+        for group, rows, with_slug in (
+            ("Category", res.get("by_category") or [], False),
+            ("Aisle", res.get("by_aisle") or [], True),
+            ("Vendor", res.get("by_vendor") or [], False),
+        ):
+            for r in rows:
+                self.an_breakdown_tree.insert("", "end", values=(
+                    group, r.get("name"), r.get("slug") if with_slug else "",
+                    r.get("items"), r.get("units_sold"), money(r.get("revenue")),
+                    money(r.get("gross_profit")), r.get("margin_pct"), r.get("qty_spoiled"),
+                    r.get("on_hand_units"), money(r.get("stock_value_cost"))))
+
+        self.an_top_tree.delete(*self.an_top_tree.get_children())
+        for r in res.get("top_sellers") or []:
+            self.an_top_tree.insert("", "end", values=(
+                r.get("upc"), r.get("description"), r.get("category"), r.get("db_slug"),
+                r.get("vendor"), r.get("units_sold"), money(r.get("revenue")),
+                money(r.get("cogs")), money(r.get("gross_profit")), r.get("margin_pct"),
+                r.get("qty_spoiled"), r.get("on_hand"),
+                "" if r.get("srp") is None else money(r.get("srp")),
+                "" if r.get("cost") is None else money(r.get("cost"))))
+
+        spoil = res.get("spoilage") or {}
+        self.an_spoilage_tree.delete(*self.an_spoilage_tree.get_children())
+        for r in spoil.get("top_items") or []:
+            self.an_spoilage_tree.insert("", "end", values=(
+                r.get("upc"), r.get("description"), r.get("category"), r.get("db_slug"),
+                r.get("qty_spoiled"), money(r.get("estimated_value"))))
+        self.an_expiring_tree.delete(*self.an_expiring_tree.get_children())
+        for r in spoil.get("expiring") or []:
+            self.an_expiring_tree.insert("", "end", values=(
+                r.get("upc"), r.get("description"), r.get("category"), r.get("db_slug"),
+                r.get("expiration_date"), r.get("days_left"), r.get("remaining"),
+                r.get("location"), money(r.get("estimated_value"))))
+        ins = res.get("insights") or []
+        if ins:
+            self.an_insights.configure(text="\n".join(
+                f"[{str(i.get('severity', '')).upper()}] {i.get('code', '')} — "
+                f"{i.get('title', '')}: {i.get('detail', '')}" for i in ins))
+        else:
+            self.an_insights.configure(text="No analytics insights for this period.")
+        return res
+
+    def export_analytics_json(self, path=None):
+        if self.an_result is None:
+            self.preview_analytics()
+        out = path or os.path.join(os.getcwd(), "analytics.json")
+        info = an.export_analytics_json(self.an_result, out)
+        self.an_status.configure(text=f"Wrote analytics JSON {info['file']} ({info['rows']} row(s))")
+        self.log(self.an_status.cget("text"))
+        return info
+
+    def _export_analytics_json_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export analytics JSON", initialfile="analytics.json",
+                                            defaultextension=".json", filetypes=[("JSON files", "*.json"), ("All files", "*")])
+        if path:
+            return self.export_analytics_json(path)
+
+    def export_analytics_daily_csv(self, path=None):
+        if self.an_result is None:
+            self.preview_analytics()
+        out = path or os.path.join(os.getcwd(), "analytics-daily.csv")
+        info = an.export_daily_csv(self.an_result, out)
+        self.an_status.configure(text=f"Wrote analytics daily CSV {info['file']} ({info['rows']} row(s))")
+        self.log(self.an_status.cget("text"))
+        return info
+
+    def _export_analytics_daily_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export analytics daily trend CSV",
+                                            initialfile="analytics-daily.csv",
+                                            defaultextension=".csv",
+                                            filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_analytics_daily_csv(path)
+
+    def export_analytics_top_csv(self, path=None):
+        if self.an_result is None:
+            self.preview_analytics()
+        out = path or os.path.join(os.getcwd(), "analytics-top.csv")
+        info = an.export_top_csv(self.an_result, out)
+        self.an_status.configure(text=f"Wrote analytics top sellers CSV {info['file']} ({info['rows']} row(s))")
+        self.log(self.an_status.cget("text"))
+        return info
+
+    def _export_analytics_top_csv_dialog(self):
+        path = filedialog.asksaveasfilename(title="Export analytics top sellers CSV",
+                                            initialfile="analytics-top.csv",
+                                            defaultextension=".csv",
+                                            filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        if path:
+            return self.export_analytics_top_csv(path)
 
     # ------------------------------------------------------------------ shared mapping registry
     def _build_registry_tab(self):

@@ -65,6 +65,7 @@ from work_inbox_tab import WorkInboxTab  # noqa: E402
 from ops_ledger_tab import OpsLedgerTab  # noqa: E402
 from scenario_lab_tab import ScenarioLabTab  # noqa: E402
 from replenish_tab import ReplenishTab  # noqa: E402
+from analytics_tab import AnalyticsTab  # noqa: E402
 from qt_dialogs import BackupsDialog  # noqa: E402
 
 
@@ -161,6 +162,7 @@ class BridgeApp(QMainWindow):
         self.ops_ledger_tab = OpsLedgerTab(self)
         self.scenario_lab_tab = ScenarioLabTab(self)
         self.replenish_tab = ReplenishTab(self)
+        self.analytics_tab = AnalyticsTab(self)
         self.registry_tab = RegistryTab(self)
         self.amend_tab = AmendTab(self)
         self.tabs.addTab(self.export_tab, "  Export → CoPOS  ")
@@ -173,6 +175,7 @@ class BridgeApp(QMainWindow):
         self.tabs.addTab(self.ops_ledger_tab, "  Ops Ledger  ")
         self.tabs.addTab(self.scenario_lab_tab, "  Scenario Lab  ")
         self.tabs.addTab(self.replenish_tab, "  Replenish  ")
+        self.tabs.addTab(self.analytics_tab, "  Analytics  ")
         self.tabs.addTab(self.registry_tab, "  Registry  ")
         self.tabs.addTab(self.amend_tab, "  Amend CoPOS DB  ")
         root.addWidget(self.tabs, 1)

@@ -34,6 +34,7 @@ import dq_inbox as dq
 import ops_ledger as ol
 import scenario_lab as sl
 import replenishment as rp
+import analytics as an
 import translator as tr
 from store import BridgeStore
 
@@ -628,6 +629,44 @@ def cmd_replenish(args) -> int:
         _print_json(result)
     elif not getattr(args, "out", None) and not getattr(args, "csv", None):
         print(rp.replenishment_text(result, max_rows=int(getattr(args, "rows", 30) or 30)))
+    return 0
+
+
+def cmd_analytics(args) -> int:
+    bdir = _barcode_dir(args)
+    catalog = tr.load_local_catalog(bdir)
+    mapping = tr.MappingConfig(getattr(args, "mapping", None) or tr.default_mapping_path())
+    store_path = getattr(args, "store", None) or tr.default_store_path()
+    store = BridgeStore(store_path) if (getattr(args, "store", None) or os.path.isfile(store_path)) else None
+    try:
+        limit = int(getattr(args, "limit", 200) or 200)
+        params = an.normalize_params({
+            "days": getattr(args, "days", 30),
+            "category": getattr(args, "category", "") or "",
+            "vendor": getattr(args, "vendor", "") or "",
+            "db_slugs": getattr(args, "db_scope", None) or [],
+            "limit": limit,
+        })
+        result = an.build_from_sources(
+            catalog, _copos_db(args), _spoilage_db(args), store=store,
+            params=params, today=getattr(args, "today", None), limit=limit,
+            mapping=mapping, health=True)
+    finally:
+        if store is not None:
+            store.close()
+    if getattr(args, "out", None):
+        exported = an.export_analytics_json(result, args.out)
+        print(f"Wrote analytics JSON {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "csv", None):
+        exported = an.export_daily_csv(result, args.csv)
+        print(f"Wrote analytics daily CSV {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "csv_top", None):
+        exported = an.export_top_csv(result, args.csv_top)
+        print(f"Wrote analytics top sellers CSV {exported['file']} ({exported['rows']} row(s))")
+    if getattr(args, "json", False):
+        _print_json(result)
+    elif not getattr(args, "out", None) and not getattr(args, "csv", None) and not getattr(args, "csv_top", None):
+        print(an.analytics_text(result, max_rows=int(getattr(args, "rows", 30) or 30)))
     return 0
 
 
@@ -1280,6 +1319,23 @@ def main(argv=None) -> int:
     sp.add_argument("--out", help="write suggestions JSON")
     sp.add_argument("--csv", help="write suggestion rows CSV")
     sp.set_defaults(func=cmd_replenish)
+
+    sp = sub.add_parser("analytics", help="read-only analytics dashboard (analytics-v1; inventory snapshot + staged daily movement + spoilage lots + health insights)")
+    common(sp)
+    sp.add_argument("--days", type=int, default=30, help="current/previous period days 1..365 (default 30)")
+    sp.add_argument("--category", help="optional category filter")
+    sp.add_argument("--vendor", help="optional vendor filter")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]", help="optional aisle db_slug/label scope")
+    sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB")
+    sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
+    sp.add_argument("--store", help="bridge staging store SQLite DB (staged daily movement rows)")
+    sp.add_argument("--today", help="as-of date YYYY-MM-DD")
+    sp.add_argument("--limit", type=int, default=200, help="max top seller rows 1..500 (default 200)")
+    sp.add_argument("--rows", type=int, default=30, help="text rows to print (default 30)")
+    sp.add_argument("--out", help="write analytics JSON to path/file")
+    sp.add_argument("--csv", help="write daily trend CSV to path/file")
+    sp.add_argument("--csv-top", dest="csv_top", help="write top sellers CSV to path/file")
+    sp.set_defaults(func=cmd_analytics)
 
     sp = sub.add_parser("daily-movement", help="show staged daily movement report totals/rows")
     common(sp)

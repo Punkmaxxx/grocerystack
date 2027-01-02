@@ -1,6 +1,6 @@
 # CoPOS Bridge
 
-**Architecture note:** CoPOS has no working inventory; it tracks sales and spoilage movement, while Barcode Inventory provides real-world counts and Spoilage Tracker owns shelf/back lot detail. Count files/snapshots are reference checks or receive an `INYYYYMM.TXT` export from Barcode Inventory; item-import **Qty (QOH)** is reference-only and unchecked by default.
+**Architecture note:** CoPOS has no working inventory; it tracks sales and spoilage movement, while Barcode Inventory provides real-world counts and Spoilage Tracker owns shelf/back lot detail. Count files/snapshots are reference checks or receive an `INYYYYMM.TXT` export from Barcode Inventory; item-import **Qty (QOH)** is reference-only and unchecked by default. Analytics (`analytics-v1`) is strictly read-only — it summarizes an inventory snapshot, staged daily movement rows and spoilage lots with no writes to inventory, spoilage, CoPOS, price batches, workflow or ledger data.
 
 
 A reciprocity toolkit between the product data you collect in
@@ -52,6 +52,17 @@ and terminal CLI (`copos_bridge_cli.py`). Both share one translation core
 > `HANDOFF.md` for the format references used.
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
+
+## Analytics Dashboard (2027-01-01 — latest)
+
+Desktop mirror of the read-only **`analytics-v1`** dashboard model (the shared web CoPOS Bridge → Analytics tab uses the same fields, formulas, `jsnum` rounding, deterministic ordering, insight codes/text and health contract):
+
+- **Inputs:** Barcode Inventory products/on-hand snapshot (shelf + back, category/vendor/aisle scope, canonical primary product per UPC), Spoilage Tracker active shelf/back lots, staged CoPOS daily movement rows covering current + previous periods, active CoPOS items/PLU aliases, and optional health signals (price sync drift + replenishment suggestions). CoPOS has no working inventory; Barcode Inventory owns real-world counts and Spoilage Tracker owns shelf/back lot detail.
+- **Model (`analytics-v1`):** strict UTC period math (`days` 1–365 default 30; current `today-(D-1)..today`; previous period immediately before); current/previous KPIs `units_sold`, `revenue`, `cogs`, `gross_profit`, `margin_pct`, `items_sold`, `days_with_sales`, `avg_daily_units`, `avg_daily_revenue`, `qty_spoiled`, `shrink_rate_pct`; absolute `delta` + `delta_pct` (units/revenue/gross/shrink); inventory snapshot (`items_in_scope`, on-hand/shelf/back units, stock cost/SRP value, out-of-stock/negative counts, categories/vendors/aisles, expiring 7d/14d units, expired units, at-risk value); daily trend (D ascending date entries); `by_category`/`by_aisle`/`by_vendor` rollups including inventory-only products; `top_sellers`; `spoilage` top items + expiring/expired lots (cap 100); deterministic `insights` (no sales, negative stock, expired/expiring stock, out-of-stock, shrink rate, sales drop/growth, price drift, replenishment) and `summary.health` (price sync + replenishment only).
+- **Read-only guarantee:** Analytics never writes inventory, spoilage, CoPOS, price batches, workflow or ledger data; **no new schema/migration**. Exports are JSON (`analytics.json`), daily trend CSV (`date,units_sold,revenue,cogs,gross_profit,qty_spoiled,items_sold`) and top sellers CSV, both CRLF with CSV formula-injection guards.
+- **CLI:** `python3 copos_bridge_cli.py analytics [--days 30 --category X --vendor Y --db-scope DB --copos-db X --spoilage-db Y --store Z --today YYYY-MM-DD --limit 200 --rows 30 --out FILE --csv FILE --csv-top FILE]` (+ inherited `--json`, `--barcode-dir`, `--mapping`); prints the readable `ANALYTICS DASHBOARD` summary or exports JSON/CSV.
+- **Desktop Qt + Tk Analytics tabs:** after Replenish and before Registry; CoPOS/Spoilage/Store DB paths, Days/Category/Vendor/Aisles inputs, Refresh analytics, compare table (current vs previous + Δ/Δ %), category/aisle/vendor breakdowns, top sellers table, spoilage/expiring tables, insights and read-only hint; JSON, daily CSV and top sellers CSV export (local preview/export only; shared multi-user UI lives in the web Analytics tab).
+- **Tests:** copos-bridge **95/95** + integration **1/1** (new `test_analytics_model_cli_exports_and_filters`, `test_analytics_tk_tab`), bridge Qt **52/52** (new `AnalyticsTabTests`), web **203/203**; shell **`spoilage-tracker-shell-v94`**.
 
 ## Full repo code audit (2027-01-01 — latest)
 

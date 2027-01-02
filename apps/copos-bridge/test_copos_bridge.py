@@ -4323,3 +4323,437 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertEqual(result["summary"]["risk_counts"]["critical"], 1)
         self.assertEqual(result["summary"]["expired_items"], 1)
 
+    def test_analytics_model_cli_exports_and_filters(self):
+        import analytics as an
+        import sell_by as sbr
+        # Seed current (2026-12-07..2026-12-20) and previous (2026-11-23..2026-12-06)
+        # staged daily movement rows for the fixture product/CoPOS code.
+        self.store.upsert_daily_movement(
+            [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+              "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 6,
+              "qty_spoiled": 1, "total_srp": 15.0, "total_cogs": 6.0,
+              "gross_profit": 9.0}],
+            {"from_date": "2026-12-10", "to_date": "2026-12-10"})
+        self.store.upsert_daily_movement(
+            [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+              "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 4,
+              "qty_spoiled": 0, "total_srp": 10.0, "total_cogs": 4.0,
+              "gross_profit": 6.0}],
+            {"from_date": "2026-12-19", "to_date": "2026-12-19"})
+        self.store.upsert_daily_movement(
+            [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+              "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 8,
+              "qty_spoiled": 0, "total_srp": 20.0, "total_cogs": 8.0,
+              "gross_profit": 12.0}],
+            {"from_date": "2026-12-01", "to_date": "2026-12-01"})
+        before_catalog = tr.load_local_catalog(self.bdir)
+        before_products = [(r["upc"], r.get("qty")) for r in before_catalog["rows"]]
+        before_lots = len(sbr.load_spoilage_rows(self.spoilage))
+        before_rows = len(self.store.daily_movement_rows())
+        self.assertEqual(before_rows, 3)
+
+        params = an.normalize_params({"days": 14, "category": "", "vendor": "",
+                                      "db_slugs": [], "limit": 200})
+        self.assertEqual(params["days"], 14)
+        self.assertEqual(an.params_text(params),
+                         "14 days · category all · vendor all · aisles all")
+        self.assertEqual(an.normalize_params({"range_days": 7})["days"], 7)
+        self.assertEqual(an.normalize_params({"horizon_days": 90})["days"], 90)
+        self.assertEqual(an.normalize_params({"days": 0})["days"], 1)
+        self.assertEqual(an.normalize_params({"days": 999})["days"], 365)
+        self.assertEqual(an.normalize_params({"limit": 999})["limit"], 500)
+        self.assertEqual(an.normalize_params({"db_slugs": "Produce, dairy,produce"})["db_slugs"],
+                         ["produce", "dairy"])
+
+        copos_items = sbr.load_copos_items(self.sim)
+        daily_rows = [dict(r) for r in self.store.daily_movement_rows()]
+        spoil_rows = sbr.load_spoilage_rows(self.spoilage)
+        result = an.build_analytics(
+            before_catalog["rows"], copos_items, daily_rows, spoil_rows,
+            params={"days": 14}, today="2026-12-20", limit=200)
+        self.assertEqual(result["model_version"], "analytics-v1")
+        self.assertEqual(result["today"], "2026-12-20")
+        self.assertEqual(result["params"]["days"], 14)
+        self.assertEqual(result["params_text"], "14 days · category all · vendor all · aisles all")
+        self.assertEqual(
+            result["assumptions"],
+            "Read-only analytics (analytics-v1). Uses staged CoPOS daily movement rows for "
+            "sales/spoilage and the Barcode Inventory product snapshot for on-hand stock and "
+            "spoilage lots. No writes are made and there are no forecasts.")
+        self.assertEqual((result["rows_total"], result["rows_returned"]), (1, 1))
+        period = result["period"]
+        self.assertEqual((period["days"], period["from"], period["to"]), (14, "2026-12-07", "2026-12-20"))
+        self.assertEqual((period["previous_from"], period["previous_to"]),
+                         ("2026-11-23", "2026-12-06"))
+        daily = result["daily"]
+        self.assertEqual(len(daily), 14)
+        self.assertEqual([d["date"] for d in daily], sorted(d["date"] for d in daily))
+        self.assertEqual(daily[0]["date"], "2026-12-07")
+        self.assertEqual(daily[-1]["date"], "2026-12-20")
+        day10 = next(d for d in daily if d["date"] == "2026-12-10")
+        self.assertEqual(day10["units_sold"], 6.0)
+        self.assertEqual(day10["revenue"], 15.0)
+        self.assertEqual(day10["cogs"], 6.0)
+        self.assertEqual(day10["gross_profit"], 9.0)
+        self.assertEqual(day10["qty_spoiled"], 1.0)
+        self.assertEqual(day10["items_sold"], 1)
+
+        summary = result["summary"]
+        self.assertEqual(set(summary.keys()),
+                         {"current", "previous", "delta", "delta_pct", "inventory", "health"})
+        cur = summary["current"]
+        prev = summary["previous"]
+        self.assertEqual(set(cur.keys()), {
+            "units_sold", "revenue", "cogs", "gross_profit", "margin_pct", "items_sold",
+            "days_with_sales", "avg_daily_units", "avg_daily_revenue", "qty_spoiled",
+            "shrink_rate_pct"})
+        self.assertEqual(cur["units_sold"], 10.0)
+        self.assertEqual(cur["revenue"], 25.0)
+        self.assertEqual(cur["cogs"], 10.0)
+        self.assertEqual(cur["gross_profit"], 15.0)
+        self.assertEqual(cur["margin_pct"], 60.0)
+        self.assertEqual(cur["items_sold"], 1)
+        self.assertEqual(cur["days_with_sales"], 2)
+        self.assertEqual(cur["qty_spoiled"], 1.0)
+        self.assertEqual(cur["shrink_rate_pct"], 9.1)
+        self.assertEqual(cur["avg_daily_units"], 0.7)
+        self.assertEqual(cur["avg_daily_revenue"], 1.8)
+        self.assertEqual((prev["units_sold"], prev["revenue"], prev["gross_profit"]),
+                         (8.0, 20.0, 12.0))
+        self.assertEqual(prev["items_sold"], 1)
+        self.assertEqual(prev["days_with_sales"], 1)
+        delta = summary["delta"]
+        self.assertEqual(delta["units_sold"], 2.0)
+        self.assertEqual(delta["revenue"], 5.0)
+        self.assertEqual(delta["gross_profit"], 3.0)
+        self.assertEqual(delta["margin_pct"], 0.0)
+        self.assertEqual(delta["qty_spoiled"], 1.0)
+        self.assertEqual(delta["shrink_rate_pct"], 9.1)
+        delta_pct = summary["delta_pct"]
+        self.assertEqual(delta_pct["units_sold"], 25.0)
+        self.assertEqual(delta_pct["revenue"], 25.0)
+        self.assertEqual(delta_pct["gross_profit"], 25.0)
+        self.assertIsNone(delta_pct["qty_spoiled"])
+
+        inv = summary["inventory"]
+        self.assertEqual(set(inv.keys()), {
+            "items_in_scope", "on_hand_units", "shelf_units", "back_units",
+            "stock_value_cost", "stock_value_srp", "out_of_stock_items",
+            "negative_stock_items", "categories", "vendors", "aisles",
+            "expiring_units_7d", "expiring_units_14d", "expired_units",
+            "spoilage_at_risk_value"})
+        self.assertEqual(inv["items_in_scope"], 1)
+        self.assertEqual(inv["on_hand_units"], 10.0)
+        self.assertEqual(inv["shelf_units"], 4.0)
+        self.assertEqual(inv["back_units"], 6.0)
+        self.assertEqual(inv["stock_value_cost"], 10.0)
+        self.assertEqual(inv["stock_value_srp"], 25.0)
+        self.assertEqual((inv["out_of_stock_items"], inv["negative_stock_items"]), (0, 0))
+        self.assertEqual((inv["categories"], inv["vendors"], inv["aisles"]), (1, 1, 1))
+        self.assertEqual(inv["expiring_units_7d"], 9.0)
+        self.assertEqual(inv["expiring_units_14d"], 9.0)
+        self.assertEqual(inv["expired_units"], 0.0)
+        self.assertEqual(inv["spoilage_at_risk_value"], 9.0)
+        self.assertIsNone(summary["health"])
+
+        cats = result["by_category"]
+        self.assertEqual(cats[0]["name"], "Produce")
+        self.assertNotIn("slug", cats[0])
+        self.assertEqual(cats[0]["revenue"], 25.0)
+        self.assertEqual(cats[0]["units_sold"], 10.0)
+        self.assertEqual(cats[0]["on_hand_units"], 10.0)
+        self.assertEqual(cats[0]["stock_value_cost"], 10.0)
+        self.assertEqual(result["by_aisle"][0]["name"], "Produce")
+        self.assertEqual(result["by_aisle"][0]["slug"], "produce")
+        self.assertEqual(result["by_vendor"][0]["name"], "V1")
+        self.assertNotIn("slug", result["by_vendor"][0])
+        top = result["top_sellers"][0]
+        self.assertEqual(top["upc"], self.code)
+        self.assertEqual(top["description"], "Test Apples")
+        self.assertEqual((top["units_sold"], top["revenue"], top["on_hand"]),
+                         (10.0, 25.0, 10))
+        self.assertEqual((top["srp"], top["cost"]), (2.5, 1.0))
+        spoil = result["spoilage"]
+        self.assertEqual(spoil["top_items"][0]["upc"], self.code)
+        self.assertEqual(spoil["top_items"][0]["qty_spoiled"], 1.0)
+        self.assertEqual(spoil["top_items"][0]["estimated_value"], 1.0)
+        self.assertEqual(len(spoil["expiring"]), 1)
+        exp = spoil["expiring"][0]
+        self.assertEqual((exp["expiration_date"], exp["days_left"], exp["remaining"],
+                          exp["location"], exp["estimated_value"]),
+                         ("2026-12-25", 5, 9, "shelf", 9.0))
+        self.assertEqual((spoil["expiring_units_7d"], spoil["expiring_units_14d"]),
+                         (9.0, 9.0))
+        codes = [i["code"] for i in result["insights"]]
+        self.assertEqual(codes, ["expiring_soon", "high_shrink", "sales_growth"])
+        self.assertEqual(result["insights"][0]["code"], "expiring_soon")
+        self.assertEqual(result["insights"][0]["severity"], "medium")
+        self.assertEqual(result["insights"][0]["title"], "Lots expiring within 7 days")
+        self.assertEqual(result["insights"][0]["detail"],
+                         "9 unit(s) expire within 7 days (estimated value $9.00).")
+        self.assertEqual(result["insights"][1]["severity"], "medium")
+        self.assertEqual(result["insights"][1]["title"], "Shrink rate needs attention")
+        self.assertEqual(result["insights"][1]["detail"],
+                         "Spoilage/shrink is 9.1% of movement units this period.")
+        self.assertEqual(result["insights"][2]["detail"],
+                         "Revenue is 25% above the previous 14-day period.")
+
+        # Filters: category/vendor/db_slug exact case-insensitive; unmatched skipped.
+        for scope in ({"category": "produce"}, {"vendor": "v1"}, {"db_slugs": ["produce"]}):
+            filtered = an.build_analytics(
+                before_catalog["rows"], copos_items, daily_rows, spoil_rows,
+                params={"days": 14, **scope}, today="2026-12-20")
+            self.assertEqual(filtered["summary"]["inventory"]["items_in_scope"], 1)
+            self.assertEqual(filtered["summary"]["current"]["revenue"], 25.0)
+        excluded = an.build_analytics(
+            before_catalog["rows"], copos_items, daily_rows, spoil_rows,
+            params={"days": 14, "category": "NoSuch"}, today="2026-12-20")
+        self.assertEqual(excluded["summary"]["inventory"]["items_in_scope"], 0)
+        self.assertEqual(excluded["summary"]["current"]["revenue"], 0.0)
+        self.assertIn("no_sales", [i["code"] for i in excluded["insights"]])
+
+        # Parity: orphan lots count in top-level spoilage (and expiring list)
+        # but NOT in summary.inventory matched-only lot metrics or insights.
+        orphan_lots = spoil_rows + [
+            {"upc": "999000555001", "expiration_date": "2026-12-22",
+             "remaining": 3, "location": "shelf", "entry_mode": "delivery"},
+            {"upc": "999000555002", "expiration_date": "2026-12-18",
+             "remaining": 2, "location": "backstock", "entry_mode": "delivery"},
+            # Matched expired lot: value 4*1.0 = 4.0, one expired lot.
+            {"upc": self.code, "expiration_date": "2026-12-18",
+             "remaining": 4, "location": "shelf", "entry_mode": "delivery"},
+        ]
+        lot_split = an.build_analytics(
+            before_catalog["rows"], copos_items, daily_rows, orphan_lots,
+            params={"days": 14}, today="2026-12-20", limit=200)
+        split_inv = lot_split["summary"]["inventory"]
+        self.assertEqual(split_inv["expiring_units_7d"], 9.0)
+        self.assertEqual(split_inv["expiring_units_14d"], 9.0)
+        self.assertEqual(split_inv["expired_units"], 4.0)
+        self.assertEqual(split_inv["spoilage_at_risk_value"], 13.0)
+        split_spoil = lot_split["spoilage"]
+        self.assertEqual(split_spoil["expiring_units_7d"], 12.0)
+        self.assertEqual(split_spoil["expiring_units_14d"], 12.0)
+        self.assertEqual(split_spoil["expired_units"], 6.0)
+        self.assertEqual(split_spoil["spoilage_at_risk_value"], 13.0)
+        self.assertEqual(len(split_spoil["expiring"]), 4)
+        self.assertEqual([r["expiration_date"] for r in split_spoil["expiring"]],
+                         ["2026-12-18", "2026-12-18", "2026-12-22", "2026-12-25"])
+        self.assertEqual([r["category"] for r in split_spoil["expiring"]],
+                         ["Produce", "Unmapped", "Unmapped", "Produce"])
+        split_ins = {i["code"]: i for i in lot_split["insights"]}
+        self.assertIn("expired_stock", split_ins)
+        self.assertEqual(split_ins["expired_stock"]["detail"],
+                         "4 unit(s) across 1 expired lot(s) are on hand (estimated value $4.00).")
+        self.assertEqual(split_ins["expiring_soon"]["detail"],
+                         "9 unit(s) expire within 7 days (estimated value $9.00).")
+        # Expired orphan-only lots must not trigger the inventory expired insight.
+        orphan_only = an.build_analytics(
+            before_catalog["rows"], copos_items, daily_rows,
+            spoil_rows + [{"upc": "999000555002", "expiration_date": "2026-12-18",
+                           "remaining": 2, "location": "backstock", "entry_mode": "delivery"}],
+            params={"days": 14}, today="2026-12-20", limit=200)
+        self.assertEqual(orphan_only["spoilage"]["expired_units"], 2.0)
+        self.assertEqual(orphan_only["summary"]["inventory"]["expired_units"], 0.0)
+        self.assertNotIn("expired_stock", [i["code"] for i in orphan_only["insights"]])
+
+        # Parity: unmatched movement rows -> canonical padded upc, first non-null
+        # row srp/cost, per-row spoilage unit value, and rows_total/rows_returned.
+        unmatched_code = "999000777001"
+        unmatched_canon = nz.canonical_code(unmatched_code)
+        unmatched_rows = daily_rows + [
+            {"period_end": "2026-12-10", "item_code": unmatched_code,
+             "description": "Mystery Item", "qty_sold": 2, "qty_spoiled": 1,
+             "current_unit_srp": None, "current_unit_cost": 1.5,
+             "total_srp": 5.0, "total_cogs": 3.0, "gross_profit": 2.0},
+            {"period_end": "2026-12-19", "item_code": unmatched_code,
+             "description": "Mystery Item", "qty_sold": 2, "qty_spoiled": 1,
+             "current_unit_srp": 2.5, "current_unit_cost": None,
+             "total_srp": 5.0, "total_cogs": None, "gross_profit": None},
+        ]
+        unm = an.build_analytics(
+            before_catalog["rows"], copos_items, unmatched_rows, spoil_rows,
+            params={"days": 14}, today="2026-12-20", limit=200)
+        self.assertEqual((unm["rows_total"], unm["rows_returned"]), (2, 2))
+        self.assertEqual(unm["summary"]["current"]["items_sold"], 2)
+        self.assertEqual(unm["summary"]["current"]["revenue"], 35.0)
+        unm_top = next(r for r in unm["top_sellers"] if r["upc"] == unmatched_canon)
+        self.assertEqual(unm_top["description"], "Mystery Item")
+        self.assertEqual(unm_top["category"], "Unmapped")
+        self.assertEqual(unm_top["db_slug"], "")
+        self.assertEqual(unm_top["vendor"], "(no vendor)")
+        self.assertEqual((unm_top["srp"], unm_top["cost"]), (2.5, 1.5))
+        self.assertEqual((unm_top["units_sold"], unm_top["revenue"], unm_top["qty_spoiled"]),
+                         (4.0, 10.0, 2.0))
+        unm_spoil = next(r for r in unm["spoilage"]["top_items"]
+                         if r["upc"] == unmatched_canon)
+        self.assertEqual(unm_spoil["qty_spoiled"], 2.0)
+        self.assertEqual(unm_spoil["estimated_value"], 4.0)  # 1*1.5 + 1*2.5 per row
+        capped = an.build_analytics(
+            before_catalog["rows"], copos_items, unmatched_rows, spoil_rows,
+            params={"days": 14}, today="2026-12-20", limit=1)
+        self.assertEqual((capped["rows_total"], capped["rows_returned"]), (2, 1))
+        self.assertEqual(len(capped["top_sellers"]), 1)
+        no_unm = an.build_analytics(
+            before_catalog["rows"], copos_items, unmatched_rows, spoil_rows,
+            params={"days": 14}, today="2026-12-20", limit=200, include_unmatched=False)
+        self.assertEqual((no_unm["rows_total"], no_unm["rows_returned"]), (1, 1))
+        self.assertEqual(no_unm["summary"]["current"]["revenue"], 25.0)
+
+        # Text + exports (JSON indent/trailing newline; CSV headers/CRLF/exact rows).
+        text = an.analytics_text(result, 5)
+        self.assertIn("ANALYTICS DASHBOARD", text)
+        self.assertIn("14 days · category all", text)
+        self.assertIn("Expiring/expired lots", text)
+        outj = an.export_analytics_json(result, os.path.join(self.tmp, "an-export"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertEqual(outj["rows"], 14)
+        with open(outj["file"], "r", encoding="utf-8") as fh:
+            raw_json = fh.read()
+        self.assertTrue(raw_json.endswith("\n"))
+        self.assertIn('\n  "model_version": "analytics-v1"', raw_json)
+        outc = an.export_daily_csv(result, os.path.join(self.tmp, "an-daily.csv"))
+        outt = an.export_top_csv(result, os.path.join(self.tmp, "an-top.csv"))
+        self.assertEqual(outc["rows"], 14)
+        self.assertEqual(outt["rows"], 1)
+        with open(outc["file"], "rb") as fh:
+            daily_bytes = fh.read()
+        self.assertIn(b"\r\n", daily_bytes)
+        self.assertTrue(daily_bytes.startswith(
+            b"date,units_sold,revenue,cogs,gross_profit,qty_spoiled,items_sold\r\n"))
+        daily_lines = daily_bytes.decode("utf-8").split("\r\n")
+        self.assertEqual(daily_lines[1], "2026-12-07,0.0,0.0,0.0,0.0,0.0,0")
+        self.assertIn("2026-12-10,6.0,15.0,6.0,9.0,1.0,1", daily_lines)
+        with open(outt["file"], "r", encoding="utf-8", newline="") as fh:
+            top_text = fh.read()
+        self.assertTrue(top_text.startswith(
+            "upc,description,category,db_slug,vendor,units_sold,revenue,cogs,gross_profit,"
+            "margin_pct,qty_spoiled,on_hand,srp,cost\r\n"))
+        self.assertIn(self.code, top_text)
+        self.assertIn("Test Apples", top_text)
+        # CSV formula-injection guard.
+        self.assertEqual(an._csv_safe("=SUM(A1)"), "'=SUM(A1)")
+        self.assertEqual(an._csv_safe("@cmd"), "'@cmd")
+        self.assertEqual(an._csv_safe("-12.5"), "-12.5")
+
+        # CLI analytics with JSON + daily/top CSV exports.
+        import copos_bridge_cli as cli
+        cli_json = os.path.join(self.tmp, "cli-analytics.json")
+        cli_daily = os.path.join(self.tmp, "cli-analytics-daily.csv")
+        cli_top = os.path.join(self.tmp, "cli-analytics-top.csv")
+        rc = cli.main([
+            "analytics", "--days", "14", "--today", "2026-12-20",
+            "--copos-db", self.sim, "--spoilage-db", self.spoilage,
+            "--store", self.store.path, "--barcode-dir", self.bdir,
+            "--mapping", os.path.join(self.tmp, "an-mapping.json"),
+            "--limit", "50", "--out", cli_json, "--csv", cli_daily, "--csv-top", cli_top,
+        ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(cli_json))
+        self.assertTrue(os.path.isfile(cli_daily))
+        self.assertTrue(os.path.isfile(cli_top))
+        with open(cli_json, "r", encoding="utf-8") as fh:
+            cli_data = json.load(fh)
+        self.assertEqual(cli_data["model_version"], "analytics-v1")
+        self.assertEqual(cli_data["period"]["days"], 14)
+        self.assertEqual(cli_data["period"]["from"], "2026-12-07")
+        self.assertEqual(cli_data["summary"]["current"]["revenue"], 25.0)
+        self.assertEqual(cli_data["summary"]["inventory"]["on_hand_units"], 10.0)
+        self.assertEqual(cli_data["daily"][0]["date"], "2026-12-07")
+        self.assertEqual(cli_data["top_sellers"][0]["upc"], self.code)
+        self.assertEqual((cli_data["rows_total"], cli_data["rows_returned"]), (1, 1))
+        self.assertEqual(cli_data["spoilage"]["expiring"][0]["days_left"], 5)
+        cli_codes = [i["code"] for i in cli_data["insights"]]
+        self.assertIn("expiring_soon", cli_codes)
+        self.assertIn("sales_growth", cli_codes)
+        health = cli_data["summary"]["health"]
+        self.assertIsNotNone(health)
+        self.assertIn("price_sync", health)
+        self.assertIn("replenishment", health)
+        self.assertNotIn("data_quality", health)
+        self.assertEqual(health["price_sync"]["drift_rows"], 0)
+        self.assertEqual(set(health["price_sync"].keys()),
+                         {"drift_rows", "clean", "matched", "local_only", "copos_only"})
+        self.assertEqual(health["price_sync"]["matched"], 1)
+        self.assertEqual(health["price_sync"]["clean"], 1)
+        self.assertEqual((health["price_sync"]["local_only"], health["price_sync"]["copos_only"]),
+                         (0, 0))
+        self.assertEqual(set(health["replenishment"].keys()),
+                         {"order_lines", "order_units", "estimated_order_cost",
+                          "by_status", "vendors_with_orders"})
+        self.assertGreater(health["replenishment"]["order_lines"], 0)
+        self.assertNotIn("data_quality", cli_codes)
+        self.assertIn("replenishment", cli_codes)
+
+        # Analytics is read-only: inputs/store rows unchanged.
+        after_catalog = tr.load_local_catalog(self.bdir)
+        self.assertEqual([(r["upc"], r.get("qty")) for r in after_catalog["rows"]],
+                         before_products)
+        self.assertEqual(len(sbr.load_spoilage_rows(self.spoilage)), before_lots)
+        self.assertEqual(len(self.store.daily_movement_rows()), before_rows)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+    def test_analytics_tk_tab(self):
+        import analytics as an
+        from bridge_app import BridgeApp
+        from store import BridgeStore as TkBridgeStore
+        store_path = os.path.join(self.tmp, "tk-an-store.db")
+        st = TkBridgeStore(store_path)
+        try:
+            st.upsert_daily_movement(
+                [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+                  "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 6,
+                  "qty_spoiled": 1, "total_srp": 15.0, "total_cogs": 6.0,
+                  "gross_profit": 9.0}],
+                {"from_date": "2026-12-10", "to_date": "2026-12-10"})
+            st.upsert_daily_movement(
+                [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+                  "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 4,
+                  "qty_spoiled": 0, "total_srp": 10.0, "total_cogs": 4.0,
+                  "gross_profit": 6.0}],
+                {"from_date": "2026-12-19", "to_date": "2026-12-19"})
+            st.upsert_daily_movement(
+                [{"code": self.code, "description": "Test Apples", "category_code": "PROD",
+                  "current_unit_srp": 2.5, "current_unit_cost": 1.0, "qty_sold": 8,
+                  "qty_spoiled": 0, "total_srp": 20.0, "total_cogs": 8.0,
+                  "gross_profit": 12.0}],
+                {"from_date": "2026-12-01", "to_date": "2026-12-01"})
+        finally:
+            st.close()
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "tk-an-mapping.json"),
+                        store_path=store_path, copos_db=self.sim)
+        try:
+            app.update()
+            tabs = [app.notebook.tab(t, "text") for t in app.notebook.tabs()]
+            self.assertTrue(any("Analytics" in t for t in tabs))
+            rep_i = next(i for i, t in enumerate(tabs) if "Replenish" in t)
+            an_i = next(i for i, t in enumerate(tabs) if "Analytics" in t)
+            reg_i = next(i for i, t in enumerate(tabs) if "Registry" in t)
+            self.assertLess(rep_i, an_i)
+            self.assertLess(an_i, reg_i)
+            params = an.normalize_params({"days": 14, "category": "", "vendor": "",
+                                          "db_slugs": []})
+            result = app.preview_analytics(
+                copos_db=self.sim, spoilage_path=self.spoilage, store_path=store_path,
+                params=params, today="2026-12-20", limit=50, mapping=app.mapping)
+            self.assertEqual(result["model_version"], "analytics-v1")
+            self.assertEqual(result["summary"]["current"]["revenue"], 25.0)
+            self.assertEqual(result["summary"]["inventory"]["on_hand_units"], 10.0)
+            self.assertIn("revenue $25.00", app.an_summary.cget("text"))
+            self.assertIn("Read-only local preview", app.an_status.cget("text"))
+            self.assertEqual(len(app.an_compare_tree.get_children()), 11)
+            self.assertGreater(len(app.an_top_tree.get_children()), 0)
+            self.assertGreater(len(app.an_spoilage_tree.get_children()), 0)
+            self.assertGreater(len(app.an_expiring_tree.get_children()), 0)
+            self.assertGreater(len(app.an_breakdown_tree.get_children()), 0)
+            self.assertIn("expiring_soon", app.an_insights.cget("text"))
+            outj = app.export_analytics_json(os.path.join(self.tmp, "tk-an-export"))
+            outc = app.export_analytics_daily_csv(os.path.join(self.tmp, "tk-an-daily"))
+            outt = app.export_analytics_top_csv(os.path.join(self.tmp, "tk-an-top"))
+            self.assertTrue(os.path.isfile(outj["file"]))
+            self.assertTrue(os.path.isfile(outc["file"]))
+            self.assertTrue(os.path.isfile(outt["file"]))
+            self.assertEqual(outj["rows"], 14)
+        finally:
+            app.destroy()

@@ -26,6 +26,7 @@ import * as dataQualityInbox from "./data_quality_inbox.js";
 import * as opsLedger from "./ops_ledger.js";
 import * as scenarioLab from "./scenario_lab.js";
 import * as replenishment from "./replenishment.js";
+import * as analytics from "./analytics.js";
 import * as coposLookup from "./copos_lookup.js";
 import * as workflow from "./workflow.js";
 import * as priceBatches from "./price_batches.js";
@@ -421,6 +422,11 @@ async function handleApi(request, env, url, ctx) {
   // --- replenishment & par suggestions (/api/replenishment) ---------------------
   if (path === "/api/replenishment" && method === "GET") {
     return replenishment.handleReplenishment(env, url, auth);
+  }
+
+  // --- read-only analytics dashboard (/api/analytics) ---------------------------
+  if (path === "/api/analytics" && method === "GET") {
+    return analytics.handleAnalytics(env, url, auth);
   }
 
   // --- scenario lab (/api/scenario-lab) -----------------------------------------

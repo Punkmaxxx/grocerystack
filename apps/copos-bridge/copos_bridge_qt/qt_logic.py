@@ -49,6 +49,7 @@ try:  # upstream copies the flat module layout in one folder
     import ops_ledger as ol
     import scenario_lab as sl
     import replenishment as rp
+    import analytics as an
     import normalize as nz
     import translator as tr
     from store import BridgeStore
@@ -347,6 +348,7 @@ def prepare_demo_copos_db(dest_path: str, source_path: str | None = None) -> boo
 
 __all__ = [
     "UPSTREAM", "AMEND", "AMEND_ERROR", "DATA_DIR", "bk", "fmt", "nz", "tr", "BridgeStore",
+    "an",
     "nz_yn", "fmt_price", "parse_opt_float", "stored_row_to_item", "CheckVar",
     "category_overrides", "apply_export_overrides", "export_files",
     "sim_db_path", "default_barcode_databases_dir", "copy_sqlite_backup",

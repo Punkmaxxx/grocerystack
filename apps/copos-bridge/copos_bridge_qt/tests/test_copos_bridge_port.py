@@ -468,7 +468,7 @@ class ExportTabTests(BridgeFixture):
     def test_window_smoke_tabs_and_controls(self):
         app = self.new_app()
         self.assertIn("CoPOS Bridge", app.windowTitle())
-        self.assertEqual(app.tabs.count(), 12)
+        self.assertEqual(app.tabs.count(), 13)
         labels = [app.tabs.tabText(i) for i in range(app.tabs.count())]
         self.assertTrue(any("Export" in t for t in labels))
         self.assertTrue(any("Import" in t for t in labels))
@@ -480,6 +480,7 @@ class ExportTabTests(BridgeFixture):
         self.assertTrue(any("Ops Ledger" in t for t in labels))
         self.assertTrue(any("Scenario Lab" in t for t in labels))
         self.assertTrue(any("Replenish" in t for t in labels))
+        self.assertTrue(any("Analytics" in t for t in labels))
         self.assertTrue(any("Registry" in t for t in labels))
         self.assertTrue(any("Amend CoPOS DB" in t for t in labels))
         # export controls
@@ -2764,3 +2765,86 @@ class ReplenishTabTests(BridgeFixture):
             csv_text = fh.read()
         self.assertIn("upc,description", csv_text)
         self.assertIn(str(local_row.get("upc")), csv_text)
+
+
+class AnalyticsTabTests(BridgeFixture):
+    def _make_sim_db(self, local_row):
+        import sqlite3
+        conn = sqlite3.connect(self.copos_db)
+        conn.executescript("""
+            CREATE TABLE items (code TEXT PRIMARY KEY, alt_code TEXT, description TEXT,
+              category_code TEXT, department TEXT, location TEXT, unit_cost REAL,
+              unit_srp REAL, sale_price REAL, sale_starts TEXT, sale_ends TEXT,
+              member_sale_price REAL, member_sale_starts TEXT, member_sale_ends TEXT,
+              qty_on_hand REAL, reorder_level REAL, expiry_days REAL, active TEXT,
+              sales_6mo REAL, sales_3mo REAL, sales_30d REAL, date_last_sold TEXT);
+        """)
+        conn.execute("""INSERT INTO items(code, description, unit_cost, unit_srp, active, sales_30d, sales_6mo)
+            VALUES (?,?,?,?,?,?,?)""",
+            (local_row.get("upc"), local_row.get("title") or "Test Item",
+             float(local_row.get("cost") or 1.0), float(local_row.get("srp") or 2.0),
+             "Y", 30.0, 180.0))
+        conn.commit(); conn.close()
+
+    def test_analytics_tab_preview_readonly_and_export(self):
+        catalog = ql.tr.load_local_catalog(self.bdir)
+        local_row = next((r for r in catalog["rows"] if (r.get("title") or "").strip()),
+                         catalog["rows"][0])
+        self._make_sim_db(local_row)
+        before = ql.tr.load_local_catalog(self.bdir)
+        app = self.new_app()
+        tab = app.analytics_tab
+        params = ql.an.normalize_params({"days": 14, "category": "", "vendor": "",
+                                         "db_slugs": []})
+        res = tab.preview(copos_db=self.copos_db, spoilage_path="", store_path="",
+                          mapping=app.mapping, params=params, today="2026-12-20",
+                          limit=50)
+        self.assertEqual(res["model_version"], "analytics-v1")
+        self.assertEqual(res["period"]["days"], 14)
+        self.assertEqual(len(res["daily"]), 14)
+        self.assertGreater(res["summary"]["inventory"]["items_in_scope"], 0)
+        self.assertGreater(res["summary"]["inventory"]["on_hand_units"], 0)
+        self.assertEqual(res["summary"]["current"]["units_sold"], 0.0)
+        self.assertIn("no_sales", [i["code"] for i in res["insights"]])
+        self.assertIn("Units 0", tab.summary.text())
+        self.assertIn("inventory on-hand", tab.summary.text())
+        self.assertIn("Model analytics-v1", tab.meta.text())
+        self.assertIn("Read-only local preview", tab.hint.text())
+        self.assertEqual(tab.compare_table.rowCount(), 11)
+        self.assertGreater(tab.category_table.rowCount(), 0)
+        self.assertGreater(tab.aisle_table.rowCount(), 0)
+        self.assertGreater(tab.vendor_table.rowCount(), 0)
+        self.assertGreater(tab.top_table.rowCount(), 0)
+        self.assertGreaterEqual(tab.spoilage_table.rowCount(), 0)
+        self.assertGreaterEqual(tab.expiring_table.rowCount(), 0)
+        self.assertIn("no_sales", tab.insights.text())
+        self.assertIn("Analytics preview", self.log_text())
+        outj = tab.export_json(os.path.join(self.tmp, "an-qt-export"))
+        outc = tab.export_daily_csv(os.path.join(self.tmp, "an-qt-daily"))
+        outt = tab.export_top_csv(os.path.join(self.tmp, "an-qt-top"))
+        self.assertTrue(os.path.isfile(outj["file"]))
+        self.assertTrue(os.path.isfile(outc["file"]))
+        self.assertTrue(os.path.isfile(outt["file"]))
+        self.assertEqual(outj["rows"], 14)
+        self.assertEqual(outc["rows"], 14)
+        self.assertGreater(outt["rows"], 0)
+        with open(outj["file"], "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["model_version"], "analytics-v1")
+        self.assertEqual(data["summary"]["inventory"]["on_hand_units"],
+                         res["summary"]["inventory"]["on_hand_units"])
+        with open(outc["file"], "r", encoding="utf-8", newline="") as fh:
+            daily_text = fh.read()
+        self.assertTrue(daily_text.startswith(
+            "date,units_sold,revenue,cogs,gross_profit,qty_spoiled,items_sold\r\n"))
+        with open(outt["file"], "r", encoding="utf-8", newline="") as fh:
+            top_text = fh.read()
+        self.assertTrue(top_text.startswith(
+            "upc,description,category,db_slug,vendor,units_sold,revenue,cogs,gross_profit,"
+            "margin_pct,qty_spoiled,on_hand,srp,cost\r\n"))
+        self.assertIn(str(local_row.get("upc")), top_text)
+        # Read-only: inventory catalog rows unchanged.
+        after = ql.tr.load_local_catalog(self.bdir)
+        self.assertEqual([r.get("upc") for r in after["rows"]],
+                         [r.get("upc") for r in before["rows"]])
+        self.assertEqual(after["rows"][0].get("qty"), before["rows"][0].get("qty"))

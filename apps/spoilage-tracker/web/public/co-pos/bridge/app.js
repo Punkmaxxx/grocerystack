@@ -19,6 +19,7 @@ import {
 } from "../lib/amend.js";
 import { makeZip } from "../lib/zip.js";
 import { normalizeRegistry, registryToMapping, registrySummary } from "../lib/registry.js";
+import { analyticsDailyCsv, analyticsTopCsv } from "../lib/analytics.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -43,6 +44,7 @@ const state = {
   ledgerResult: null, ledgerOffset: 0, ledgerLoading: false, ledgerInitialized: false,
   scenarioMeta: null, scenarioResult: null, scenarioSavedRun: null, scenarioLoading: false,
   replenishResult: null, replenishLoading: false,
+  analyticsResult: null, analyticsLoading: false,
   categoryReference: {}, countsDbSlugs: null,
   amendFile: null, amendKind: "", amendRows: [], amendPlan: null, amendSig: null,
   busy: false, selectedFileKey: null,
@@ -444,6 +446,7 @@ function setTab(tab) {
   $("tabOpsLedger").classList.toggle("active", tab === "opsledger");
   $("tabScenarioLab").classList.toggle("active", tab === "scenariolab");
   $("tabReplenish").classList.toggle("active", tab === "replenish");
+  $("tabAnalytics").classList.toggle("active", tab === "analytics");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -456,6 +459,7 @@ function setTab(tab) {
   $("opsLedgerPanel").classList.toggle("hidden", tab !== "opsledger");
   $("scenarioLabPanel").classList.toggle("hidden", tab !== "scenariolab");
   $("replenishPanel").classList.toggle("hidden", tab !== "replenish");
+  $("analyticsPanel").classList.toggle("hidden", tab !== "analytics");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -472,6 +476,7 @@ function setTab(tab) {
   if (tab === "opsledger") initOpsLedger();
   if (tab === "scenariolab") initScenarioLab();
   if (tab === "replenish") initReplenishment();
+  if (tab === "analytics") initAnalytics();
 }
 
 // ---------------------------------------------------------------------------
@@ -1592,6 +1597,285 @@ function exportReplenishmentCsv() {
     new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }));
   replenishLog(`Exported ${(state.replenishResult.rows || []).length} replenishment row(s) CSV.`);
   notice("Replenishment suggestions CSV downloaded.");
+}
+
+// ---------------------------------------------------------------------------
+// Read-only Analytics dashboard (analytics-v1)
+// ---------------------------------------------------------------------------
+function analyticsLog(line) {
+  const el = $("analyticsLog");
+  if (!el) return;
+  el.textContent += (el.textContent ? "\n" : "") + line;
+}
+function populateAnalyticsFacets() {
+  const cat = state.catalog;
+  const catSel = $("analyticsCategory");
+  if (catSel && cat) {
+    const cur = catSel.value || "";
+    const cats = (cat.categories || []).slice().sort((a, b) => a.localeCompare(b));
+    catSel.innerHTML = `<option value="">all categories</option>` + cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    if (cur && ![...catSel.options].some((o) => o.value === cur)) catSel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    catSel.value = cur;
+  }
+  const vendSel = $("analyticsVendor");
+  if (vendSel && cat) {
+    const cur = vendSel.value || "";
+    const vendors = [...new Set((cat.products || []).map((p) => (p.vendor || "").trim()).filter(Boolean))]
+      .slice(0, 800).sort((a, b) => a.localeCompare(b));
+    vendSel.innerHTML = `<option value="">all vendors</option>` + vendors.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+    if (cur && ![...vendSel.options].some((o) => o.value === cur)) vendSel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    vendSel.value = cur;
+  }
+  const aisleSel = $("analyticsAisles");
+  if (aisleSel && cat) {
+    const selected = new Set([...aisleSel.selectedOptions].map((o) => o.value).filter(Boolean));
+    aisleSel.innerHTML = `<option value="">all aisles</option>` + (cat.databases || []).map((d) =>
+      `<option value="${esc(d.slug)}">${esc(d.label || d.slug)} (${d.count || 0})${d.slug === "default" ? " [staging]" : ""}</option>`).join("");
+    for (const opt of aisleSel.options) opt.selected = Boolean(opt.value && selected.has(opt.value));
+  }
+}
+function analyticsParamsFromForm() {
+  const selected = $("analyticsAisles") ? [...$("analyticsAisles").selectedOptions].map((o) => o.value).filter(Boolean) : [];
+  const daysRaw = Number($("analyticsDays")?.value || 30);
+  return {
+    days: Number.isFinite(daysRaw) && daysRaw > 0 ? Math.trunc(daysRaw) : 30,
+    category: $("analyticsCategory")?.value || "",
+    vendor: $("analyticsVendor")?.value || "",
+    db_slugs: selected,
+  };
+}
+function renderAnalytics() {
+  const res = state.analyticsResult;
+  const emptyIds = ["analyticsCategoryWrap", "analyticsAisleWrap", "analyticsVendorWrap",
+    "analyticsTopWrap", "analyticsSpoilageWrap", "analyticsExpiringWrap", "analyticsHealthWrap",
+    "analyticsInsightsWrap", "analyticsCompareWrap", "analyticsTrendWrap", "analyticsSpoilageTrendWrap"];
+  if (!res) {
+    $("analyticsSummary").innerHTML = "";
+    $("analyticsMeta").textContent = "Analytics not loaded yet — click ↻ Refresh analytics.";
+    $("analyticsAssumptions").textContent = "";
+    for (const id of emptyIds) $(id).innerHTML = `<div class="wrap-more">No analytics data loaded yet.</div>`;
+    if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").disabled = true;
+    if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").disabled = true;
+    if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").disabled = true;
+    return;
+  }
+  const s = res.summary || {};
+  const c = s.current || {}, p = s.previous || {}, d = s.delta || {}, dp = s.delta_pct || {};
+  const inv = s.inventory || {};
+  $("analyticsSummary").innerHTML = [
+    ["Units sold", c.units_sold ?? 0], ["Revenue", scenarioMoney(c.revenue)],
+    ["Gross profit", scenarioMoney(c.gross_profit)], ["Margin", `${c.margin_pct ?? 0}%`],
+    ["Spoiled units", c.qty_spoiled ?? 0], ["Shrink rate", `${c.shrink_rate_pct ?? 0}%`],
+    ["Items sold", c.items_sold ?? 0], ["Days with sales", c.days_with_sales ?? 0],
+    ["Avg daily units", c.avg_daily_units ?? 0], ["Avg daily revenue", scenarioMoney(c.avg_daily_revenue)],
+    ["Items in scope", inv.items_in_scope ?? 0], ["On-hand units", inv.on_hand_units ?? 0],
+    ["Shelf units", inv.shelf_units ?? 0], ["Back units", inv.back_units ?? 0],
+    ["Stock cost value", scenarioMoney(inv.stock_value_cost)], ["Stock SRP value", scenarioMoney(inv.stock_value_srp)],
+    ["Out of stock", inv.out_of_stock_items ?? 0], ["Negative stock", inv.negative_stock_items ?? 0],
+    ["Expiring 7d units", inv.expiring_units_7d ?? 0], ["Expiring 14d units", inv.expiring_units_14d ?? 0],
+    ["Expired units", inv.expired_units ?? 0], ["Spoilage at risk", scenarioMoney(inv.spoilage_at_risk_value)],
+  ].map(([k, v]) => statusCard(k, v)).join("");
+  const src = res.sources || {};
+  $("analyticsMeta").textContent = `Model ${res.model_version || "analytics-v1"} · ${res.params_text || ""} · ` +
+    `period ${res.period?.from || ""}..${res.period?.to || ""} · previous ${res.period?.previous_from || ""}..${res.period?.previous_to || ""} · ` +
+    `today ${res.today || ""} · inventory products ${src.inventory_products ?? 0} · CoPOS items ${src.copos_items ?? 0} · ` +
+    `staged movement rows ${src.daily_movement_rows ?? 0} · spoilage lots ${src.spoilage_lots ?? 0}`;
+  $("analyticsAssumptions").textContent = res.assumptions || "";
+  if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").disabled = false;
+  if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").disabled = false;
+  if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").disabled = false;
+
+  const metrics = [
+    ["units_sold", "Units sold", "num"], ["revenue", "Revenue", "money"], ["cogs", "COGS", "money"],
+    ["gross_profit", "Gross profit", "money"], ["margin_pct", "Margin %", "pct"],
+    ["items_sold", "Items sold", "num"], ["days_with_sales", "Days with sales", "num"],
+    ["avg_daily_units", "Avg daily units", "num"], ["avg_daily_revenue", "Avg daily revenue", "money"],
+    ["qty_spoiled", "Spoiled units", "num"], ["shrink_rate_pct", "Shrink rate %", "pct"],
+  ];
+  const fmtMetric = (kind, v) => kind === "money" ? scenarioMoney(v)
+    : (kind === "pct" ? `${Number(v || 0).toFixed(1)}%` : String(v ?? 0));
+  const deltaVal = (key) => d[key] !== undefined && d[key] !== null ? d[key] : (Number(c[key] || 0) - Number(p[key] || 0));
+  const deltaText = (key, kind) => kind === "money" ? scenarioSigned(deltaVal(key))
+    : (kind === "pct" ? `${scenarioSigned(deltaVal(key), 1)} ppt` : scenarioSigned(deltaVal(key)));
+  $("analyticsCompareWrap").innerHTML = `<table class="counts-table analytics-table analytics-compare-table"><thead><tr>
+    <th>Metric</th><th>Previous</th><th>Current</th><th>Δ</th><th>Δ %</th></tr></thead><tbody>${metrics.map(([key, label, kind]) => {
+      const pctVal = dp[key];
+      const pctTxt = pctVal === null || pctVal === undefined ? "—" : `${pctVal > 0 ? "+" : ""}${esc(pctVal)}%`;
+      return `<tr><td>${esc(label)}</td><td class="mono">${esc(fmtMetric(kind, p[key]))}</td>
+        <td class="mono">${esc(fmtMetric(kind, c[key]))}</td><td class="mono">${esc(deltaText(key, kind))}</td>
+        <td class="mono">${esc(pctTxt)}</td></tr>`;
+    }).join("")}</tbody></table>`;
+
+  const renderBars = (rows, valueKeys, label) => {
+    const list = rows || [];
+    if (!list.length) return `<div class="wrap-more">No daily rows in this period.</div>`;
+    const max = {};
+    for (const k of valueKeys) max[k] = Math.max(...list.map((row) => Number(row[k]) || 0), 0);
+    const cols = list.map((row) => {
+      const bars = valueKeys.map((k) => {
+        const val = Number(row[k]) || 0;
+        const pct = max[k] > 0 ? Math.max(0, Math.min(100, Math.round((val / max[k]) * 100))) : 0;
+        return `<span class="analytics-bar analytics-bar-${esc(k)}" style="height:${pct}%" title="${esc(`${row.date} ${k}: ${val}`)}"></span>`;
+      }).join("");
+      const title = `${row.date}: ` + valueKeys.map((k) => `${k} ${row[k] ?? 0}`).join(" · ");
+      return `<div class="analytics-bar-col" title="${esc(title)}">
+        <div class="analytics-bar-pair">${bars}</div>
+        <span class="analytics-bar-date">${esc(String(row.date || "").slice(5))}</span>
+      </div>`;
+    }).join("");
+    return `<div class="analytics-bars" role="img" aria-label="${esc(label)}">${cols}</div>` +
+      `<div class="analytics-chart-legend">${valueKeys.map((k) =>
+        `<span class="analytics-legend analytics-legend-${esc(k)}">${esc(k.replace(/_/g, " "))}</span>`).join("")}</div>`;
+  };
+  $("analyticsTrendWrap").innerHTML = renderBars(res.daily || [], ["revenue", "units_sold"], "Daily revenue and units sold");
+  $("analyticsSpoilageTrendWrap").innerHTML = renderBars(res.daily || [], ["qty_spoiled"], "Daily spoiled units");
+
+  const renderBreakdown = (rows, includeSlug, emptyMsg) => {
+    if (!(rows || []).length) return `<div class="wrap-more">${esc(emptyMsg)}</div>`;
+    return `<table class="counts-table analytics-table"><thead><tr>
+      <th>Name</th><th>Items</th><th>Units sold</th><th>Revenue</th><th>COGS</th><th>Gross profit</th>
+      <th>Margin %</th><th>Spoiled</th><th>On hand</th><th>Stock cost value</th></tr></thead><tbody>${rows.map((row) => `<tr>
+        <td><strong>${esc(row.name)}</strong>${includeSlug && row.slug ? `<div class="hint mono">${esc(row.slug)}</div>` : ""}</td>
+        <td class="mono">${esc(row.items)}</td><td class="mono">${esc(row.units_sold)}</td>
+        <td class="mono">${esc(scenarioMoney(row.revenue))}</td><td class="mono">${esc(scenarioMoney(row.cogs))}</td>
+        <td class="mono">${esc(scenarioMoney(row.gross_profit))}</td><td class="mono">${esc(`${row.margin_pct ?? 0}%`)}</td>
+        <td class="mono">${esc(row.qty_spoiled)}</td><td class="mono">${esc(row.on_hand_units)}</td>
+        <td class="mono">${esc(scenarioMoney(row.stock_value_cost))}</td></tr>`).join("")}</tbody></table>`;
+  };
+  $("analyticsCategoryWrap").innerHTML = renderBreakdown(res.by_category || [], false, "No categories in scope.");
+  $("analyticsAisleWrap").innerHTML = renderBreakdown(res.by_aisle || [], true, "No aisles in scope.");
+  $("analyticsVendorWrap").innerHTML = renderBreakdown(res.by_vendor || [], false, "No vendors in scope.");
+
+  const moneyOrDash = (v) => v === null || v === undefined ? "—" : scenarioMoney(v);
+  const topRows = res.top_sellers || [];
+  $("analyticsTopWrap").innerHTML = topRows.length ? `<table class="counts-table analytics-table"><thead><tr>
+    <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Vendor</th><th>Units sold</th>
+    <th>Revenue</th><th>COGS</th><th>Gross profit</th><th>Margin %</th><th>Spoiled</th><th>On hand</th>
+    <th>SRP</th><th>Cost</th></tr></thead><tbody>${topRows.map((row) => `<tr>
+      <td class="mono">${esc(row.upc)}</td><td><strong>${esc(row.description)}</strong></td>
+      <td>${esc(row.category)}</td><td>${esc(row.db_slug || "—")}</td><td>${esc(row.vendor || "(no vendor)")}</td>
+      <td class="mono">${esc(row.units_sold)}</td><td class="mono">${esc(scenarioMoney(row.revenue))}</td>
+      <td class="mono">${esc(scenarioMoney(row.cogs))}</td><td class="mono">${esc(scenarioMoney(row.gross_profit))}</td>
+      <td class="mono">${esc(`${row.margin_pct ?? 0}%`)}</td><td class="mono">${esc(row.qty_spoiled)}</td>
+      <td class="mono">${esc(row.on_hand)}</td><td class="mono">${esc(moneyOrDash(row.srp))}</td>
+      <td class="mono">${esc(moneyOrDash(row.cost))}</td></tr>`).join("")}</tbody></table>
+    <div class="wrap-more">Showing ${topRows.length} of ${res.rows_total ?? topRows.length} item(s) · limit ${res.params?.limit ?? 200}.</div>`
+    : `<div class="wrap-more">No sales or inventory items match the current filters.</div>`;
+
+  const spoTop = res.spoilage?.top_items || [];
+  $("analyticsSpoilageWrap").innerHTML = spoTop.length ? `<table class="counts-table analytics-table"><thead><tr>
+    <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Spoiled units</th>
+    <th>Estimated value</th></tr></thead><tbody>${spoTop.map((row) => `<tr>
+      <td class="mono">${esc(row.upc)}</td><td><strong>${esc(row.description)}</strong></td>
+      <td>${esc(row.category)}</td><td>${esc(row.db_slug || "—")}</td>
+      <td class="mono">${esc(row.qty_spoiled)}</td><td class="mono">${esc(scenarioMoney(row.estimated_value))}</td>
+    </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No spoilage movement rows in this period.</div>`;
+
+  const expiring = res.spoilage?.expiring || [];
+  $("analyticsExpiringWrap").innerHTML = expiring.length ? `<table class="counts-table analytics-table"><thead><tr>
+    <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Expiration</th><th>Days left</th>
+    <th>Remaining</th><th>Location</th><th>Estimated value</th></tr></thead><tbody>${expiring.map((row) => `<tr>
+      <td class="mono">${esc(row.upc)}</td><td><strong>${esc(row.description)}</strong></td>
+      <td>${esc(row.category)}</td><td>${esc(row.db_slug || "—")}</td>
+      <td class="mono">${esc(row.expiration_date)}</td>
+      <td class="mono">${esc(row.days_left < 0 ? `${row.days_left} (expired)` : row.days_left)}</td>
+      <td class="mono">${esc(row.remaining)}</td><td>${esc(row.location)}</td>
+      <td class="mono">${esc(scenarioMoney(row.estimated_value))}</td></tr>`).join("")}</tbody></table>`
+    : `<div class="wrap-more">No lots expiring within 14 days or expired.</div>`;
+
+  const h = s.health;
+  if (!h || typeof h !== "object") {
+    $("analyticsHealthWrap").innerHTML = `<div class="wrap-more">No health checks available.</div>`;
+  } else {
+    const hRows = [];
+    if (h.price_sync) {
+      const ps = h.price_sync;
+      hRows.push(["Price sync", `matched ${ps.matched ?? 0} · clean ${ps.clean ?? 0} · drift ${ps.drift_rows ?? 0}`,
+        `local only ${ps.local_only ?? 0} · CoPOS only ${ps.copos_only ?? 0}`]);
+    }
+    if (h.replenishment) {
+      const rp = h.replenishment;
+      const st = Object.entries(rp.by_status || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "none";
+      hRows.push(["Replenishment", `order lines ${rp.order_lines ?? 0} · units ${rp.order_units ?? 0} · est cost ${scenarioMoney(rp.estimated_order_cost)}`,
+        `vendors to order ${rp.vendors_with_orders ?? 0} · status ${st}`]);
+    }
+    if (h.data_quality) {
+      const dq = h.data_quality;
+      const sev = Object.entries(dq.by_severity || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "none";
+      hRows.push(["Data quality", `findings ${dq.total ?? 0}`, `by severity ${sev}`]);
+    }
+    $("analyticsHealthWrap").innerHTML = hRows.length ? `<table class="counts-table analytics-table"><thead><tr>
+      <th>Check</th><th>Summary</th><th>Detail</th></tr></thead><tbody>${hRows.map(([name, summary, detail]) => `<tr>
+        <td><strong>${esc(name)}</strong></td><td>${esc(summary)}</td><td>${esc(detail)}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="wrap-more">No health checks available.</div>`;
+  }
+
+  const insights = res.insights || [];
+  $("analyticsInsightsWrap").innerHTML = insights.length ? `<ul class="analytics-insights">${insights.map((ins) => {
+    const sev = ins.severity || "info";
+    const cls = sev === "high" || sev === "urgent" ? "risk-high" : (sev === "medium" ? "risk-medium" : "status-matched");
+    return `<li class="analytics-insight analytics-sev-${esc(sev)}">
+      <span class="status-pill ${cls}">${esc(sev)}</span>
+      <strong>${esc(ins.title)}</strong>
+      <div class="hint">${esc(ins.detail)}</div>
+    </li>`;
+  }).join("")}</ul>` : `<div class="wrap-more">No analytics insights for the current filters.</div>`;
+}
+async function refreshAnalytics(showNotice = false) {
+  if (state.analyticsLoading) return;
+  if (!auth.requireAuth()) return;
+  state.analyticsLoading = true;
+  try {
+    populateAnalyticsFacets();
+    const p = analyticsParamsFromForm();
+    const q = new URLSearchParams();
+    q.set("days", String(p.days));
+    if (p.category) q.set("category", p.category);
+    if (p.vendor) q.set("vendor", p.vendor);
+    if (p.db_slugs.length) q.set("db_slugs", p.db_slugs.join(","));
+    q.set("limit", "200");
+    const res = await auth.api(`/api/analytics?${q.toString()}`);
+    state.analyticsResult = res;
+    renderAnalytics();
+    const s = res.summary || {};
+    analyticsLog(`Analytics ${res.generated_at || ""} · ${res.params_text || ""}: revenue ${scenarioMoney(s.current?.revenue)}, ` +
+      `gross ${scenarioMoney(s.current?.gross_profit)}, units ${s.current?.units_sold ?? 0}, spoiled ${s.current?.qty_spoiled ?? 0}, ` +
+      `items in scope ${s.inventory?.items_in_scope ?? 0}, insights ${(res.insights || []).length}.`);
+    if (showNotice) notice(`Analytics ready: ${s.inventory?.items_in_scope ?? 0} item(s) in scope, ${res.sources?.daily_movement_rows ?? 0} movement row(s). Read-only — no live data changed.`);
+  } catch (err) {
+    analyticsLog(`ERROR analytics: ${err.message || err}`);
+    notice(err.message || "Could not load analytics.", true);
+  } finally {
+    state.analyticsLoading = false;
+  }
+}
+async function initAnalytics() {
+  populateAnalyticsFacets();
+  if (!state.analyticsResult) await refreshAnalytics(false);
+  else renderAnalytics();
+}
+function exportAnalyticsJson() {
+  if (!state.analyticsResult) return;
+  downloadFile(`analytics-${state.analyticsResult.today || "today"}.json`,
+    new Blob([JSON.stringify(state.analyticsResult, null, 2)], { type: "application/json" }));
+  analyticsLog("Exported analytics JSON.");
+  notice("Analytics JSON downloaded.");
+}
+function exportAnalyticsDailyCsv() {
+  if (!state.analyticsResult) return;
+  const text = analyticsDailyCsv(state.analyticsResult);
+  downloadFile(`analytics-daily-${state.analyticsResult.today || "today"}.csv`,
+    new Blob([text], { type: "text/csv;charset=utf-8" }));
+  analyticsLog(`Exported ${(state.analyticsResult.daily || []).length} daily analytics row(s) CSV.`);
+  notice("Analytics daily CSV downloaded.");
+}
+function exportAnalyticsTopCsv() {
+  if (!state.analyticsResult) return;
+  const text = analyticsTopCsv(state.analyticsResult);
+  downloadFile(`analytics-top-${state.analyticsResult.today || "today"}.csv`,
+    new Blob([text], { type: "text/csv;charset=utf-8" }));
+  analyticsLog(`Exported ${(state.analyticsResult.top_sellers || []).length} top-seller analytics row(s) CSV.`);
+  notice("Analytics top CSV downloaded.");
 }
 
 function scenarioLog(line) {
@@ -2776,6 +3060,7 @@ function bindEventsOnce() {
   $("tabOpsLedger").addEventListener("click", () => setTab("opsledger"));
   $("tabScenarioLab").addEventListener("click", () => setTab("scenariolab"));
   $("tabReplenish").addEventListener("click", () => setTab("replenish"));
+  $("tabAnalytics").addEventListener("click", () => setTab("analytics"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -2935,6 +3220,13 @@ function bindEventsOnce() {
     });
   }
   $("replenishHideNoOrder").addEventListener("change", renderReplenishment);
+  $("analyticsRefreshBtn").addEventListener("click", () => refreshAnalytics(true));
+  $("analyticsExportJsonBtn").addEventListener("click", exportAnalyticsJson);
+  $("analyticsDailyCsvBtn").addEventListener("click", exportAnalyticsDailyCsv);
+  $("analyticsTopCsvBtn").addEventListener("click", exportAnalyticsTopCsv);
+  for (const id of ["analyticsDays", "analyticsCategory", "analyticsVendor", "analyticsAisles"]) {
+    $(id).addEventListener("change", () => refreshAnalytics(false));
+  }
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);
   $("prefixInput").addEventListener("change", invalidateExport);

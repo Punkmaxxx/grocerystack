@@ -119,3 +119,32 @@
 .replenish-rows-table td, .replenish-vendors-table td { vertical-align: top; }
 .replenish-rows-table .status-pill { margin-bottom: 2px; }
 #replenishLog { white-space: pre-wrap; }
+
+/* Read-only Analytics dashboard */
+.analytics-bars { display: flex; align-items: stretch; gap: 3px; height: 190px; padding: 10px 6px 4px; border: 1px solid var(--separator); border-radius: 10px; background: #fbfcff; overflow-x: auto; }
+.analytics-bar-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; flex: 1 1 0; min-width: 10px; height: 100%; }
+.analytics-bar-pair { display: flex; align-items: flex-end; justify-content: center; gap: 2px; width: 100%; flex: 1; min-height: 0; }
+.analytics-bar { display: block; width: 42%; max-width: 12px; min-height: 1px; border-radius: 3px 3px 0 0; background: var(--accent, #1f7ae0); }
+.analytics-bar-revenue { background: #2f7ed8; }
+.analytics-bar-units_sold { background: #2aa889; }
+.analytics-bar-qty_spoiled { background: #d97a00; max-width: 20px; width: 55%; }
+.analytics-bar-col:hover .analytics-bar { filter: brightness(1.08); }
+.analytics-bar-date { font-size: 10px; color: var(--secondary); margin-top: 3px; white-space: nowrap; }
+.analytics-chart-legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 2px 10px; font-size: 12px; color: var(--secondary); }
+.analytics-legend { display: inline-flex; align-items: center; gap: 5px; }
+.analytics-legend::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: #2f7ed8; display: inline-block; }
+.analytics-legend-units_sold::before { background: #2aa889; }
+.analytics-legend-qty_spoiled::before { background: #d97a00; }
+.analytics-table td { vertical-align: top; }
+.analytics-compare-table td, .analytics-compare-table th { white-space: nowrap; }
+.analytics-insights { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.analytics-insight { border: 1px solid var(--border); border-left: 4px solid #9aa8bd; border-radius: 8px; padding: 8px 10px; background: #fbfcff; }
+.analytics-insight strong { margin-left: 4px; }
+.analytics-insight .hint { margin: 4px 0 0; }
+.analytics-sev-high { border-left-color: #c0392b; }
+.analytics-sev-medium { border-left-color: #d69e00; }
+.analytics-sev-info { border-left-color: #2f7ed8; }
+@media (max-width: 760px) {
+  .analytics-bars { height: 150px; }
+  .analytics-bar-date { font-size: 9px; }
+}
