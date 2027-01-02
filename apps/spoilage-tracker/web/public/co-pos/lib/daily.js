@@ -424,6 +424,11 @@ export function buildDailyMovementPreview(report, catalog, { db_slugs = null } =
   for (const e of entries) {
     if (e.status === "not_found") e.default_new = defaultNewKeys.has(canonicalCode(e.code));
   }
+  for (const m of markers.values()) {
+    if (!cleanText(m.source_db || "") && defaultNewKeys.has(canonicalCode(m.upc))) {
+      m.source_db = "Default";
+    }
+  }
   totals.default_new = defaultNewItems.length;
   return {
     period_start: report.metadata?.from_date || "",

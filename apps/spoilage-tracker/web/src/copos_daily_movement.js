@@ -477,17 +477,26 @@ export async function handleDailyMovementPreview(request, env, auth) {
   const { entries, markers, totals, top_products } = summarizeRows(body.rows, index, applied, spoilageSplits);
   const addNewDefault = body.add_new_default !== false;
   let defaultNewItems = [];
+  let defaultNewKeys = new Set();
   if (addNewDefault) {
     const notFoundCodes = entries.filter((e) => e.status === "not_found").map((e) => e.code);
     defaultNewItems = buildDefaultNewItems(body.rows, catalog, notFoundCodes, "daily_movement");
-    const newKeys = new Set(defaultNewItems.map((it) => canonicalFor(it.upc)));
+    defaultNewKeys = new Set(defaultNewItems.map((it) => canonicalFor(it.upc)));
     for (const e of entries) {
-      if (e.status === "not_found") e.default_new = newKeys.has(canonicalFor(e.code));
+      if (e.status === "not_found") e.default_new = defaultNewKeys.has(canonicalFor(e.code));
     }
     totals.default_new = defaultNewItems.length;
   } else {
     for (const e of entries) if (e.status === "not_found") e.default_new = false;
     totals.default_new = 0;
+  }
+  // New Default rows are created from unmatched codes on first apply; mark
+  // their preview markers as source "Default" now so the following apply
+  // inserts that source and an identical re-apply sees no marker change.
+  for (const m of markers) {
+    if (!cleanText(m.source_db || "") && defaultNewKeys.has(canonicalFor(m.upc))) {
+      m.source_db = "Default";
+    }
   }
   const defaultItemsOut = defaultNewItems.map((it) => ({
     upc: it.upc, title: it.title, brand: it.brand, vendor: it.vendor,
@@ -772,6 +781,12 @@ export async function handleDailyMovementApply(request, env, auth) {
            updated_by = excluded.updated_by`
       ).bind(start, end, "default", item.upc, soldUnits, spoiledUnits, now, actor));
       appliedRecorded += 1;
+    }
+  }
+  const defaultNewKeys = new Set(defaultNewItems.map((it) => canonicalFor(it.upc)));
+  for (const marker of markersInChunk.values()) {
+    if (!cleanText(marker.source_db || "") && defaultNewKeys.has(canonicalFor(marker.upc))) {
+      marker.source_db = "Default";
     }
   }
 

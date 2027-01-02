@@ -1870,6 +1870,9 @@ class DailyMovementTests(unittest.TestCase):
                          sorted((r["qty_sold"] for r in top), reverse=True))
         self.assertEqual(top[1]["code"], "012000161001")
         self.assertTrue(top[1]["matched"])
+        self.assertEqual(
+            next(m["source_db"] for m in pv["markers"] if m["upc"] == "999000000004"),
+            "Default")
 
         applied = dm.apply_daily_movement(pv, self.store, self.bdir, spoilage_path=self.sp,
                                           source_files=[self.FIXTURE])
@@ -1901,7 +1904,7 @@ class DailyMovementTests(unittest.TestCase):
         c = sqlite3.connect(self.sp); c.row_factory = sqlite3.Row
         lots = {}
         for r in c.execute(
-                "SELECT upc, location, quantity, thrown_away, entry_mode, client_key FROM expirations"):
+                "SELECT upc, location, quantity, thrown_away, entry_mode, client_key, source_db FROM expirations"):
             lots.setdefault(r["upc"], []).append(dict(r))
         marker = next(r for r in lots["012000161001"] if r["entry_mode"] == "spoilage")
         self.assertEqual((marker["quantity"], marker["thrown_away"]), (1, 1))
@@ -1917,15 +1920,31 @@ class DailyMovementTests(unittest.TestCase):
             self.assertEqual(rem, expected, f"{upc} {loc}")
         self.assertIn("999000000004", lots)
         self.assertEqual(lots["999000000004"][0]["entry_mode"], "spoilage")
+        self.assertEqual(lots["999000000004"][0]["source_db"], "Default")
         self.assertEqual(dict(c.execute("SELECT key, value FROM meta").fetchall()).get("dirty"), "1")
         c.close()
 
-        # Re-import same report: no second subtraction, no new backup.
+        # Re-import same report with a refreshed catalog (Default row now
+        # matched): stable marker source means no marker rewrite or new backup.
+        cat = tr.load_local_catalog(self.bdir)
+        ledger = bk.BackupLedger(self.bdir)
+        backup_root = os.path.join(self.bdir, "backups")
+        ledger_before = len(ledger.records(include_pruned=True))
+        dirs_before = sorted(d for d in os.listdir(backup_root)
+                             if d.startswith("copos-bridge-"))
         pv2 = dm.build_daily_movement_preview(self.store, cat, spoilage_path=self.sp)
         self.assertEqual(pv2["totals"]["updates"], 0)
+        self.assertEqual(pv2["totals"]["default_new"], 0)
+        self.assertEqual(
+            next(m["source_db"] for m in pv2["markers"] if m["upc"] == "999000000004"),
+            "Default")
         applied2 = dm.apply_daily_movement(pv2, self.store, self.bdir, spoilage_path=self.sp)
         self.assertEqual(applied2["updated"], 0)
+        self.assertEqual(applied2["spoilage_markers"], 0)
         self.assertEqual(applied2["backup_dir"], "")
+        self.assertEqual(len(ledger.records(include_pruned=True)), ledger_before)
+        self.assertEqual(sorted(d for d in os.listdir(backup_root)
+                                if d.startswith("copos-bridge-")), dirs_before)
         c = sqlite3.connect(self.inv)
         self.assertEqual(c.execute(
             "SELECT quantity_on_hand FROM products WHERE upc='012000161001'").fetchone()[0], 6)
@@ -4322,6 +4341,30 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertEqual(rows["222222222222"]["action"], "Out of stock — reorder")
         self.assertEqual(result["summary"]["risk_counts"]["critical"], 1)
         self.assertEqual(result["summary"]["expired_items"], 1)
+        # Raw spoilage rows (markers/deleted skipped, quantity - thrown_away,
+        # quantity=None + remaining) must score identically to normalized rows.
+        raw_spoilage = [
+            {"upc": "000000506670", "expiration_date": "2026-12-29",
+             "quantity": 13, "thrown_away": 3, "location": "Shelves",
+             "entry_mode": "delivery"},
+            {"upc": "000000506670", "expiration_date": "2026-12-01",
+             "quantity": 4, "thrown_away": 0, "location": "shelf",
+             "entry_mode": "delivery", "deleted": 1},
+            {"upc": "111111111111", "expiration_date": "2026-12-01",
+             "quantity": 5, "thrown_away": 0, "location": "shelf",
+             "entry_mode": "spoilAge"},
+            {"upc": "111111111111", "expiration_date": "2026-12-10",
+             "quantity": None, "remaining": 5, "location": "shelf"},
+        ]
+        raw_result = sbr.score_sell_by_risk(
+            products, copos, raw_spoilage, today="2026-12-19", window_days=14, limit=100)
+        self.assertEqual(raw_result, result)
+        raw_rows = {r["upc"]: r for r in raw_result["rows"]}
+        self.assertEqual(raw_rows["000000506670"]["earliest_expiry"], "2026-12-29")
+        self.assertEqual(raw_rows["000000506670"]["spoilage_remaining"], 10)
+        self.assertEqual(raw_rows["111111111111"]["earliest_expiry"], "2026-12-10")
+        self.assertEqual(raw_rows["111111111111"]["spoilage_remaining"], 5)
+        self.assertEqual(raw_rows["111111111111"]["days_left"], -9)
 
     def test_analytics_model_cli_exports_and_filters(self):
         import analytics as an
@@ -4684,6 +4727,25 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertGreater(health["replenishment"]["order_lines"], 0)
         self.assertNotIn("data_quality", cli_codes)
         self.assertIn("replenishment", cli_codes)
+
+        # Global --store before the subcommand must survive the analytics
+        # subparser (subparser --store uses argparse.SUPPRESS), while the
+        # subcommand --store form above still works.
+        global_json = os.path.join(self.tmp, "cli-analytics-global-store.json")
+        rc = cli.main([
+            "--store", self.store.path,
+            "analytics", "--days", "14", "--today", "2026-12-20",
+            "--copos-db", self.sim, "--spoilage-db", self.spoilage,
+            "--barcode-dir", self.bdir,
+            "--mapping", os.path.join(self.tmp, "an-mapping.json"),
+            "--limit", "50", "--out", global_json,
+        ])
+        self.assertEqual(rc, 0)
+        with open(global_json, "r", encoding="utf-8") as fh:
+            global_data = json.load(fh)
+        self.assertEqual(global_data["summary"]["current"]["revenue"], 25.0)
+        self.assertEqual(global_data["daily"][0]["date"], "2026-12-07")
+        self.assertEqual(global_data["summary"]["inventory"]["on_hand_units"], 10.0)
 
         # Analytics is read-only: inputs/store rows unchanged.
         after_catalog = tr.load_local_catalog(self.bdir)

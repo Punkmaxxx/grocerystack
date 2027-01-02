@@ -19,7 +19,8 @@ const CODE2 = "999000222001";
 const CODE3 = "999000333001";
 const CODE4 = "999000444001";
 const PLU1 = "000000050128";
-const PLU2 = "000000050129";
+// Separate padded UPC so the inactive CoPOS code 50129 stays unmatched for parity assertions.
+const PLU2 = "000000050199";
 const ORPHAN = "999000999001";
 const ADMIN = { id: 1, username: "admin", display_name: "Admin", role: "admin", permissions: permissionsFor("admin") };
 const READONLY = { id: 3, username: "ro", display_name: "RO", role: "readonly", permissions: permissionsFor("readonly") };
@@ -321,6 +322,35 @@ test("analytics pure model: inventory/sales/spoilage KPIs, deltas, rollups, insi
   assert.equal(defaultOnly.summary.inventory.items_in_scope, 1);
   assert.equal(defaultOnly.summary.inventory.on_hand_units, 5);
   assert.equal(defaultOnly.top_sellers[0].upc, CODE);
+
+  // PLU parity: a short movement code matches an incomplete padded local UPC
+  // (no CoPOS item) via sell_by candidateKeys, without creating a pseudo row.
+  const pluOnly = buildAnalytics({
+    products: [{
+      db_slug: "produce", source_slug: "produce", source_db: "Produce",
+      upc: "000000050128", title: "Scale Potatoes", vendor: "V1", category: "Produce",
+      srp: 2, cost: 1, quantity_on_hand: 4, shelf_stock: 4, back_stock: 0,
+    }],
+    coposItems: [],
+    dailyMovements: [{
+      period_end: "2026-12-15", item_code: "50128", description: "Scale Potatoes",
+      qty_sold: 2, qty_spoiled: 0, current_unit_srp: 2, current_unit_cost: 1,
+      total_srp: null, total_cogs: null, gross_profit: null,
+    }],
+    spoilageRows: [], params: { days: 7 }, today: TODAY, includeUnmatched: true,
+  });
+  assert.equal(pluOnly.summary.inventory.items_in_scope, 1);
+  assert.equal(pluOnly.summary.current.units_sold, 2);
+  assert.equal(pluOnly.summary.current.revenue, 4);
+  assert.equal(pluOnly.summary.current.items_sold, 1);
+  assert.equal(pluOnly.top_sellers.length, 1);
+  assert.equal(pluOnly.top_sellers[0].upc, "000000050128");
+  assert.equal(pluOnly.top_sellers[0].category, "Produce");
+  assert.ok(!pluOnly.top_sellers.some((r) => r.category === "Unmapped" || r.upc === "PLU:50128"));
+  assert.equal(pluOnly.by_category.length, 1);
+  assert.equal(pluOnly.by_category[0].name, "Produce");
+  assert.equal(pluOnly.by_category[0].items, 1);
+  assert.ok(!pluOnly.by_category.some((r) => r.name === "Unmapped"));
 
   // Unmatched aggregation locks: canonical_key precedence, canonicalKey fallback,
   // first non-null current_unit_srp/current_unit_cost, and spoilage value fallback.
@@ -626,6 +656,24 @@ test("bridge web UI exposes Analytics tab and shell cache bumped", () => {
   assert.match(app, /class="analytics-bars"/);
   assert.match(app, /title="\$\{esc\(title\)\}"/);
   assert.ok(!/onclick=/.test(app.slice(app.indexOf("function renderAnalytics"), app.indexOf("async function refreshAnalytics"))));
-  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v94"/);
+  // Stale-cached bridge HTML (pre-Analytics) must not break boot: every Analytics DOM access is guarded.
+  assert.ok(app.includes('if ($("tabAnalytics")) $("tabAnalytics").classList.toggle'));
+  assert.ok(app.includes('if ($("analyticsPanel")) $("analyticsPanel").classList.toggle'));
+  assert.ok(app.includes('if (tab === "analytics" && $("analyticsPanel")) initAnalytics()'));
+  assert.ok(app.includes('if ($("tabAnalytics")) $("tabAnalytics").addEventListener'));
+  assert.ok(app.includes('if ($("analyticsRefreshBtn")) $("analyticsRefreshBtn").addEventListener'));
+  assert.ok(app.includes('if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").addEventListener'));
+  assert.ok(app.includes('if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").addEventListener'));
+  assert.ok(app.includes('if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").addEventListener'));
+  assert.ok(app.includes('const el = $(id);\n    if (el) el.addEventListener("change", () => refreshAnalytics(false));'));
+  assert.ok(app.includes('if (!$("analyticsPanel")) return;'));
+  assert.ok(app.includes('if (!$("analyticsPanel") || !$("analyticsSummary")) return;'));
+  assert.ok(app.includes('if (!$("analyticsPanel") || !state.analyticsResult) return;'));
+  for (const line of app.split("\n")) {
+    if (/\$\("(tabAnalytics|analyticsRefreshBtn|analyticsExportJsonBtn|analyticsDailyCsvBtn|analyticsTopCsvBtn)"\)\.addEventListener/.test(line)) {
+      assert.ok(/^\s*if \(\$\("[^"]+"\)\)/.test(line), `unguarded analytics binding: ${line.trim()}`);
+    }
+  }
+  assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v95"/);
   assert.match(sw, /const CACHE_NAME = "spoilage-tracker-shell-v[0-9]+"/);
 });

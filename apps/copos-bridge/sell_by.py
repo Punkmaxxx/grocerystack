@@ -179,6 +179,43 @@ def load_spoilage_rows(spoilage_path: str | None) -> list[dict]:
         conn.close()
 
 
+def _normalize_spoilage_rows(spoilage_rows) -> list[dict]:
+    """Filter spoilage markers/deleted rows and normalize remaining/expiry/location."""
+    out = []
+    for raw_lot in spoilage_rows or []:
+        lot = raw_lot
+        if not isinstance(lot, dict):
+            try:
+                lot = dict(lot)
+            except (TypeError, ValueError):
+                continue
+        entry_mode = _clean(lot.get("entry_mode")).lower() or "delivery"
+        if entry_mode == "spoilage":
+            continue
+        if int(_float(lot.get("deleted"), 0)) != 0:
+            continue
+        upc = _clean(lot.get("upc"))
+        if not upc:
+            continue
+        if lot.get("quantity") is not None:
+            rem = max(0, int(_float(lot.get("quantity")) - _float(lot.get("thrown_away"))))
+        else:
+            rem = max(0, int(_float(lot.get("remaining"))))
+        if rem <= 0:
+            continue
+        expiry = _parse_day(lot.get("expiration_date"))
+        location = ("shelf" if _clean(lot.get("location")).lower() in ("shelf", "shelves")
+                    else "backstock")
+        out.append({
+            "upc": upc,
+            "expiration_date": expiry.isoformat() if expiry else "",
+            "remaining": rem,
+            "location": location,
+            "entry_mode": entry_mode,
+        })
+    return out
+
+
 def recent_sales_from_store(store, today: str | None = None) -> dict[str, float]:
     """Sum Qty Sold from recent staged daily movement periods (last 30 days)."""
     today_d = _parse_day(_today(today))
@@ -284,11 +321,12 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
     today_d = _parse_day(today_iso)
     window = max(1, int(window_days or 14))
     recent_sales = recent_sales or {}
+    normalized_lots = _normalize_spoilage_rows(spoilage_rows)
 
     by_raw, by_canonical = _build_copos_matcher(copos_items or [])
     lots_by_raw: dict[str, list[dict]] = {}
     lots_by_canonical: dict[str, list[dict]] = {}
-    for lot in spoilage_rows or []:
+    for lot in normalized_lots:
         raw = _clean(lot.get("upc"))
         if not raw:
             continue
@@ -504,7 +542,7 @@ def score_sell_by_risk(products, copos_items, spoilage_rows, today: str | None =
         "reorder_items": sum(1 for r in rows if r["reorder_needed"]),
         "no_sales_stock_items": sum(1 for r in rows if r["sales_basis"] == "none" and r["on_hand"] > 0),
         "copos_items": len(copos_items or []),
-        "spoilage_lots": len(spoilage_rows or []),
+        "spoilage_lots": len(normalized_lots),
     }
     return {"summary": summary, "rows": rows[:max(0, int(limit or 100))]}
 

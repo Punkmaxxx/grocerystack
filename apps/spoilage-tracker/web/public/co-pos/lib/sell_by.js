@@ -155,6 +155,7 @@ export function scoreSellByRisk({
   const window = Math.max(1, Math.trunc(Number(windowDays) || 14));
   const matcher = buildMatcher(coposItems);
   const lotsByCanonical = new Map(), lotsByRaw = new Map();
+  let activeSpoilageLots = 0;
   for (const lot of spoilageRows || []) {
     if (clean(lot.entry_mode).toLowerCase() === "spoilage") continue;
     if (Number(lot.deleted || 0) !== 0) continue;
@@ -172,6 +173,7 @@ export function scoreSellByRisk({
     };
     if (!lotsByRaw.has(upc)) lotsByRaw.set(upc, []);
     lotsByRaw.get(upc).push(entry);
+    activeSpoilageLots += 1;
     const key = canonicalKey(upc);
     if (key) {
       if (!lotsByCanonical.has(key)) lotsByCanonical.set(key, []);
@@ -348,7 +350,7 @@ export function scoreSellByRisk({
     reorder_items: rows.filter((r) => r.reorder_needed).length,
     no_sales_stock_items: rows.filter((r) => r.sales_basis === "none" && r.on_hand > 0).length,
     copos_items: (coposItems || []).length,
-    spoilage_lots: (spoilageRows || []).length,
+    spoilage_lots: activeSpoilageLots,
   };
   return { summary, rows: rows.slice(0, Math.max(0, Math.trunc(Number(limit) || 100))) };
 }

@@ -1328,7 +1328,8 @@ def main(argv=None) -> int:
     sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]", help="optional aisle db_slug/label scope")
     sp.add_argument("--copos-db", help="CoPOS simulator SQLite DB")
     sp.add_argument("--spoilage-db", help="Spoilage Tracker SQLite path")
-    sp.add_argument("--store", help="bridge staging store SQLite DB (staged daily movement rows)")
+    sp.add_argument("--store", default=argparse.SUPPRESS,
+                    help="bridge staging store SQLite DB (staged daily movement rows)")
     sp.add_argument("--today", help="as-of date YYYY-MM-DD")
     sp.add_argument("--limit", type=int, default=200, help="max top seller rows 1..500 (default 200)")
     sp.add_argument("--rows", type=int, default=30, help="text rows to print (default 30)")

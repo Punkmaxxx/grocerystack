@@ -1,7 +1,7 @@
 // Read-only analytics model (analytics-v1): inventory snapshot + staged CoPOS
 // daily movement + spoilage lots. Pure functions; never writes live data.
 import { cleanText, parseNumber, canonicalCode } from "./format.js";
-import { canonicalKey, buildMatcher, matchItem, lotsFor } from "./sell_by.js";
+import { canonicalKey, candidateKeys, buildMatcher, matchItem, lotsFor } from "./sell_by.js";
 import { aliasCandidates } from "./registry.js";
 
 const clean = (v, max = 200) => cleanText(v).slice(0, max);
@@ -286,7 +286,8 @@ export function buildAnalytics({
     productByKey.set(rec.key, rec);
     const key = canonicalKey(rec.product.upc);
     if (key) productByKey.set(key, rec);
-    for (const cand of aliasCandidates(rec.product.upc, registry || {})) {
+    for (const cand of [...candidateKeys(rec.product.upc, registry || {}),
+      ...aliasCandidates(rec.product.upc, registry || {})]) {
       const ck = canonicalKey(cand);
       if (ck && !productByKey.has(ck)) productByKey.set(ck, rec);
     }
@@ -319,6 +320,10 @@ export function buildAnalytics({
         }
       }
       for (const cand of aliasCandidates(rawCode, registry || {})) {
+        const ck = canonicalKey(cand);
+        if (ck && productByKey.has(ck)) return productByKey.get(ck);
+      }
+      for (const cand of candidateKeys(rawCode, registry || {})) {
         const ck = canonicalKey(cand);
         if (ck && productByKey.has(ck)) return productByKey.get(ck);
       }

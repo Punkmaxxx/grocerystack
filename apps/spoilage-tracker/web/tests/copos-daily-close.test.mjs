@@ -229,6 +229,10 @@ test("pure sell-by risk scoring types: expired critical, PLU alias, reorder and 
     spoilageRows: [
       { upc: "000000506670", expiration_date: "2026-12-29", quantity: 10, thrown_away: 0, location: "shelf" },
       { upc: "111111111111", expiration_date: "2026-12-10", quantity: 5, thrown_away: 0, location: "shelf" },
+      // Markers, deleted rows and zero-remaining lots are not active spoilage lots.
+      { upc: "000000506670", expiration_date: "2026-12-29", quantity: 3, thrown_away: 3, location: "shelf", entry_mode: "spoilage" },
+      { upc: "000000506670", expiration_date: "2026-12-29", quantity: 2, thrown_away: 0, location: "shelf", deleted: 1 },
+      { upc: "000000506670", expiration_date: "2026-12-29", quantity: 4, thrown_away: 4, location: "shelf" },
     ],
     recentSales: {},
   });
@@ -242,6 +246,7 @@ test("pure sell-by risk scoring types: expired critical, PLU alias, reorder and 
   assert.equal(result.summary.risk_counts.critical, 1);
   assert.equal(result.summary.risk_counts.high, 1);
   assert.equal(result.summary.expired_items, 1);
+  assert.equal(result.summary.spoilage_lots, 2);
 });
 
 

@@ -446,7 +446,7 @@ function setTab(tab) {
   $("tabOpsLedger").classList.toggle("active", tab === "opsledger");
   $("tabScenarioLab").classList.toggle("active", tab === "scenariolab");
   $("tabReplenish").classList.toggle("active", tab === "replenish");
-  $("tabAnalytics").classList.toggle("active", tab === "analytics");
+  if ($("tabAnalytics")) $("tabAnalytics").classList.toggle("active", tab === "analytics");
   $("tabAmend").classList.toggle("active", tab === "amend");
   $("exportPanel").classList.toggle("hidden", tab !== "export");
   $("importPanel").classList.toggle("hidden", tab !== "import");
@@ -459,7 +459,7 @@ function setTab(tab) {
   $("opsLedgerPanel").classList.toggle("hidden", tab !== "opsledger");
   $("scenarioLabPanel").classList.toggle("hidden", tab !== "scenariolab");
   $("replenishPanel").classList.toggle("hidden", tab !== "replenish");
-  $("analyticsPanel").classList.toggle("hidden", tab !== "analytics");
+  if ($("analyticsPanel")) $("analyticsPanel").classList.toggle("hidden", tab !== "analytics");
   $("amendPanel").classList.toggle("hidden", tab !== "amend");
   if (tab === "amend") loadAmendBackups().catch(() => {});
   if (tab === "dailyclose") {
@@ -476,7 +476,7 @@ function setTab(tab) {
   if (tab === "opsledger") initOpsLedger();
   if (tab === "scenariolab") initScenarioLab();
   if (tab === "replenish") initReplenishment();
-  if (tab === "analytics") initAnalytics();
+  if (tab === "analytics" && $("analyticsPanel")) initAnalytics();
 }
 
 // ---------------------------------------------------------------------------
@@ -1608,6 +1608,7 @@ function analyticsLog(line) {
   el.textContent += (el.textContent ? "\n" : "") + line;
 }
 function populateAnalyticsFacets() {
+  if (!$("analyticsPanel")) return;
   const cat = state.catalog;
   const catSel = $("analyticsCategory");
   if (catSel && cat) {
@@ -1635,6 +1636,7 @@ function populateAnalyticsFacets() {
   }
 }
 function analyticsParamsFromForm() {
+  if (!$("analyticsPanel")) return { days: 30, category: "", vendor: "", db_slugs: [] };
   const selected = $("analyticsAisles") ? [...$("analyticsAisles").selectedOptions].map((o) => o.value).filter(Boolean) : [];
   const daysRaw = Number($("analyticsDays")?.value || 30);
   return {
@@ -1645,15 +1647,18 @@ function analyticsParamsFromForm() {
   };
 }
 function renderAnalytics() {
+  if (!$("analyticsPanel") || !$("analyticsSummary")) return;
+  const setHtml = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
   const res = state.analyticsResult;
   const emptyIds = ["analyticsCategoryWrap", "analyticsAisleWrap", "analyticsVendorWrap",
     "analyticsTopWrap", "analyticsSpoilageWrap", "analyticsExpiringWrap", "analyticsHealthWrap",
     "analyticsInsightsWrap", "analyticsCompareWrap", "analyticsTrendWrap", "analyticsSpoilageTrendWrap"];
   if (!res) {
-    $("analyticsSummary").innerHTML = "";
-    $("analyticsMeta").textContent = "Analytics not loaded yet — click ↻ Refresh analytics.";
-    $("analyticsAssumptions").textContent = "";
-    for (const id of emptyIds) $(id).innerHTML = `<div class="wrap-more">No analytics data loaded yet.</div>`;
+    setHtml("analyticsSummary", "");
+    setText("analyticsMeta", "Analytics not loaded yet — click ↻ Refresh analytics.");
+    setText("analyticsAssumptions", "");
+    for (const id of emptyIds) setHtml(id, `<div class="wrap-more">No analytics data loaded yet.</div>`);
     if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").disabled = true;
     if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").disabled = true;
     if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").disabled = true;
@@ -1662,7 +1667,7 @@ function renderAnalytics() {
   const s = res.summary || {};
   const c = s.current || {}, p = s.previous || {}, d = s.delta || {}, dp = s.delta_pct || {};
   const inv = s.inventory || {};
-  $("analyticsSummary").innerHTML = [
+  setHtml("analyticsSummary", [
     ["Units sold", c.units_sold ?? 0], ["Revenue", scenarioMoney(c.revenue)],
     ["Gross profit", scenarioMoney(c.gross_profit)], ["Margin", `${c.margin_pct ?? 0}%`],
     ["Spoiled units", c.qty_spoiled ?? 0], ["Shrink rate", `${c.shrink_rate_pct ?? 0}%`],
@@ -1674,13 +1679,13 @@ function renderAnalytics() {
     ["Out of stock", inv.out_of_stock_items ?? 0], ["Negative stock", inv.negative_stock_items ?? 0],
     ["Expiring 7d units", inv.expiring_units_7d ?? 0], ["Expiring 14d units", inv.expiring_units_14d ?? 0],
     ["Expired units", inv.expired_units ?? 0], ["Spoilage at risk", scenarioMoney(inv.spoilage_at_risk_value)],
-  ].map(([k, v]) => statusCard(k, v)).join("");
+  ].map(([k, v]) => statusCard(k, v)).join(""));
   const src = res.sources || {};
-  $("analyticsMeta").textContent = `Model ${res.model_version || "analytics-v1"} · ${res.params_text || ""} · ` +
+  setText("analyticsMeta", `Model ${res.model_version || "analytics-v1"} · ${res.params_text || ""} · ` +
     `period ${res.period?.from || ""}..${res.period?.to || ""} · previous ${res.period?.previous_from || ""}..${res.period?.previous_to || ""} · ` +
     `today ${res.today || ""} · inventory products ${src.inventory_products ?? 0} · CoPOS items ${src.copos_items ?? 0} · ` +
-    `staged movement rows ${src.daily_movement_rows ?? 0} · spoilage lots ${src.spoilage_lots ?? 0}`;
-  $("analyticsAssumptions").textContent = res.assumptions || "";
+    `staged movement rows ${src.daily_movement_rows ?? 0} · spoilage lots ${src.spoilage_lots ?? 0}`);
+  setText("analyticsAssumptions", res.assumptions || "");
   if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").disabled = false;
   if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").disabled = false;
   if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").disabled = false;
@@ -1697,14 +1702,14 @@ function renderAnalytics() {
   const deltaVal = (key) => d[key] !== undefined && d[key] !== null ? d[key] : (Number(c[key] || 0) - Number(p[key] || 0));
   const deltaText = (key, kind) => kind === "money" ? scenarioSigned(deltaVal(key))
     : (kind === "pct" ? `${scenarioSigned(deltaVal(key), 1)} ppt` : scenarioSigned(deltaVal(key)));
-  $("analyticsCompareWrap").innerHTML = `<table class="counts-table analytics-table analytics-compare-table"><thead><tr>
+  setHtml("analyticsCompareWrap", `<table class="counts-table analytics-table analytics-compare-table"><thead><tr>
     <th>Metric</th><th>Previous</th><th>Current</th><th>Δ</th><th>Δ %</th></tr></thead><tbody>${metrics.map(([key, label, kind]) => {
       const pctVal = dp[key];
       const pctTxt = pctVal === null || pctVal === undefined ? "—" : `${pctVal > 0 ? "+" : ""}${esc(pctVal)}%`;
       return `<tr><td>${esc(label)}</td><td class="mono">${esc(fmtMetric(kind, p[key]))}</td>
         <td class="mono">${esc(fmtMetric(kind, c[key]))}</td><td class="mono">${esc(deltaText(key, kind))}</td>
         <td class="mono">${esc(pctTxt)}</td></tr>`;
-    }).join("")}</tbody></table>`;
+    }).join("")}</tbody></table>`);
 
   const renderBars = (rows, valueKeys, label) => {
     const list = rows || [];
@@ -1727,8 +1732,8 @@ function renderAnalytics() {
       `<div class="analytics-chart-legend">${valueKeys.map((k) =>
         `<span class="analytics-legend analytics-legend-${esc(k)}">${esc(k.replace(/_/g, " "))}</span>`).join("")}</div>`;
   };
-  $("analyticsTrendWrap").innerHTML = renderBars(res.daily || [], ["revenue", "units_sold"], "Daily revenue and units sold");
-  $("analyticsSpoilageTrendWrap").innerHTML = renderBars(res.daily || [], ["qty_spoiled"], "Daily spoiled units");
+  setHtml("analyticsTrendWrap", renderBars(res.daily || [], ["revenue", "units_sold"], "Daily revenue and units sold"));
+  setHtml("analyticsSpoilageTrendWrap", renderBars(res.daily || [], ["qty_spoiled"], "Daily spoiled units"));
 
   const renderBreakdown = (rows, includeSlug, emptyMsg) => {
     if (!(rows || []).length) return `<div class="wrap-more">${esc(emptyMsg)}</div>`;
@@ -1742,13 +1747,13 @@ function renderAnalytics() {
         <td class="mono">${esc(row.qty_spoiled)}</td><td class="mono">${esc(row.on_hand_units)}</td>
         <td class="mono">${esc(scenarioMoney(row.stock_value_cost))}</td></tr>`).join("")}</tbody></table>`;
   };
-  $("analyticsCategoryWrap").innerHTML = renderBreakdown(res.by_category || [], false, "No categories in scope.");
-  $("analyticsAisleWrap").innerHTML = renderBreakdown(res.by_aisle || [], true, "No aisles in scope.");
-  $("analyticsVendorWrap").innerHTML = renderBreakdown(res.by_vendor || [], false, "No vendors in scope.");
+  setHtml("analyticsCategoryWrap", renderBreakdown(res.by_category || [], false, "No categories in scope."));
+  setHtml("analyticsAisleWrap", renderBreakdown(res.by_aisle || [], true, "No aisles in scope."));
+  setHtml("analyticsVendorWrap", renderBreakdown(res.by_vendor || [], false, "No vendors in scope."));
 
   const moneyOrDash = (v) => v === null || v === undefined ? "—" : scenarioMoney(v);
   const topRows = res.top_sellers || [];
-  $("analyticsTopWrap").innerHTML = topRows.length ? `<table class="counts-table analytics-table"><thead><tr>
+  setHtml("analyticsTopWrap", topRows.length ? `<table class="counts-table analytics-table"><thead><tr>
     <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Vendor</th><th>Units sold</th>
     <th>Revenue</th><th>COGS</th><th>Gross profit</th><th>Margin %</th><th>Spoiled</th><th>On hand</th>
     <th>SRP</th><th>Cost</th></tr></thead><tbody>${topRows.map((row) => `<tr>
@@ -1760,19 +1765,19 @@ function renderAnalytics() {
       <td class="mono">${esc(row.on_hand)}</td><td class="mono">${esc(moneyOrDash(row.srp))}</td>
       <td class="mono">${esc(moneyOrDash(row.cost))}</td></tr>`).join("")}</tbody></table>
     <div class="wrap-more">Showing ${topRows.length} of ${res.rows_total ?? topRows.length} item(s) · limit ${res.params?.limit ?? 200}.</div>`
-    : `<div class="wrap-more">No sales or inventory items match the current filters.</div>`;
+    : `<div class="wrap-more">No sales or inventory items match the current filters.</div>`);
 
   const spoTop = res.spoilage?.top_items || [];
-  $("analyticsSpoilageWrap").innerHTML = spoTop.length ? `<table class="counts-table analytics-table"><thead><tr>
+  setHtml("analyticsSpoilageWrap", spoTop.length ? `<table class="counts-table analytics-table"><thead><tr>
     <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Spoiled units</th>
     <th>Estimated value</th></tr></thead><tbody>${spoTop.map((row) => `<tr>
       <td class="mono">${esc(row.upc)}</td><td><strong>${esc(row.description)}</strong></td>
       <td>${esc(row.category)}</td><td>${esc(row.db_slug || "—")}</td>
       <td class="mono">${esc(row.qty_spoiled)}</td><td class="mono">${esc(scenarioMoney(row.estimated_value))}</td>
-    </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No spoilage movement rows in this period.</div>`;
+    </tr>`).join("")}</tbody></table>` : `<div class="wrap-more">No spoilage movement rows in this period.</div>`);
 
   const expiring = res.spoilage?.expiring || [];
-  $("analyticsExpiringWrap").innerHTML = expiring.length ? `<table class="counts-table analytics-table"><thead><tr>
+  setHtml("analyticsExpiringWrap", expiring.length ? `<table class="counts-table analytics-table"><thead><tr>
     <th>UPC</th><th>Description</th><th>Category</th><th>Aisle</th><th>Expiration</th><th>Days left</th>
     <th>Remaining</th><th>Location</th><th>Estimated value</th></tr></thead><tbody>${expiring.map((row) => `<tr>
       <td class="mono">${esc(row.upc)}</td><td><strong>${esc(row.description)}</strong></td>
@@ -1781,11 +1786,11 @@ function renderAnalytics() {
       <td class="mono">${esc(row.days_left < 0 ? `${row.days_left} (expired)` : row.days_left)}</td>
       <td class="mono">${esc(row.remaining)}</td><td>${esc(row.location)}</td>
       <td class="mono">${esc(scenarioMoney(row.estimated_value))}</td></tr>`).join("")}</tbody></table>`
-    : `<div class="wrap-more">No lots expiring within 14 days or expired.</div>`;
+    : `<div class="wrap-more">No lots expiring within 14 days or expired.</div>`);
 
   const h = s.health;
   if (!h || typeof h !== "object") {
-    $("analyticsHealthWrap").innerHTML = `<div class="wrap-more">No health checks available.</div>`;
+    setHtml("analyticsHealthWrap", `<div class="wrap-more">No health checks available.</div>`);
   } else {
     const hRows = [];
     if (h.price_sync) {
@@ -1804,14 +1809,14 @@ function renderAnalytics() {
       const sev = Object.entries(dq.by_severity || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "none";
       hRows.push(["Data quality", `findings ${dq.total ?? 0}`, `by severity ${sev}`]);
     }
-    $("analyticsHealthWrap").innerHTML = hRows.length ? `<table class="counts-table analytics-table"><thead><tr>
+    setHtml("analyticsHealthWrap", hRows.length ? `<table class="counts-table analytics-table"><thead><tr>
       <th>Check</th><th>Summary</th><th>Detail</th></tr></thead><tbody>${hRows.map(([name, summary, detail]) => `<tr>
         <td><strong>${esc(name)}</strong></td><td>${esc(summary)}</td><td>${esc(detail)}</td></tr>`).join("")}</tbody></table>`
-      : `<div class="wrap-more">No health checks available.</div>`;
+      : `<div class="wrap-more">No health checks available.</div>`);
   }
 
   const insights = res.insights || [];
-  $("analyticsInsightsWrap").innerHTML = insights.length ? `<ul class="analytics-insights">${insights.map((ins) => {
+  setHtml("analyticsInsightsWrap", insights.length ? `<ul class="analytics-insights">${insights.map((ins) => {
     const sev = ins.severity || "info";
     const cls = sev === "high" || sev === "urgent" ? "risk-high" : (sev === "medium" ? "risk-medium" : "status-matched");
     return `<li class="analytics-insight analytics-sev-${esc(sev)}">
@@ -1819,9 +1824,10 @@ function renderAnalytics() {
       <strong>${esc(ins.title)}</strong>
       <div class="hint">${esc(ins.detail)}</div>
     </li>`;
-  }).join("")}</ul>` : `<div class="wrap-more">No analytics insights for the current filters.</div>`;
+  }).join("")}</ul>` : `<div class="wrap-more">No analytics insights for the current filters.</div>`);
 }
 async function refreshAnalytics(showNotice = false) {
+  if (!$("analyticsPanel") || !$("analyticsSummary")) return;
   if (state.analyticsLoading) return;
   if (!auth.requireAuth()) return;
   state.analyticsLoading = true;
@@ -1850,19 +1856,20 @@ async function refreshAnalytics(showNotice = false) {
   }
 }
 async function initAnalytics() {
+  if (!$("analyticsPanel")) return;
   populateAnalyticsFacets();
   if (!state.analyticsResult) await refreshAnalytics(false);
   else renderAnalytics();
 }
 function exportAnalyticsJson() {
-  if (!state.analyticsResult) return;
+  if (!$("analyticsPanel") || !state.analyticsResult) return;
   downloadFile(`analytics-${state.analyticsResult.today || "today"}.json`,
     new Blob([JSON.stringify(state.analyticsResult, null, 2)], { type: "application/json" }));
   analyticsLog("Exported analytics JSON.");
   notice("Analytics JSON downloaded.");
 }
 function exportAnalyticsDailyCsv() {
-  if (!state.analyticsResult) return;
+  if (!$("analyticsPanel") || !state.analyticsResult) return;
   const text = analyticsDailyCsv(state.analyticsResult);
   downloadFile(`analytics-daily-${state.analyticsResult.today || "today"}.csv`,
     new Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -1870,7 +1877,7 @@ function exportAnalyticsDailyCsv() {
   notice("Analytics daily CSV downloaded.");
 }
 function exportAnalyticsTopCsv() {
-  if (!state.analyticsResult) return;
+  if (!$("analyticsPanel") || !state.analyticsResult) return;
   const text = analyticsTopCsv(state.analyticsResult);
   downloadFile(`analytics-top-${state.analyticsResult.today || "today"}.csv`,
     new Blob([text], { type: "text/csv;charset=utf-8" }));
@@ -3060,7 +3067,7 @@ function bindEventsOnce() {
   $("tabOpsLedger").addEventListener("click", () => setTab("opsledger"));
   $("tabScenarioLab").addEventListener("click", () => setTab("scenariolab"));
   $("tabReplenish").addEventListener("click", () => setTab("replenish"));
-  $("tabAnalytics").addEventListener("click", () => setTab("analytics"));
+  if ($("tabAnalytics")) $("tabAnalytics").addEventListener("click", () => setTab("analytics"));
   $("tabAmend").addEventListener("click", () => setTab("amend"));
   $("refreshCatalogBtn").addEventListener("click", async () => {
     try { await loadCatalog(); notice("Catalog refreshed."); } catch (err) { notice(err.message, true); }
@@ -3220,12 +3227,13 @@ function bindEventsOnce() {
     });
   }
   $("replenishHideNoOrder").addEventListener("change", renderReplenishment);
-  $("analyticsRefreshBtn").addEventListener("click", () => refreshAnalytics(true));
-  $("analyticsExportJsonBtn").addEventListener("click", exportAnalyticsJson);
-  $("analyticsDailyCsvBtn").addEventListener("click", exportAnalyticsDailyCsv);
-  $("analyticsTopCsvBtn").addEventListener("click", exportAnalyticsTopCsv);
+  if ($("analyticsRefreshBtn")) $("analyticsRefreshBtn").addEventListener("click", () => refreshAnalytics(true));
+  if ($("analyticsExportJsonBtn")) $("analyticsExportJsonBtn").addEventListener("click", exportAnalyticsJson);
+  if ($("analyticsDailyCsvBtn")) $("analyticsDailyCsvBtn").addEventListener("click", exportAnalyticsDailyCsv);
+  if ($("analyticsTopCsvBtn")) $("analyticsTopCsvBtn").addEventListener("click", exportAnalyticsTopCsv);
   for (const id of ["analyticsDays", "analyticsCategory", "analyticsVendor", "analyticsAisles"]) {
-    $(id).addEventListener("change", () => refreshAnalytics(false));
+    const el = $(id);
+    if (el) el.addEventListener("change", () => refreshAnalytics(false));
   }
   $("generateBtn").addEventListener("click", generateExport);
   $("downloadZipBtn").addEventListener("click", downloadZip);

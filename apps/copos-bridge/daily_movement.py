@@ -403,6 +403,17 @@ def build_daily_movement_preview(store, catalog: dict, db_slugs=None,
             unmatched_rows, mvd.catalog_existing_keys(all_catalog),
             source="daily_movement")
         new_keys = {mvd.code_key(it.get("upc")) for it in default_new_items}
+        default_marker_keys = set(new_keys)
+        default_marker_upcs = {
+            str(it.get("upc") or "").strip().lstrip("'").strip()
+            for it in default_new_items if str(it.get("upc") or "").strip()
+        }
+        for marker in markers.values():
+            if str(marker.get("source_db") or "").strip():
+                continue
+            marker_upc = str(marker.get("upc") or "").strip().lstrip("'").strip()
+            if marker_upc in default_marker_upcs or mvd.code_key(marker_upc) in default_marker_keys:
+                marker["source_db"] = "Default"
         for entry in entries:
             if entry.get("status") == "not_found":
                 entry["default_new"] = (

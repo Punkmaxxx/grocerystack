@@ -164,6 +164,8 @@ test("daily movement preview matches best stocked cloud rows and reports markers
   assert.equal(preview.totals.stock_sales_units, 4);
   assert.equal(preview.totals.stock_spoiled_units, 3);
   assert.equal(preview.markers.length, 3);
+  assert.equal(preview.markers.find((m) => m.upc === "999000000004").source_db, "Default");
+  assert.equal(preview.markers.find((m) => m.upc === "012000161001").source_db, "Grocery");
   const cheerios = preview.entries.find((e) => e.code === "012000161001");
   assert.equal(cheerios.target_qty, 6);
   assert.equal(cheerios.target_shelf, 4);
@@ -264,6 +266,7 @@ test("daily movement preview endpoint requires write permission and reports delt
   assert.equal(body.totals.stock_sales_units, 6);
   assert.equal(body.totals.stock_spoiled_units, 3);
   assert.equal(body.markers.length, 3);
+  assert.equal(body.markers.find((m) => m.upc === "999000000004").source_db, "Default");
   assert.equal(body.top_products.length, 5);
   assert.equal(body.top_products[0].code, "999000000004");
   assert.equal(body.top_products[0].matched, false);
@@ -326,11 +329,12 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   }
   // Daily spoilage markers are informational (quantity == thrown_away), including unmatched items.
   const marker = db.prepare(
-    "SELECT quantity, thrown_away, entry_mode, note FROM expirations WHERE upc='999000000004' AND deleted=0").get();
+    "SELECT quantity, thrown_away, entry_mode, note, source_db FROM expirations WHERE upc='999000000004' AND deleted=0").get();
   assert.ok(marker);
   assert.equal(marker.quantity, 1);
   assert.equal(marker.thrown_away, 1);
   assert.equal(marker.entry_mode, "spoilage");
+  assert.equal(marker.source_db, "Default");
   assert.match(marker.note, /thrown away/i);
   const cheerMarker = db.prepare(
     "SELECT quantity, thrown_away, entry_mode FROM expirations WHERE upc='012000161001' AND entry_mode='spoilage' AND deleted=0").get();
@@ -350,6 +354,12 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   assert.deepEqual({ ...defaultApplied }, { qty_sold_applied: 5, qty_spoiled_applied: 1 });
 
   // Re-applying the same report is idempotent (no double subtraction).
+  const markerBefore = db.prepare(
+    "SELECT * FROM expirations WHERE upc='999000000004' AND entry_mode='spoilage' AND deleted=0").get();
+  const defaultBefore = db.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug='default' AND upc='999000000004'").get();
+  const cheerBefore = db.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug='grocery' AND upc='012000161001'").get();
   const res2 = await handleDailyMovementApply(
     post(payload(parsed.rows, { final: true, marker_set: markerSet })), env, ADMIN);
   const body2 = await res2.json();
@@ -358,6 +368,15 @@ test("daily movement apply subtracts sold+spoiled, marks spoilage thrown away, r
   assert.equal(body2.not_found, 2);
   assert.equal(body2.default_added, 0);
   assert.equal(body2.spoilage_markers, 0);
+  assert.deepEqual({ ...db.prepare(
+    "SELECT * FROM expirations WHERE upc='999000000004' AND entry_mode='spoilage' AND deleted=0").get() },
+    { ...markerBefore });
+  assert.deepEqual({ ...db.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug='default' AND upc='999000000004'").get() },
+    { ...defaultBefore });
+  assert.deepEqual({ ...db.prepare(
+    "SELECT * FROM inventory_products WHERE db_slug='grocery' AND upc='012000161001'").get() },
+    { ...cheerBefore });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inventory_products WHERE db_slug='default'").get().n, 2);
   assert.equal(db.prepare("SELECT quantity_on_hand FROM inventory_products WHERE upc='012000161001'").get().quantity_on_hand, 6);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM expirations WHERE entry_mode='spoilage' AND deleted=0").get().n, 3);
